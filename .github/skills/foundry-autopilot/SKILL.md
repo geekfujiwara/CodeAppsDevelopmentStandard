@@ -25,6 +25,22 @@ triggers:
 格納先のリソースグループだけは新規作成／既存利用を本人に確認し、全 Azure 資産をその1つへ集約する。
 構築済みの非公開設定や組織ポリシーは変更しない。
 
+### ネットワーク構成の提案順
+
+- **最初に提案する既定構成**: Public endpoint + Entra ID / Managed Identity 認証。Foundry は `disableLocalAuth=true`、
+  ACR は admin 認証無効で作成し、認証を維持したまま最小の基盤で始める。Public endpoint は匿名アクセスを意味しない。
+- 「Public 公開禁止」ポリシーがなく、より強いネットワーク制限の要望もなければ、この構成を既定案として進める。
+  セキュリティ方式の候補を一律に選ばせたり、VNet 等を最初から追加したりしない。
+- 利用者が追加の分離・接続制限を求める場合に限り、要件・費用・運用負荷を添えて候補を提案する。
+  Foundry Autopilot で検討できる候補は、Foundry endpoint の選択ネットワーク / IP 制限、Private Endpoint による
+  inbound 制限、hosted agent の managed / BYO VNet による egress 分離、データ依存先の Private Link である。
+  Autopilot / M365 の公開 endpoint と hosted agent の接続経路が成立するか、各候補ごとに Microsoft Learn と実経路で確認する。
+  Private Endpoint が M365 側の公開 callback を置き換えるとは仮定しない。
+- **現在の `provision_foundry.py` と同梱 ARM template は Public 構成のみを自動作成する。**
+  追加候補は提案であり、この自動化で設定済み・対応済みと説明しない。利用者が候補を選んだ場合や Public が禁止される場合は、
+  Public 用 template のまま作成せず停止し、対応する基盤設計・実装・検証が必要と報告する。
+  hosted agent の VNet 構成は account 作成時に選び、作成後に追加・変更できないため、必ずリソース作成前に確定する。
+
 > **agentUser を持たせる経路は 2 つある。** 既定は Foundry Autopilot（hire したインスタンスごとに
 > agent user アカウントが払い出される。Frontier preview が前提）
 > → [references/foundry-autopilot.md](references/foundry-autopilot.md)。
@@ -64,6 +80,7 @@ triggers:
 | 原則 | 内容 |
 |---|---|
 | 既定は Foundry Autopilot | AI チームメイトは `hosting: "foundry-autopilot"` を明記して Agent template として発行する。独自ランタイムなど明示的な自己ホスト要件は別経路で扱い、前提不足時の代替にしない |
+| ネットワークは Entra 保護の Public を既定提案 | Public 禁止のポリシーや追加分離の要望がなければ、Entra ID / Managed Identity で保護した最小構成を優先する。ネットワーク強化案は必要時だけ提示し、未対応の自動化を実行済みと扱わない |
 | activityprotocol 直結は不可 | Foundry の `activityprotocol` を Azure Bot のエンドポイントにする旧方式は agentUser チャットが動かない |
 | API 優先 | Azure CLI・`a365` CLI・Agents SDK を優先し、M365 管理センター限定の操作だけ承認済み private API plan をログイン済みブラウザで実行する |
 | テンプレート駆動 | コミットするのは `${VAR}` 入りテンプレートだけ。実値は `.env` / シークレットストアのみ |
