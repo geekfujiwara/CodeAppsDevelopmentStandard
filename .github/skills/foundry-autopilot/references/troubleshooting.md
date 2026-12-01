@@ -2506,7 +2506,10 @@ Foundry deployment が無い、作成中、または別 provider 形式で、初
 
 **対処（恒久対策済み）**: `publish_foundry_autopilot.py` が主モデルを
 provider ごとの期待 format（Azure = OpenAI、Anthropic = Anthropic）で検証し、
-`Succeeded` でない deployment は発行前に止める。Anthropic 主モデルでは別の
+`Succeeded` でない deployment は発行前に止める。Azure OpenAI では、ARM に名前付き
+deployment が無くても account の `/openai/v1/models` に `succeeded`・chat capable な
+model alias があれば既存モデルとして利用できる。画像生成は account-level alias を許可せず、
+実 deployment を ARM で確認する。Anthropic 主モデルでは別の
 `EVAL_JUDGE_DEPLOYMENT` を必須にし、進捗通知と採点だけはその OpenAI deployment を使う。
 `model_provider.py` は provider-specific な `ProviderConfig` を組み立てる。
 

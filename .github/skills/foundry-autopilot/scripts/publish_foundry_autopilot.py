@@ -191,8 +191,13 @@ def image_model_deployment() -> str:
     return (os.environ.get("IMAGE_MODEL_DEPLOYMENT") or "").strip()
 
 
+def capability_enabled(value: object) -> bool:
+    return value is True or str(value).casefold() == "true"
+
+
 def assert_model_deployment_exists(
-    deployment: str, *, label: str, expected_format: str, guidance: str
+    deployment: str, *, label: str, expected_format: str, guidance: str,
+    allow_model_alias: bool = False,
 ) -> None:
     url = (
         f"{ARM_BASE}{account_scope()}/deployments/{deployment}"
@@ -204,6 +209,34 @@ def assert_model_deployment_exists(
         timeout=60,
     )
     if resp.status_code == 404:
+        if allow_model_alias:
+            endpoint = require("FOUNDRY_PROJECT_ENDPOINT")
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(endpoint)
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise PreflightError("FOUNDRY_PROJECT_ENDPOINT must be an HTTPS Foundry URL.")
+            models_url = f"{parsed.scheme}://{parsed.netloc}/openai/v1/models"
+            model_response = auth_helper.get_session(FOUNDRY_SCOPE).get(models_url, timeout=60)
+            if not model_response.ok:
+                raise PreflightError(
+                    f"{label} '{deployment}' の account-level model 一覧を確認できませんでした: "
+                    f"{model_response.status_code} {model_response.text}"
+                )
+            model_catalog = model_response.json()
+            entries = model_catalog.get("data") or model_catalog.get("value") or []
+            match = next((entry for entry in entries if entry.get("id") == deployment), None)
+            capabilities = (match or {}).get("capabilities") or {}
+            status = str((match or {}).get("status") or "").casefold()
+            if (
+                not match
+                or status not in ("succeeded", "active")
+                or not capability_enabled(capabilities.get("inference"))
+                or not capability_enabled(capabilities.get("chat_completion"))
+            ):
+                raise PreflightError(f"{label} '{deployment}' が存在しません。{guidance}")
+            print(f"  OK {label} '{deployment}'（account-level model / OpenAI）")
+            return
         raise PreflightError(f"{label} '{deployment}' が存在しません。{guidance}")
     if not resp.ok:
         raise PreflightError(
@@ -247,6 +280,7 @@ def assert_primary_and_judge_deployments_exist() -> None:
             label="Azure 主モデル",
             expected_format="OpenAI",
             guidance="既存の Azure OpenAI deployment 名を確認してください",
+            allow_model_alias=True,
         )
         judge = (
             os.environ.get("EVAL_JUDGE_DEPLOYMENT")
@@ -259,6 +293,7 @@ def assert_primary_and_judge_deployments_exist() -> None:
                 label="評価モデル",
                 expected_format="OpenAI",
                 guidance="既存の OpenAI evaluation deployment 名を確認してください",
+                allow_model_alias=True,
             )
         return
     assert_model_deployment_exists(
@@ -282,6 +317,7 @@ def assert_primary_and_judge_deployments_exist() -> None:
         label="評価モデル",
         expected_format="OpenAI",
         guidance="prepare_first_stage.py で OpenAI evaluation deployment を作成してください",
+        allow_model_alias=True,
     )
 
 

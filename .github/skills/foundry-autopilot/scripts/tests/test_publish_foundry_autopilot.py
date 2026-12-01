@@ -353,6 +353,7 @@ class PreflightLicenseTests(unittest.TestCase):
             label="Azure 主モデル",
             expected_format="OpenAI",
             guidance="既存の Azure OpenAI deployment 名を確認してください",
+            allow_model_alias=True,
         )
 
     def test_anthropic_preflight_verifies_primary_and_openai_judge(self) -> None:
@@ -386,6 +387,7 @@ class PreflightLicenseTests(unittest.TestCase):
                     label="評価モデル",
                     expected_format="OpenAI",
                     guidance="prepare_first_stage.py で OpenAI evaluation deployment を作成してください",
+                    allow_model_alias=True,
                 ),
             ],
         )
@@ -438,6 +440,42 @@ class PreflightLicenseTests(unittest.TestCase):
                     "model": {"name": "gpt-image-2", "format": "OpenAI"},
                 }
             }
+        )
+
+    def test_account_level_chat_model_alias_is_accepted(self) -> None:
+        arm_response = Mock(status_code=404, ok=False, text="")
+        model_response = Mock(status_code=200, ok=True, text="")
+        model_response.json.return_value = {
+            "data": [{
+                "id": "gpt-chat-existing",
+                "status": "succeeded",
+                "capabilities": {"inference": True, "chat_completion": True},
+            }]
+        }
+        session = Mock()
+        session.get.return_value = model_response
+        env = {
+            **BASE_ENV,
+            "FOUNDRY_PROJECT_ENDPOINT": (
+                "https://example.services.ai.azure.com/api/projects/project"
+            ),
+        }
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish.auth_helper, "get_token", return_value="token"),
+            patch.object(publish.requests, "get", return_value=arm_response),
+            patch.object(publish.auth_helper, "get_session", return_value=session),
+        ):
+            publish.assert_model_deployment_exists(
+                "gpt-chat-existing",
+                label="Azure 主モデル",
+                expected_format="OpenAI",
+                guidance="existing deployment or model alias required",
+                allow_model_alias=True,
+            )
+
+        session.get.assert_called_once_with(
+            "https://example.services.ai.azure.com/openai/v1/models", timeout=60
         )
 
     def test_unset_deployment_skips_the_call(self) -> None:
