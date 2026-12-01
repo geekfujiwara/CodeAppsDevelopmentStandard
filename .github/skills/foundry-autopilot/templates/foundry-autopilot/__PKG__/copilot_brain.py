@@ -19,8 +19,9 @@ import re
 import uuid
 from typing import Any, Awaitable, Callable, Sequence
 
-from copilot import CopilotClient, PermissionHandler, ProviderConfig, SessionEventType, ToolSet
+from copilot import CopilotClient, PermissionHandler, ProviderConfig, SessionEventType
 
+from .model_provider import build_provider_options, build_system_message, build_tool_filters
 from .untrusted_content import UntrustedContent, guard_tool_use, is_trusted
 
 logger = logging.getLogger(__name__)
@@ -72,12 +73,16 @@ class CopilotBrain:
         *,
         project_endpoint: str,
         model: str,
+        provider_type: str = "azure",
+        model_endpoint: str = "",
         skill_directories: Sequence[str] = (),
         custom_tools: Sequence[Any] = (),
         turn_timeout_seconds: int = _TURN_TIMEOUT_SECONDS,
     ) -> None:
         self._project_endpoint = project_endpoint
         self._model = model
+        self._provider_type = provider_type
+        self._model_endpoint = model_endpoint
         self._skill_directories = [str(path) for path in skill_directories]
         self._custom_tools = list(custom_tools)
         self._turn_timeout_seconds = turn_timeout_seconds
@@ -172,21 +177,21 @@ class CopilotBrain:
         # Tools built per turn (they capture the conversation) come first; tools handed to the
         # constructor are the ones that need no turn context.
         custom_tools = [*tools, *self._custom_tools]
-        available = ToolSet().add_builtin("*").add_mcp("*")
-        for tool in custom_tools:
-            available = available.add_custom(getattr(tool, "name", ""))
+        available = build_tool_filters(
+            [getattr(tool, "name", "") for tool in custom_tools]
+        )
 
         options: dict[str, Any] = dict(
-            provider=ProviderConfig(
-                type="azure",
-                base_url=self._project_endpoint,
-                wire_api="responses",
+            provider=ProviderConfig(**build_provider_options(
+                provider_type=self._provider_type,
+                project_endpoint=self._project_endpoint,
+                model_endpoint=self._model_endpoint,
                 bearer_token=bearer_token,
-            ),
+            )),
             model=self._model,
             mcp_servers=mcp_servers or None,
             available_tools=available,
-            system_message={"mode": "replace", "content": instructions},
+            system_message=build_system_message(instructions),
             on_permission_request=PermissionHandler.approve_all,
             hooks={
                 "on_pre_tool_use": self._pre_tool_use,

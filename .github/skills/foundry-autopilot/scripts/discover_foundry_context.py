@@ -161,6 +161,11 @@ def main() -> int:
     account = accounts[0]
     account_name = account["name"]
     resource_group = account["id"].split("/resourceGroups/")[1].split("/")[0]
+    openai_endpoint = (
+        account.get("properties", {}).get("endpoints", {}).get(
+            "OpenAI Language Model Instance API", ""
+        )
+    ).rstrip("/")
 
     projects_url = f"{ARM_BASE}{account['id']}/projects"
     print(f"Listing Foundry projects under account {account_name}...")
@@ -182,10 +187,17 @@ def main() -> int:
         "AZURE_SUBSCRIPTION_ID": subscription_id,
         "AZURE_TENANT_ID": tenant_id,
         "AZURE_RESOURCE_GROUP": resource_group,
+        "AZURE_LOCATION": account.get("location", ""),
+        "FOUNDRY_ACCOUNT_NAME": account_name,
+        "FOUNDRY_PROJECT_NAME": project_name,
         "AZURE_AI_ACCOUNT": account_name,
         "AZURE_AI_PROJECT": project_name,
         "FOUNDRY_PROJECT_ENDPOINT": endpoint,
+        "AZURE_OPENAI_RESOURCE_GROUP": resource_group,
+        "AZURE_OPENAI_ACCOUNT": account_name,
     }
+    if openai_endpoint:
+        values["AZURE_OPENAI_ENDPOINT"] = openai_endpoint
 
     print("Discovered:")
     for key, value in values.items():

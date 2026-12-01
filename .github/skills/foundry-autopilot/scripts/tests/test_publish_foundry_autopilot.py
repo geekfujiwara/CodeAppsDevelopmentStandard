@@ -53,6 +53,20 @@ class VersionBodyTests(unittest.TestCase):
 
         self.assertNotIn("IMAGE_MODEL_DEPLOYMENT", env_vars)
 
+    def test_anthropic_provider_and_evaluation_judge_are_forwarded(self) -> None:
+        env_vars = self.env_vars({
+            "COPILOT_MODEL_PROVIDER": "anthropic",
+            "COPILOT_MODEL_ENDPOINT": "https://acct.services.ai.azure.com/anthropic",
+            "EVALUATION_JUDGE_DEPLOYMENT": "gpt-judge",
+        })
+
+        self.assertEqual(env_vars["COPILOT_MODEL_PROVIDER"], "anthropic")
+        self.assertEqual(
+            env_vars["COPILOT_MODEL_ENDPOINT"],
+            "https://acct.services.ai.azure.com/anthropic",
+        )
+        self.assertEqual(env_vars["EVAL_JUDGE_DEPLOYMENT"], "gpt-judge")
+
 
 class ActivityProtocolVersionTests(unittest.TestCase):
     """The declared version decides which container path the gateway posts to (troubleshooting #93)."""
@@ -316,6 +330,83 @@ class PreflightLicenseTests(unittest.TestCase):
                         publish.preflight("Kai")
 
         graph_get.assert_not_called()
+
+    def test_explicit_azure_provider_verifies_the_reused_deployment(self) -> None:
+        env = {
+            **BASE_ENV,
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/project",
+            "AGENT_NAME": "teammate",
+            "COPILOT_MODEL_PROVIDER": "azure",
+            "AUTOPILOT_MODEL_DEPLOYMENT": "gpt-chat-existing",
+            "EVALUATION_JUDGE_DEPLOYMENT": "gpt-chat-existing",
+        }
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish, "build_permission_scopes", return_value=[]),
+            patch.object(publish, "assert_image_deployment_exists"),
+            patch.object(publish, "assert_model_deployment_exists") as verify,
+        ):
+            publish.preflight("Kai")
+
+        verify.assert_called_once_with(
+            "gpt-chat-existing",
+            label="Azure 主モデル",
+            expected_format="OpenAI",
+            guidance="既存の Azure OpenAI deployment 名を確認してください",
+        )
+
+    def test_anthropic_preflight_verifies_primary_and_openai_judge(self) -> None:
+        env = {
+            **BASE_ENV,
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/project",
+            "AGENT_NAME": "teammate",
+            "COPILOT_MODEL_PROVIDER": "anthropic",
+            "AUTOPILOT_MODEL_DEPLOYMENT": "claude-opus-5-5",
+            "EVAL_JUDGE_DEPLOYMENT": "gpt-judge",
+        }
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish, "build_permission_scopes", return_value=[]),
+            patch.object(publish, "assert_image_deployment_exists"),
+            patch.object(publish, "assert_model_deployment_exists") as verify,
+        ):
+            publish.preflight("Kai")
+
+        self.assertEqual(
+            verify.call_args_list,
+            [
+                unittest.mock.call(
+                    "claude-opus-5-5",
+                    label="Claude 主モデル",
+                    expected_format="Anthropic",
+                    guidance="Marketplace 条件を確認し、Claude deployment を先に作成してください",
+                ),
+                unittest.mock.call(
+                    "gpt-judge",
+                    label="評価モデル",
+                    expected_format="OpenAI",
+                    guidance="prepare_first_stage.py で OpenAI evaluation deployment を作成してください",
+                ),
+            ],
+        )
+
+    def test_anthropic_preflight_requires_an_openai_judge(self) -> None:
+        env = {
+            **BASE_ENV,
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/project",
+            "AGENT_NAME": "teammate",
+            "COPILOT_MODEL_PROVIDER": "anthropic",
+            "AUTOPILOT_MODEL_DEPLOYMENT": "claude-opus-5-5",
+        }
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish, "build_permission_scopes", return_value=[]),
+            patch.object(publish, "assert_model_deployment_exists"),
+            patch.object(publish, "assert_image_deployment_exists"),
+        ):
+            with self.assertRaisesRegex(publish.PreflightError, "EVAL_JUDGE_DEPLOYMENT"):
+                publish.preflight("Kai")
+
     """A missing deployment must stop the publish, not surface as a refusal in Teams."""
 
     def run_check(self, status: int, payload: dict | None = None) -> None:
@@ -341,7 +432,12 @@ class PreflightLicenseTests(unittest.TestCase):
 
     def test_succeeded_deployment_passes(self) -> None:
         self.run_check(
-            200, {"properties": {"provisioningState": "Succeeded", "model": {"name": "gpt-image-2"}}}
+            200, {
+                "properties": {
+                    "provisioningState": "Succeeded",
+                    "model": {"name": "gpt-image-2", "format": "OpenAI"},
+                }
+            }
         )
 
     def test_unset_deployment_skips_the_call(self) -> None:
@@ -370,6 +466,35 @@ class InstanceRoleTests(unittest.TestCase):
         calls, account = self.granted_scopes({})
 
         self.assertEqual([scope for _role, scope in calls], [f"{account}/projects/proj-test"])
+
+    def test_foundry_user_role_falls_back_to_azure_ai_user(self) -> None:
+        definitions = [Mock(), Mock(status_code=200)]
+        definitions[0].status_code = 200
+        definitions[0].raise_for_status.return_value = None
+        definitions[0].json.return_value = {"value": []}
+        definitions[1].raise_for_status.return_value = None
+        definitions[1].json.return_value = {
+            "value": [{"id": "/subscriptions/test/providers/"
+                              "Microsoft.Authorization/roleDefinitions/legacy-user"}]
+        }
+        response = Mock(status_code=201, text="")
+        scope = (
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/"
+            "providers/Microsoft.CognitiveServices/accounts/acct-test/projects/proj-test"
+        )
+        with (
+            patch.dict(publish.os.environ, BASE_ENV, clear=True),
+            patch.object(publish.auth_helper, "get_token", return_value="token"),
+            patch.object(publish.requests, "get", side_effect=definitions) as get,
+            patch.object(publish.requests, "put", return_value=response) as put,
+        ):
+            publish.grant_role("principal", "Foundry User", scope)
+
+        self.assertEqual(get.call_count, 2)
+        self.assertIn("roleName eq 'Foundry User'", get.call_args_list[0].args[0])
+        self.assertIn("roleName eq 'Azure AI User'", get.call_args_list[1].args[0])
+        role_id = put.call_args.kwargs["json"]["properties"]["roleDefinitionId"]
+        self.assertTrue(role_id.endswith("/roleDefinitions/legacy-user"))
 
 
 class FoundryEvaluationAutoconfigurationTests(unittest.TestCase):

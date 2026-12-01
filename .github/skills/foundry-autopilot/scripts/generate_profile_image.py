@@ -20,8 +20,6 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import requests
-
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8")
@@ -66,10 +64,9 @@ def main() -> int:
     parts = urlsplit(endpoint)
     # Image generation is served by the account root, not by /api/projects/<name>.
     url = f"{parts.scheme}://{parts.netloc}/openai/v1/images/generations"
-    token = auth_helper.get_token("https://ai.azure.com/.default")
-    response = requests.post(
+    session = auth_helper.get_session("https://ai.azure.com/.default")
+    response = session.post(
         url,
-        headers={"Authorization": f"Bearer {token}"},
         json={"model": deployment, "prompt": STYLE + description, "size": "1024x1024",
               "quality": "medium", "output_format": "png", "n": 1},
         timeout=300,

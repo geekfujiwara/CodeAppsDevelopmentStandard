@@ -39,6 +39,10 @@ from pathlib import Path
 
 import requests
 
+ROLE_ALIASES = {
+    "Foundry User": ("Foundry User", "Azure AI User"),
+}
+
 # Windows の既定コンソール（cp932）でも日本語・記号を落とさない（troubleshooting.md #66）
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -187,6 +191,100 @@ def image_model_deployment() -> str:
     return (os.environ.get("IMAGE_MODEL_DEPLOYMENT") or "").strip()
 
 
+def assert_model_deployment_exists(
+    deployment: str, *, label: str, expected_format: str, guidance: str
+) -> None:
+    url = (
+        f"{ARM_BASE}{account_scope()}/deployments/{deployment}"
+        "?api-version=2023-05-01"
+    )
+    resp = requests.get(
+        url,
+        headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
+        timeout=60,
+    )
+    if resp.status_code == 404:
+        raise PreflightError(f"{label} '{deployment}' が存在しません。{guidance}")
+    if not resp.ok:
+        raise PreflightError(
+            f"{label} '{deployment}' を確認できませんでした: {resp.status_code} {resp.text}"
+        )
+    props = resp.json().get("properties") or {}
+    state = props.get("provisioningState")
+    if state != "Succeeded":
+        raise PreflightError(
+            f"{label} '{deployment}' の provisioningState が {state} です"
+            "（Succeeded を待ってください）"
+        )
+    model = (props.get("model") or {}).get("name", "?")
+    actual_format = (props.get("model") or {}).get("format", "")
+    if not actual_format or actual_format.casefold() != expected_format.casefold():
+        raise PreflightError(
+            f"{label} '{deployment}' の format が {actual_format or '不明'} です"
+            f"（{expected_format} を要求）"
+        )
+    print(f"  OK {label} '{deployment}'（{model} / {actual_format}）")
+
+
+def assert_primary_and_judge_deployments_exist() -> None:
+    configured_provider = (os.environ.get("COPILOT_MODEL_PROVIDER") or "").strip()
+    if not configured_provider:
+        return
+    provider = configured_provider.lower()
+    if provider not in ("azure", "anthropic"):
+        raise PreflightError("COPILOT_MODEL_PROVIDER は azure または anthropic である必要があります。")
+    primary = (
+        os.environ.get("AUTOPILOT_MODEL_DEPLOYMENT")
+        or os.environ.get("ModelDeployment")
+        or os.environ.get("AZURE_OPENAI_DEPLOYMENT")
+        or ""
+    ).strip()
+    if not primary:
+        raise PreflightError("主モデル deployment が設定されていません。")
+    if provider == "azure":
+        assert_model_deployment_exists(
+            primary,
+            label="Azure 主モデル",
+            expected_format="OpenAI",
+            guidance="既存の Azure OpenAI deployment 名を確認してください",
+        )
+        judge = (
+            os.environ.get("EVAL_JUDGE_DEPLOYMENT")
+            or os.environ.get("EVALUATION_JUDGE_DEPLOYMENT")
+            or primary
+        ).strip()
+        if judge != primary:
+            assert_model_deployment_exists(
+                judge,
+                label="評価モデル",
+                expected_format="OpenAI",
+                guidance="既存の OpenAI evaluation deployment 名を確認してください",
+            )
+        return
+    assert_model_deployment_exists(
+        primary,
+        label="Claude 主モデル",
+        expected_format="Anthropic",
+        guidance="Marketplace 条件を確認し、Claude deployment を先に作成してください",
+    )
+    judge = (
+        os.environ.get("EVAL_JUDGE_DEPLOYMENT")
+        or os.environ.get("EVALUATION_JUDGE_DEPLOYMENT")
+        or ""
+    ).strip()
+    if not judge:
+        raise PreflightError(
+            "Anthropic 主モデルでは進捗メッセージと評価に使う "
+            "OpenAI Responses API deployment (EVAL_JUDGE_DEPLOYMENT) が必要です。"
+        )
+    assert_model_deployment_exists(
+        judge,
+        label="評価モデル",
+        expected_format="OpenAI",
+        guidance="prepare_first_stage.py で OpenAI evaluation deployment を作成してください",
+    )
+
+
 def assert_image_deployment_exists() -> None:
     """Fail before publishing when IMAGE_MODEL_DEPLOYMENT names a deployment that is not there.
 
@@ -198,29 +296,12 @@ def assert_image_deployment_exists() -> None:
         print("  - IMAGE_MODEL_DEPLOYMENT 未設定のため画像生成（B17）は無効のまま発行します")
         return
 
-    url = (
-        f"{ARM_BASE}{account_scope()}/deployments/{deployment}"
-        "?api-version=2023-05-01"
+    assert_model_deployment_exists(
+        deployment,
+        label="画像モデル",
+        expected_format="OpenAI",
+        guidance="先に scripts/provision_image_model.py --execute で作成してください",
     )
-    resp = requests.get(
-        url,
-        headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
-        timeout=60,
-    )
-    if resp.status_code == 404:
-        raise PreflightError(
-            f"IMAGE_MODEL_DEPLOYMENT='{deployment}' が {require('AZURE_AI_ACCOUNT')} に存在しません。"
-            "先に scripts/provision_image_model.py --execute で作成してください"
-        )
-    if not resp.ok:
-        raise PreflightError(f"画像モデルのデプロイメントを確認できませんでした: {resp.status_code} {resp.text}")
-
-    props = resp.json().get("properties") or {}
-    state = props.get("provisioningState")
-    if state != "Succeeded":
-        raise PreflightError(f"画像モデル '{deployment}' の provisioningState が {state} です（Succeeded を待ってください）")
-    model = (props.get("model") or {}).get("name", "?")
-    print(f"  OK 画像モデル '{deployment}'（{model}）")
 
 
 def preflight(display_name: str) -> list[dict]:
@@ -246,6 +327,7 @@ def preflight(display_name: str) -> list[dict]:
 
     scopes = build_permission_scopes()
     print(f"  OK 要求する resource app: {len(scopes)} 件")
+    assert_primary_and_judge_deployments_exist()
     assert_image_deployment_exists()
     return scopes
 
@@ -306,6 +388,7 @@ def build_version_body() -> dict:
     # Optional feature switches; each one is off in the container unless forwarded here.
     for name in (
         "DATAVERSE_URL", "PUBLISHER_PREFIX", "EVAL_AGENT_KEY",
+        "COPILOT_MODEL_PROVIDER", "COPILOT_MODEL_ENDPOINT",
         "USAGE_WORKSPACE_ID", "USAGE_ALL_VISIBLE", "USAGE_ADMIN_IDS",
         "USAGE_PRICE_INPUT_PER_1M", "USAGE_PRICE_OUTPUT_PER_1M", "USAGE_PRICE_CACHED_PER_1M",
         "SCHEDULE_ENABLED", "EMAIL_CHANNEL_ENABLED", "REACTIONS_ENABLED",
@@ -315,6 +398,13 @@ def build_version_body() -> dict:
         value = (os.environ.get(name) or "").strip()
         if value:
             env_vars[name] = value
+    judge_deployment = (
+        os.environ.get("EVAL_JUDGE_DEPLOYMENT")
+        or os.environ.get("EVALUATION_JUDGE_DEPLOYMENT")
+        or ""
+    ).strip()
+    if judge_deployment:
+        env_vars["EVAL_JUDGE_DEPLOYMENT"] = judge_deployment
     image_deployment = image_model_deployment()
     if image_deployment:
         env_vars["IMAGE_MODEL_DEPLOYMENT"] = image_deployment
@@ -584,21 +674,25 @@ def grant_role(principal_id: str, role_name: str, scope: str) -> None:
     """Assign a built-in role to the instance identity at *scope*."""
     token = auth_helper.get_token(ARM_SCOPE)
     headers = {"Authorization": f"Bearer {token}"}
-    roles = requests.get(
-        f"{ARM_BASE}{scope}/providers/Microsoft.Authorization/roleDefinitions"
-        f"?api-version=2022-04-01&$filter=roleName eq '{role_name}'",
-        headers=headers,
-        timeout=60,
-    )
-    roles.raise_for_status()
-    definitions = roles.json().get("value", [])
+    definitions = []
+    for candidate in ROLE_ALIASES.get(role_name, (role_name,)):
+        roles = requests.get(
+            f"{ARM_BASE}{scope}/providers/Microsoft.Authorization/roleDefinitions"
+            f"?api-version=2022-04-01&$filter=roleName eq '{candidate}'",
+            headers=headers,
+            timeout=60,
+        )
+        roles.raise_for_status()
+        definitions = roles.json().get("value", [])
+        if definitions:
+            break
     if not definitions:
-        raise SystemExit(f"'{role_name}' ロール定義が見つかりませんでした")
-
-    import uuid
+        alternatives = " / ".join(ROLE_ALIASES.get(role_name, (role_name,)))
+        raise SystemExit(f"'{alternatives}' ロール定義が見つかりませんでした")
+    definition_id = definitions[0]["id"]
 
     assignment_id = str(uuid.uuid4())
-    body = {"properties": {"roleDefinitionId": definitions[0]["id"], "principalId": principal_id}}
+    body = {"properties": {"roleDefinitionId": definition_id, "principalId": principal_id}}
     resp = requests.put(
         f"{ARM_BASE}{scope}/providers/Microsoft.Authorization/roleAssignments/{assignment_id}"
         "?api-version=2022-04-01",

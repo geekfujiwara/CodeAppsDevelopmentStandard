@@ -58,6 +58,32 @@ class DecisionTests(unittest.TestCase):
                 runner.validate_decisions(answers(resourceGroup=choice))
         runner.validate_decisions(answers(resourceGroup={"mode": "existing", "name": "confirmed-rg"}))
 
+    def test_existing_foundry_project_requires_matching_existing_group(self):
+        foundry = {
+            "mode": "existing",
+            "account": "existing-foundry-account",
+            "project": "existing-foundry-project",
+            "location": "supportedregion",
+        }
+        runner.validate_decisions(answers(
+            resourceGroup={"mode": "existing", "name": "existing-foundry-rg"},
+            foundryProject=foundry,
+        ))
+        with self.assertRaisesRegex(ValueError, "existing resourceGroup"):
+            runner.validate_decisions(answers(foundryProject=foundry))
+
+    def test_generated_profile_requires_image_generation(self):
+        with self.assertRaisesRegex(ValueError, "imageGenerationEnabled=true"):
+            runner.validate_decisions(answers(
+                imageGenerationEnabled=False,
+                profileImage={"mode": "generate", "prompt": "A simple avatar"},
+            ))
+        with self.assertRaisesRegex(ValueError, "imageGenerationEnabled=true"):
+            scaffold.build_plan(answers(
+                imageGenerationEnabled=False,
+                profileImage={"mode": "generate", "prompt": "A simple avatar"},
+            ), Path("unused"))
+
     def test_no_optional_reduction_of_standard_features(self):
         blocks = scaffold.resolve_blocks(answers(blocks=["B1"], preset="role"))
         self.assertEqual(set(blocks), set(scaffold.ALL_BLOCKS) - {"B17"})
@@ -95,6 +121,17 @@ class DecisionTests(unittest.TestCase):
         self.assertLess(generated.index("provision_foundry.py"), generated.index("--check --env $envFile"))
         self.assertLess(generated.index("--check --env $envFile"), generated.index("build_autopilot_image.py"))
         self.assertEqual(infrastructure, (SCRIPTS.parent / "templates/foundry-public/azuredeploy.json").read_bytes())
+
+    def test_generated_deploy_skips_provision_for_an_existing_foundry_project(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary).resolve()
+            scaffold.write_deploy_script(
+                target, target / "src" / "package", reuse_existing_foundry=True
+            )
+            generated = (target / "deploy.ps1").read_text(encoding="utf-8")
+
+        self.assertIn("$ReuseExistingFoundry = $true", generated)
+        self.assertIn("if (-not $ContainerOnly -and -not $ReuseExistingFoundry)", generated)
 
     def test_scaffold_persists_confirmed_group_and_default_image_without_cloud_access(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -170,6 +207,37 @@ if ($script:calls[3][1] -ne "--execute") { throw "Publish was not reached" }
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class CopilotModelEnvironmentTests(unittest.TestCase):
+    def test_anthropic_model_uses_the_foundry_messages_endpoint(self):
+        values = runner.copilot_model_env(
+            {"copilotModel": {"provider": "anthropic", "deployment": "claude-opus-5-5"}},
+            {"FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example"},
+        )
+
+        self.assertEqual(values["COPILOT_MODEL_PROVIDER"], "anthropic")
+        self.assertEqual(values["COPILOT_MODEL_ENDPOINT"], "https://example.services.ai.azure.com/anthropic")
+        self.assertEqual(values["AUTOPILOT_MODEL_DEPLOYMENT"], "claude-opus-5-5")
+
+    def test_azure_model_keeps_the_existing_project_endpoint_behavior(self):
+        values = runner.copilot_model_env(
+            {"copilotModel": {"provider": "azure", "deployment": "gpt-chat"}},
+            {"FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example"},
+        )
+
+        self.assertEqual(values["COPILOT_MODEL_PROVIDER"], "azure")
+        self.assertEqual(values["COPILOT_MODEL_ENDPOINT"], "")
+        self.assertEqual(values["AUTOPILOT_MODEL_DEPLOYMENT"], "gpt-chat")
+        self.assertEqual(values["AZURE_OPENAI_DEPLOYMENT"], "gpt-chat")
+        self.assertEqual(values["EVALUATION_JUDGE_DEPLOYMENT"], "gpt-chat")
+
+    def test_anthropic_requires_a_valid_foundry_project_endpoint(self):
+        with self.assertRaisesRegex(ValueError, "FOUNDRY_PROJECT_ENDPOINT"):
+            runner.copilot_model_env(
+                {"copilotModel": {"provider": "anthropic", "deployment": "claude-opus-5-5"}},
+                {},
+            )
+
+
 class ApprovalTests(unittest.TestCase):
     def evidence(self, root: Path, **overrides):
         published = {"agentName": "sample", "version": "2", "blueprintClientId": "blueprint",
@@ -240,7 +308,7 @@ class ExecutionTests(unittest.TestCase):
                   patch.object(scaffold, "scaffold"),
                   patch.object(scaffold, "skills_root", return_value=target / "skills"),
                   patch.object(scaffold, "install_skills"),
-                  patch.object(runner, "apply_decision_env"),
+                  patch.object(runner, "apply_decision_env") as apply,
                   patch.object(runner, "deploy_hub"),
                   patch.object(runner.subprocess, "run", return_value=Mock(returncode=0)) as execute):
                 self.assertEqual(runner.main(), 2)
@@ -278,6 +346,69 @@ class ExecutionTests(unittest.TestCase):
             self.assertIn("--new-foundation", command)
             self.assertEqual(command[-6:], ["--model", "selected", "--model-version", "selected-version",
                                            "--model-sku", "GlobalStandard"])
+
+    def test_explicit_existing_foundry_project_is_discovered_not_provisioned(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = (Path(temporary) / "agent").resolve()
+            decision_file = Path(temporary) / "answers.json"
+            decision_file.write_text(json.dumps(answers(
+                resourceGroup={"mode": "existing", "name": "existing-foundry-rg"},
+                foundryProject={
+                    "mode": "existing",
+                    "account": "existing-foundry-account",
+                    "project": "existing-foundry-project",
+                    "location": "supportedregion",
+                },
+            )), encoding="utf-8")
+            with (patch.object(sys, "argv", ["run_first_stage.py", "--target", str(target),
+                                            "--decisions", str(decision_file)]),
+                  patch.object(runner.importlib, "import_module", return_value=scaffold),
+                  patch.object(scaffold, "scaffold"), patch.object(scaffold, "install_skills"),
+                  patch.object(scaffold, "skills_root", return_value=target / "skills"),
+                  patch.object(runner, "apply_decision_env") as apply,
+                  patch.object(runner, "deploy_hub"),
+                  patch.object(runner.subprocess, "run", return_value=Mock(returncode=0)) as execute):
+                self.assertEqual(runner.main(), 2)
+
+            scripts = [Path(call.args[0][1]).name for call in execute.call_args_list
+                       if len(call.args[0]) > 1 and call.args[0][1].endswith(".py")]
+            self.assertIn("discover_foundry_context.py", scripts)
+            self.assertNotIn("provision_foundry.py", scripts)
+            prepare = next(call.args[0] for call in execute.call_args_list
+                           if len(call.args[0]) > 1
+                           and call.args[0][1].endswith("prepare_first_stage.py"))
+            self.assertNotIn("--new-foundation", prepare)
+            self.assertTrue(any(
+                call.args[1].get("FOUNDRY_PROJECT_REUSE") == "true"
+                for call in apply.call_args_list
+                if len(call.args) > 1
+                and isinstance(call.args[1], dict)
+            ))
+
+    def test_generated_profile_image_runs_after_image_deployment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = (Path(temporary) / "agent").resolve()
+            decision_file = Path(temporary) / "answers.json"
+            decision_file.write_text(json.dumps(answers(
+                imageGenerationEnabled=True,
+                profileImage={"mode": "generate", "prompt": "A genderless fairy"},
+            )), encoding="utf-8")
+            with (patch.object(sys, "argv", ["run_first_stage.py", "--target", str(target),
+                                            "--decisions", str(decision_file)]),
+                  patch.object(runner.importlib, "import_module", return_value=scaffold),
+                  patch.object(scaffold, "scaffold"), patch.object(scaffold, "install_skills"),
+                  patch.object(scaffold, "skills_root", return_value=target / "skills"),
+                  patch.object(runner, "apply_decision_env"),
+                  patch.object(runner, "deploy_hub"),
+                  patch.object(runner.subprocess, "run", return_value=Mock(returncode=0)) as execute):
+                self.assertEqual(runner.main(), 2)
+
+            scripts = [Path(call.args[0][1]).name for call in execute.call_args_list
+                       if len(call.args[0]) > 1 and call.args[0][1].endswith(".py")]
+            self.assertLess(
+                scripts.index("provision_image_model.py"),
+                scripts.index("generate_profile_image.py"),
+            )
 
     def test_plan_has_no_cloud_or_filesystem_writes(self):
         with tempfile.TemporaryDirectory() as temporary:

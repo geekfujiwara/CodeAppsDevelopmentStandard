@@ -265,6 +265,25 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
     hosting = str(decisions.get("hosting", "foundry-autopilot"))
     if hosting not in HOSTINGS:
         raise ValueError(f"hosting must be one of: {', '.join(HOSTINGS)}")
+    foundry = decisions.get("foundryProject")
+    if foundry is not None:
+        if hosting != "foundry-autopilot" or not isinstance(foundry, dict):
+            raise ValueError("foundryProject is only valid for hosting=foundry-autopilot.")
+        if foundry.get("mode") != "existing":
+            raise ValueError("foundryProject.mode must be existing.")
+        for key in ("account", "project", "location"):
+            if not isinstance(foundry.get(key), str) or not foundry[key].strip():
+                raise ValueError(f"foundryProject.{key} is required.")
+        resource_group = decisions.get("resourceGroup") or {}
+        if (not isinstance(resource_group, dict)
+                or resource_group.get("mode") != "existing"
+                or not resource_group.get("name")):
+            raise ValueError("An existing foundryProject requires an existing named resourceGroup.")
+    profile_image = decisions.get("profileImage") or {}
+    if (isinstance(profile_image, dict)
+            and profile_image.get("mode") == "generate"
+            and decisions.get("imageGenerationEnabled") is not True):
+        raise ValueError("profileImage.mode=generate requires imageGenerationEnabled=true.")
     locked_runtime = HOSTING_RUNTIME_LOCK.get(hosting)
     if locked_runtime and runtime != locked_runtime:
         if "runtime" in decisions:
@@ -830,7 +849,8 @@ if ($ContainerOnly -and $Publish) {{ throw "-ContainerOnly and -Publish cannot b
 if ($ContainerOnly -ne $ConfirmExistingTemplate) {{ throw "-ContainerOnly requires -ConfirmExistingTemplate after verifying the existing M365 Agent template" }}
 $envFile = Join-Path $PSScriptRoot ".env"
 $env:PYTHONIOENCODING = "utf-8"
-if (-not $ContainerOnly) {{
+$ReuseExistingFoundry = {reuse_existing_foundry}
+if (-not $ContainerOnly -and -not $ReuseExistingFoundry) {{
     python "{provision}" --env $envFile --template (Join-Path $PSScriptRoot "infra/foundry-public.json") --execute
     if ($LASTEXITCODE -ne 0) {{ throw "New public Foundry infrastructure failed; existing security settings were not changed" }}
 }}
@@ -866,7 +886,9 @@ Write-Output "Submitted tag $tag. Verify Type=Agent template in M365 and hiring 
 '''
 
 
-def write_deploy_script(target: Path, package_dir: Path) -> None:
+def write_deploy_script(
+    target: Path, package_dir: Path, *, reuse_existing_foundry: bool = False
+) -> None:
     publish = Path(__file__).resolve().parent / "publish_foundry_autopilot.py"
     build = Path(__file__).resolve().parent / "build_autopilot_image.py"
     provision = Path(__file__).resolve().parent / "provision_foundry.py"
@@ -874,8 +896,11 @@ def write_deploy_script(target: Path, package_dir: Path) -> None:
     infrastructure.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(Path(__file__).resolve().parents[1] / "templates/foundry-public/azuredeploy.json",
                  infrastructure)
-    content = DEPLOY_SCRIPT.format(package=package_dir.name, publish=publish, build=build,
-                                  provision=provision, scripts=provision.parent)
+    content = DEPLOY_SCRIPT.format(
+        package=package_dir.name, publish=publish, build=build, provision=provision,
+        scripts=provision.parent,
+        reuse_existing_foundry="$true" if reuse_existing_foundry else "$false",
+    )
     (target / "deploy.ps1").write_text(content, encoding="utf-8", newline="\n")
 
 
@@ -964,7 +989,8 @@ def resolve_package_dir(target: Path) -> Path:
 
 
 def scaffold_foundry_autopilot(
-    skill_root: Path, plan: ScaffoldPlan, variables: dict[str, str], force: bool
+    skill_root: Path, plan: ScaffoldPlan, variables: dict[str, str], force: bool,
+    *, reuse_existing_foundry: bool = False,
 ) -> set[str]:
     """Fetch the quickstart, then lay this skill's overlay on top of it."""
     fetch_quickstart(plan.target, force)
@@ -997,7 +1023,9 @@ def scaffold_foundry_autopilot(
             "メールを無効にしても空の返信が出ます。"
         )
     # The quickstart ships its own README; keep both rather than silently replacing theirs.
-    write_deploy_script(plan.target, package_dir)
+    write_deploy_script(
+        plan.target, package_dir, reuse_existing_foundry=reuse_existing_foundry
+    )
     readme = template_root / "README.md"
     content = TOKEN_PATTERN.sub(
         lambda match: variables.get(match.group(1), match.group(0)),
@@ -1073,12 +1101,20 @@ def scaffold(
                 infrastructure["AZURE_RESOURCE_GROUP"] = str(resource_group["name"])
             elif resource_group["mode"] == "existing":
                 raise ValueError("Confirm the existing resourceGroup.name.")
-        unresolved |= scaffold_foundry_autopilot(skill_root, plan, variables, force)
+        foundry = decisions.get("foundryProject")
+        if foundry is not None and not isinstance(foundry, dict):
+            raise ValueError("foundryProject must be an object.")
+        reuse_existing_foundry = bool(foundry)
+        unresolved |= scaffold_foundry_autopilot(
+            skill_root, plan, variables, force,
+            reuse_existing_foundry=reuse_existing_foundry,
+        )
         # The evaluation hub scripts run against the new teammate's .env, not the scaffold's.
         hub = {k: env[k] for k in ("DATAVERSE_URL", "PUBLISHER_PREFIX", "SOLUTION_NAME") if env.get(k)}
         merge_env(plan.target / ".env", {
             **runtime_settings(plan, decisions), **hub, **infrastructure,
             "AGENT_IMAGE_NAME": env.get("AGENT_IMAGE_NAME") or plan.agent_name,
+            "FOUNDRY_PROJECT_REUSE": "true" if reuse_existing_foundry else "false",
         })
         place_profile_image(decisions, plan.target, decisions_dir or Path.cwd())
     else:

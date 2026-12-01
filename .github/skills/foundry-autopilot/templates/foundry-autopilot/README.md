@@ -6,16 +6,16 @@ agentUser（自分のメールアドレスと予定表を持つ ID）が払い�
 同僚として呼べるようになります。
 
 頭脳は **GitHub Copilot SDK**（`runtime=copilot-sdk` に固定）で、モデルは**このテナント自身の
-Foundry デプロイ**を BYOK で使います。API キーではなく Entra ID / Managed Identity で認証します。
-ライブカタログからモデルを選び、新規 Foundry 内へデプロイします。既存 Azure 資産は流用しません。
-新規モデルには利用可能なクォータ・容量が必要です。
+Foundry デプロイ**を BYOK で使います。Azure OpenAI は Responses API、Anthropic は Messages API を使い、
+どちらも Entra ID / Managed Identity で認証します。ライブカタログからモデルを選び、新規 Foundry 内へ
+デプロイします。モデルごとの利用資格・容量・課金条件が適用されます。
 
 ## このディレクトリの構成
 
 | 出所 | 内容 |
 | --- | --- |
 | Microsoft 公式クイックスタート（`fetch_autopilot_quickstart.py` が取得） | `host_agent_server.py` / `agent_interface.py` / `infra/` / `scripts/` |
-| このスキルのオーバーレイ | `teammate_agent.py` / `copilot_brain.py` / `skill_sync.py` / `test_worker.py` / `image_tools.py` / `file_delivery.py` / `incoming_files.py` / `untrusted_content.py` / `dataverse.py` / `usage.py` / `schedules.py` / `schedule_host.py` / `main.py` / `ToolingManifest.json` |
+| このスキルのオーバーレイ | `teammate_agent.py` / `copilot_brain.py` / `model_provider.py` / `skill_sync.py` / `test_worker.py` / `image_tools.py` / `file_delivery.py` / `incoming_files.py` / `untrusted_content.py` / `dataverse.py` / `usage.py` / `schedules.py` / `schedule_host.py` / `main.py` / `ToolingManifest.json` |
 
 公式サンプルは**フォークせずそのまま**置いてあります。差分はオーバーレイ側だけにあるので、
 上流の修正を取り込みたくなったら `fetch_autopilot_quickstart.py --force` を流し直せます。

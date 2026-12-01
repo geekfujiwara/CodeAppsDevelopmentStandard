@@ -144,10 +144,16 @@ class TeammateAgent(AgentInterface):
         self._deployment = (
             os.getenv("ModelDeployment") or os.getenv("AZURE_OPENAI_DEPLOYMENT") or ""
         ).strip()
+        self._model_provider = (os.getenv("COPILOT_MODEL_PROVIDER") or "azure").strip().lower()
+        self._model_endpoint = (os.getenv("COPILOT_MODEL_ENDPOINT") or "").strip()
         if not self._project_endpoint:
             raise ValueError("FOUNDRY_PROJECT_ENDPOINT (or AZURE_AI_PROJECT_ENDPOINT) is required")
         if not self._deployment:
             raise ValueError("ModelDeployment (or AZURE_OPENAI_DEPLOYMENT) is required")
+        if self._model_provider not in ("azure", "anthropic"):
+            raise ValueError("COPILOT_MODEL_PROVIDER must be azure or anthropic")
+        if self._model_provider == "anthropic" and not self._model_endpoint:
+            raise ValueError("COPILOT_MODEL_ENDPOINT is required for the Anthropic provider")
 
         self._instance_client_id = os.getenv("FOUNDRY_AGENT_DEFAULT_INSTANCE_CLIENT_ID")
         self._credential = (
@@ -212,6 +218,8 @@ class TeammateAgent(AgentInterface):
         self._brain = CopilotBrain(
             project_endpoint=self._project_endpoint,
             model=self._deployment,
+            provider_type=self._model_provider,
+            model_endpoint=self._model_endpoint,
             skill_directories=[str(d) for d in self._skill_dirs],
         )
         from .skill_sync import SkillSync
@@ -404,10 +412,14 @@ class TeammateAgent(AgentInterface):
         """
         if not message.strip():
             return None
+        deployment = (os.getenv("EVAL_JUDGE_DEPLOYMENT") or "").strip()
+        if self._model_provider == "anthropic" and not deployment:
+            logger.info("Skipping acknowledgement: an OpenAI EVAL_JUDGE_DEPLOYMENT is not configured")
+            return None
         try:
             response = await asyncio.wait_for(
                 self._openai_client.responses.create(
-                    model=self._deployment,
+                    model=deployment or self._deployment,
                     instructions=self.ACK_INSTRUCTIONS,
                     input=f"<user_message>\n{message}\n</user_message>",
                     max_output_tokens=_ACK_MAX_OUTPUT_TOKENS,
@@ -425,9 +437,14 @@ class TeammateAgent(AgentInterface):
         return f"組み込みスキル（セッションに読み込み済み）: {', '.join(names)}" if names else ""
 
     async def _judge_text(self, prompt: str) -> str:
-        """Grade a regression answer with the same deployment (EVAL_JUDGE_DEPLOYMENT overrides it)."""
+        """Grade a regression answer through an OpenAI Responses API deployment."""
+        deployment = (os.getenv("EVAL_JUDGE_DEPLOYMENT") or "").strip()
+        if self._model_provider == "anthropic" and not deployment:
+            raise ValueError(
+                "Anthropic primary model requires EVAL_JUDGE_DEPLOYMENT for evaluation."
+            )
         response = await self._openai_client.responses.create(
-            model=os.getenv("EVAL_JUDGE_DEPLOYMENT") or self._deployment,
+            model=deployment or self._deployment,
             input=prompt,
             store=False,
         )

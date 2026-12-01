@@ -11,6 +11,10 @@ Azure の格納先は新規 RG／既存 RG のどちらかを必ず確認し、
 `resourceGroup: {"mode": "new" または "existing", "name": "<RG名>"}` に保存する。
 新規の名前は省略して自動導出できる。既存 RG は対象名を確認する。
 RG 以外の Azure リソースは流用せず、全てその1つの RG 内に新規作成する。
+利用者が既存の Foundry project を明示選択した場合だけ、次の例外を
+`foundryProject: {"mode":"existing","account":"<account名>","project":"<project名>","location":"<location>"}` に保存する。
+この場合は `discover_foundry_context.py` で account / project / endpoint と地域を実測し、
+`provision_foundry.py` による新規 account/project 作成は行わない。ACR や監視資産は既定経路の承認を維持する。
 
 メール受信と社外送信は別設定。初回ランナーは受信を既定で有効にする。
 社外送信不可のときは全宛先が社内と検証できない送信・転送・返信もコードで拒否する。
