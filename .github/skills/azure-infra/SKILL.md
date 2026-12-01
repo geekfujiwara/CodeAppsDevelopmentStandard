@@ -60,7 +60,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 | セキュアな Web × ストレージ | 公衆アクセス禁止ストレージのコンテンツを Web で安全配信 | [references/secure-website.md](references/secure-website.md) |
 | Web / SPA の Entra ID ログイン | 同一タブ redirect、API access token、認証後の実機検証 | [references/browser-auth.md](references/browser-auth.md) |
 | Microsoft Foundry エージェント | Web 組み込みエージェント / 知識グラウンディング(Work IQ・Foundry IQ・Fabric IQ) / AI Gateway ガバナンス | [references/foundry-agent.md](references/foundry-agent.md) |
-| Code Apps × Foundry Prompt Agent | Entra ID と Managed Identity を使う App Service 中継を既定経路とし、Private Link 必須時は閉域ネットワーク構成を fallback とする | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
+| Code Apps × Foundry Prompt Agent | API の Public 公開が禁止されていなければ、Entra ID 認証で保護した Public API を既定とする。追加のセキュリティ制御は要件に応じて選択可能 | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
 | MCP Server（Azure Functions） | 社内データを Copilot Studio エージェントへ公開する自前 MCP Server | [mcp-server スキル](../mcp-server/SKILL.md) |
 | 短期トークン発行（トークン ブローカー） | ブラウザから Azure サービスへ直結する（WebSocket 等）ための短期トークンを、Managed Identity で発行してカスタム コネクタ経由で渡す | [references/token-broker.md](references/token-broker.md) |
 
@@ -96,7 +96,7 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 
 ### Step 2: 事前確認で「Sure」にする
 1. [references/preflight-checklist.md](references/preflight-checklist.md) を上から確認する。
-2. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定し、公開バックエンド可否を判断する。
+2. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定する。API の Public 公開が禁止されていなければ、Entra ID 認証・認可で保護した Public API を既定とし、追加のセキュリティ制御は要件に応じて提案する。
 3. **公式仕様は Microsoft Learn MCP**（`microsoft_docs_search` / `microsoft_docs_fetch`）で裏取りし、推測を残さない。
 
 ### Step 3: MFA 認証済みセッションを確保する

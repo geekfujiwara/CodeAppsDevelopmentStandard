@@ -162,7 +162,7 @@ python .github/skills/custom-connector/scripts/create_connection.py invoke --con
 `200` と契約どおりの応答、API の保護されたログで想定利用者からの呼び出しを確認する。
 ランタイムの認証で単体実行を確認できなければ、別経路のトークンを流用せず未検証と記録し、Step 8 の Player で確認する。
 Foundry モデルを呼び出す API の場合は、モデルのデプロイやコネクタ単体呼び出しだけで終わらず、
-次の Step 8 で実際の Code Apps 画面から推論結果まで確認する（[Foundry Entra ID 標準経路](../azure-infra/references/foundry-agent-code-apps.md)）。
+次の Step 8 で実際の Code Apps 画面から推論結果まで確認する（[Foundry Entra ID 標準経路とネットワーク強化オプション](../azure-infra/references/foundry-agent-code-apps.md)）。
 
 ## Step 8: Code Apps に追加して呼ぶ
 

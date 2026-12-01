@@ -1,6 +1,6 @@
 # Code Apps × Microsoft Foundry Prompt Agent — Entra ID 標準経路
 
-> **既定経路**。利用者は Entra ID 委任 OAuth で中継 API に認証し、App Service は Managed Identity で Foundry を呼ぶ。
+> **既定経路**。API の Public 公開が組織ポリシーで禁止されていなければ、HTTPS で到達可能な App Service API を Entra ID 委任 OAuth と利用者認可で保護する。App Service は Managed Identity で Foundry を呼ぶ。Public 公開は匿名アクセスを意味しない。
 > Power Apps Player から Foundry の実応答を受け取る認証済み E2E は未検証のため、実稼働前に下記の受け入れゲートを通す。
 
 ```text
@@ -14,11 +14,20 @@ Power Apps Player / Code App
 
 - 既に利用者が閲覧できる入力だけで提案・要約などの単発 JSON 応答を生成する場合に検討する。
   標準の Prompt Agent が対象。Hosted Agent、M365 / Teams 公開、Agent Template / Autopilot は別経路。
-- **既定経路**は、コネクタ → App Service の HTTPS 受信と App Service → Foundry の公開エンドポイントへの送信が、
-  それぞれ組織ポリシーとデータ分類で許可される場合に使う。Entra ID による認可はネットワーク分離の代わりではない。
-- Private Link や非公開エンドポイントが必須の場合は、この既定経路に固執せず、**fallback として閉域ネットワーク構成を選ぶ**。
-  App Service / Foundry の受信・送信それぞれの Private Link 要件、VNet 統合、Private DNS、および
-  Power Platform コネクタからの到達経路を個別に設計・検証する。[ネットワーク設計](secure-website.md)と
+- API の Public 公開と App Service → Foundry の公開エンドポイント送信が組織ポリシー・データ分類で許可されるなら、
+  **Entra ID 認証・認可で保護した Public API を既定経路**として選ぶ。まずこの最小構成を提案し、ネットワーク要件がないのに
+  Private Link / VNet を追加して複雑性や運用負荷を増やさない。Public endpoint は認証なしで公開せず、未認証アクセスを拒否する。
+- 既定経路より強いセキュリティやネットワーク制御が求められる場合は、要件・費用・運用負荷を説明したうえで、
+  次の選択肢を**追加オプションとして提案**する。必要なものだけを選び、全てを一律に追加しない。
+
+  | オプション | 強化内容 / 適用条件 |
+  |---|---|
+  | 入口の IP 制限 | 安定して特定できる呼び出し元の送信元に限定できる場合に App Service のアクセス制限を追加する。Power Platform コネクタの送信元 IP 範囲と変更・リージョン要件を確認できない場合は採用しない。 |
+  | WAF / Front Door 等 | 公開入口で WAF・エッジ防御が必要な場合に追加する。コネクタからの経路、オリジン保護、認証の継続を実際の経路で検証する。 |
+  | Private Link / VNet | Public API または依存先の非公開化がポリシー・データ分類で必須の場合に選ぶ。App Service と Foundry の受信/送信、VNet 統合、Private DNS、Power Platform コネクタからの到達性を個別に設計する。 |
+  | API Management | 複数 API の一元的な認可ポリシー、クォータ、レート制限、監査が必要な場合に API gateway として追加する。 |
+
+  Private Link を選ぶ場合は [ネットワーク設計](secure-website.md)と
   [App Service の受信/送信の違い][app-service-network]を参照し、Private Endpoint だけで全経路が閉じると仮定しない。
 - コネクタと接続参照は Code App と同じソリューションに置く。Player 検証には、利用条件を満たす
   ライセンスまたは課金設定と、意図した利用者のアプリ・接続へのアクセスを用意する
