@@ -45,6 +45,10 @@ npm run predeploy
 npm run deploy -- --solution-id <solution-id>
 ```
 
+`--check-auth` は `PP_AUTH_ACCOUNT` が設定され、npm CLI のアクティブアカウントと一致している場合だけ
+接続一覧の読み取りへ進む。別アカウントで作った接続が PAC で `Connected` に見えても、この照合の代わりにならない。
+一覧取得の成功は個別接続の `Connected` や Player 上の実行成功を保証しない。
+
 テンプレートのdeployはビルドと既存predeployを保持し、`scripts/deploy.mjs` から共通Pythonラッパーを呼ぶ。
 ラッパー自身もpredeployを必須実行し、失敗したらpushしない。
 CLIの保存済みアカウントを照合し、通常は `--non-interactive` で実行する。

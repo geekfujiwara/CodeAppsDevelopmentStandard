@@ -73,13 +73,13 @@ python .github/skills/mcp-server/scripts/configure_connector_oauth.py --audience
 
 ## Step 2: API 側の認可をコネクタに合わせる
 
-on-behalf-of でも同意経由でも、API に届くのは **API アプリ自身をクライアントにした委任の v1 トークン**
-（`appid` = API アプリ、`scp` = Graph の `User.Read`、利用者の `oid` あり）。API は次のどちらかで許可し、それ以外は 401 にする。
+対象テナントの署名・issuer・audience・有効期限を検証し、対象利用者の委任アクセストークンだけを受け付ける。
+`appid` / `azp` と `scp` は実際のコネクタ経路で照合し、トークンのバージョンや値を一律に仮定しない。
+既存 OAuth テンプレートの検証例では API アプリ自身がクライアントの v1 トークンに `User.Read` が入った。
+これは Graph 用アクセストークンや `User.Read` の有無だけで API を許可してよいという意味ではない。
 
-- 委任トークン（`scp` と `oid` がある）で、`scp` に公開スコープがある（CLI など別クライアント）
-- 委任トークンで、`appid` / `azp` が信頼するクライアント（既定は API アプリ自身。シークレットを持つコネクタだけが取れる）
-
-実装例は realtime-speech の Function テンプレートの `authorizeClaims()`。
+新規 API では、対象 API の委任スコープ、許可されたクライアント、利用者に許可された操作を照合する。
+既存テンプレートとの互換が必要な場合は、[既存構成の検証例](references/troubleshooting.md#2-api-が-401missing-scopeを返すcli-のトークンでは通る)と実トークンの契約を確認して選定する。
 
 ## Step 3: コネクタを作成する
 
@@ -119,50 +119,61 @@ python .github/skills/custom-connector/scripts/deploy_connector.py --connector-d
 Business / Non-business 分類の変更は、影響範囲を確認し、権限と管理者承認がある場合に限り dry-run → apply → 読み戻し → 元の操作を 1 回リトライする。
 分類変更を無断で行わず、DLP を無効化・回避しない。変更権限や承認がない場合は、その変更だけを保留して必要なロール・承認者を示す。
 
-## Step 5: 接続参照を用意する
+## Step 5: 接続を作成する
+
+新規接続では先に plan を作る。対象環境・接続所有者の認証と plan の内容を照合し、ハッシュの承認後に apply する。
+plan はコネクタ定義を読み、OBO 対応なら `mode: obo` と表示する。
 
 ```powershell
-python .github/skills/code-apps/scripts/setup_connection_reference.py --api-id <shared_…> --solution-name <solution> --prefix <prefix>
-```
-
-## Step 6: 接続を作成してバインドする
-
-plan を作り、内容とハッシュを承認してから apply する。plan はコネクタ定義を読み、`mode: obo（ブラウザ不要）` と表示する。
-
-```powershell
-python .github/skills/custom-connector/scripts/create_connection.py plan --connector <shared_…> `
-  --display-name "<表示名>" --connection-reference <接続参照の論理名>
+python .github/skills/custom-connector/scripts/create_connection.py plan --environment <environment-id> `
+  --connector <shared_…> --display-name "<表示名>"
 python .github/skills/custom-connector/scripts/create_connection.py apply --plan .mcp/connection-plan.json --plan-hash <sha256>
 ```
 
-apply は on-behalf-of 接続を作成し（名前はサーバーが `shared-<コネクタ>-<GUID>` の形で決める）、`Connected` を読み戻して接続参照にバインドする。
-失敗したら作成した接続を削除する。所要時間は数秒。
+apply は on-behalf-of 接続を作成し（名前はサーバーが `shared-<コネクタ>-<GUID>` の形で決める）、`Connected` を読み戻す。
+すでに対象コネクタの正常な接続があれば、承認済みの接続を再利用し重複作成しない。
 
-> plan が `mode: consent` になったら、コネクタの on-behalf-of がランタイムに届いていない。Step 3 を再実行して `[sync]` を確かめる。
+> OBO を予定していて plan が `mode: consent` なら、コネクタの OBO 設定とランタイムの同期結果を確認する。
 > on-behalf-of を使えない API でブラウザ同意する方法、所有者にポータルで作ってもらう方法は [troubleshooting](references/troubleshooting.md#ブラウザで接続を作る方法on-behalf-of-を使えない場合) を参照。
+
+## Step 6: 検証済み接続に専用の接続参照を作る
+
+Code App ルートで、[認証運用](../code-apps/references/authentication-lifecycle.md)に沿って本手順の接続所有者を `PP_AUTH_ACCOUNT` に設定する。
+`--check-auth` で npm 版 `pa` のアカウントと接続一覧の取得を確認してから、`Connected` の接続 ID を明示して作成する。
+
+```powershell
+python .github/skills/code-apps/scripts/deploy_code_app.py --check-auth
+python .github/skills/code-apps/scripts/setup_connection_reference.py --api-id <shared_…> `
+  --solution-name <solution> --prefix <prefix> --logical-name <reference> --connection-id <connection-id>
+```
+
+接続参照に未検証の ID は指定しない。バインドとソリューション所属を読み戻し、別コネクタの `.env` キー・参照は上書きしない。
 
 ## Step 7: 操作を呼んで確かめる
 
-Code Apps を作る前に、接続経由で操作を 1 回呼ぶ。値は表示せず、ステータスと応答の形だけを出す。
+画面からの実行を検証する前に、接続経由で対象の操作を 1 回呼ぶ。値は表示せず、ステータスと応答の形だけを出す。
+POST などは OpenAPI と同じ `--method` と合成の `--body` を指定する。
 
 ```powershell
 python .github/skills/custom-connector/scripts/create_connection.py invoke --connector <shared_…> `
   --connection-name <接続名> --path <操作のパス>
 ```
 
-`200` と応答の形が出れば、コネクタ → 接続 → API の認可までつながっている。API のログで呼び出し元（`oid`）も確認する。
-Foundry モデルを呼び出す API の場合も、エージェント／モデルの実応答と失敗時の契約を検証する。モデルのデプロイやコネクタ単体呼び出しだけで終わらず、
-次の Step 8 で実際の Code Apps 画面から推論結果まで確認する。
+`200` と契約どおりの応答、API の保護されたログで想定利用者からの呼び出しを確認する。
+ランタイムの認証で単体実行を確認できなければ、別経路のトークンを流用せず未検証と記録し、Step 8 の Player で確認する。
+Foundry モデルを呼び出す API の場合は、モデルのデプロイやコネクタ単体呼び出しだけで終わらず、
+次の Step 8 で実際の Code Apps 画面から推論結果まで確認する（[Foundry Entra ID 連携候補](../azure-infra/references/foundry-agent-code-apps.md)）。
 
 ## Step 8: Code Apps に追加して呼ぶ
 
 ```powershell
-npx --no pa app add data-source --connector <shared_…> --connection-ref <論理名> --solution-id <GUID> --non-interactive
+python .github/skills/code-apps/scripts/add_data_source.py --connector <shared_…> `
+  --connection-ref <論理名> --solution-id <GUID> --as action
 ```
 
 `src/generated/services/<Title>Service.ts` が生成され、OpenAPI の `operationId` がメソッドになる。
 生成サービスは遅延読み込みにする（未追加でもビルドできる。realtime-speech の `token.ts` の方式）。
-初回起動時にプレイヤーが「Allow &lt;アプリ&gt; to access your data?」を出したら、接続が「Connection Complete」と表示されることを確かめて Allow する。
+初回起動時にプレイヤーが「Allow &lt;アプリ&gt; to access your data?」を出したら、接続が「Connection Complete」と表示されることを確かめ、利用者本人が Allow する。
 
 ## Step 9: 後片付け
 
@@ -178,11 +189,11 @@ python .github/skills/custom-connector/scripts/create_connection.py delete --con
 
 - [ ] 環境・ソリューション・接続・既存アプリ・API ホストを `.env` / API / CLI で解決し、質問を真の承認ブロッカーに限定した
 - [ ] アプリに自分自身のスコープ・Graph `User.Read`・Azure API Connections の事前承認があり、シークレットは `.secrets/` にだけある
-- [ ] API がコネクタのトークン（`scp=User.Read`、`appid`=API アプリ）を許可し、アプリ専用トークンを拒否する
+- [ ] 対象 API 向けの委任トークンを実コネクタ経由で検証し、未許可ユーザー・クライアントとアプリ専用トークンを拒否する
 - [ ] `deploy_connector.py` が `[sync] ランタイム側に反映済み（on-behalf-of=有効）` とリダイレクト URI を表示した
 - [ ] DLP 事前診断を行わず接続を試した。拒否された場合のみ最小範囲を診断し、必要な分類変更は承認後に読み戻した（拒否がなければDLP変更なし）
 - [ ] 認証なしのコネクタは https・GET だけで、取得先の利用規約を確かめ、取得に失敗したときの代わりの入力（貼り付け）を用意した
-- [ ] plan が `mode: obo`、apply で接続が `Connected` になり、接続参照にバインドされた
-- [ ] `invoke` が 200 を返し、API のログに呼び出し元が出た
+- [ ] 接続が `Connected` になり、その接続 ID で接続参照のバインド・所属を読み戻した（OBO 対応時は承認済み plan を使用）
+- [ ] 認証済みの実行で `200` と期待する応答を得て、API のログで想定利用者からの呼び出しを確認した
 - [ ] Foundry連携では、デプロイ済み Code Apps の操作から Foundry の実推論と結果表示／保存までを E2E で確認した。未接続モックは完了扱いしていない
 - [ ] 検証用の接続・コネクタを削除した

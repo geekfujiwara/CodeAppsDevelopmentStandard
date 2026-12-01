@@ -13,12 +13,12 @@ from pa_cli import environment_id, list_connections, load_project_env, run_with_
 def main() -> None:
     load_project_env()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-auth", action="store_true", help="Read-only authentication check; never push.")
+    parser.add_argument("--check-auth", action="store_true", help="Verify PP_AUTH_ACCOUNT and read connections; never push.")
     parser.add_argument("--solution-id")
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     environment_id()
-    verify_cli_account(args.timeout)
+    verify_cli_account(args.timeout, required=args.check_auth)
     if args.check_auth:
         list_connections(args.timeout)
         print("OK: CLI account and connection-resource cache verified; no deployment performed.")
