@@ -2477,3 +2477,76 @@ Foundry Autopilot のテンプレートにはこれに当たる処理が無か�
 `clean_acknowledgement()` が `NONE` を「送らない」に変える。相手の文の引用も禁止した。
 回帰テストは前置きもテストのターンに含めて記録し、「雑談に前置きを付けない」ケースで検査する。
 続けて利用者のメッセージも同じエラーになる場合だけ、その利用者のロール（[foundry-autopilot.md](foundry-autopilot.md) §6-1）を確認する。
+
+## 100. 既存 Foundry project を選んだのに新規基盤を作成しようとして止まる（恒久対策）
+
+**症状**: `foundryProject` で既存 account / project を明示したのに、
+`provision_foundry.py` がその resource group を bootstrap 所有として検証し、
+「既存 Azure resources cannot be adopted」で停止する。デプロイ スクリプトまで通っても
+再度 `provision_foundry.py` が呼ばれる。
+
+**原因**: 第1段階ランナーと生成済み `deploy.ps1` の両方が、新規基盤だけを前提に
+`--new-foundation` と `provision_foundry.py --execute` を固定で使っていた。
+
+**対処（恒久対策済み）**: `foundryProject` の account / project / location と
+既存 resource group の組合せを `build_plan()` / `validate_decisions()` で検証する。
+既存 project の場合、`discover_foundry_context.py --write` で endpoint を実測し、
+`prepare_first_stage.py` では `--new-foundation` を付けない。
+scaffold は `FOUNDRY_PROJECT_REUSE=true` と `$ReuseExistingFoundry = $true` を生成し、
+`deploy.ps1` の新規基盤作成を skip する。
+
+## 101. 主モデルが存在しないのに Agent version の発行まで進む（恒久対策）
+
+**症状**: コンテナーの環境変数には deployment 名が入っているが、実際の
+Foundry deployment が無い、作成中、または別 provider 形式で、初回会話だけ失敗する。
+
+**原因**: 発行前チェックが画像モデルだけを ARM read-back し、
+`ModelDeployment` / `AUTOPILOT_MODEL_DEPLOYMENT` の実在・状態・format を検証していなかった。
+また Anthropic provider のときも進捗通知と評価だけが OpenAI Responses API に送られていた。
+
+**対処（恒久対策済み）**: `publish_foundry_autopilot.py` が主モデルを
+provider ごとの期待 format（Azure = OpenAI、Anthropic = Anthropic）で検証し、
+`Succeeded` でない deployment は発行前に止める。Anthropic 主モデルでは別の
+`EVAL_JUDGE_DEPLOYMENT` を必須にし、進捗通知と採点だけはその OpenAI deployment を使う。
+`model_provider.py` は provider-specific な `ProviderConfig` を組み立てる。
+
+## 102. `profileImage.mode=generate` でプロンプトだけ残って写真が設定されない（恒久対策）
+
+**症状**: `assets/profile-prompt.txt` は作られるが `assets/profile.png` が無く、
+採用後の `setup_autopilot_instance.py` が写真設定を暗黙に skip する。
+
+**原因**: generate モードの scaffold はプロンプト保存だけで、画像モデルの
+provision と `generate_profile_image.py` の実行を呼んでいなかった。
+
+**対処（恒久対策済み）**: generate モードは `imageGenerationEnabled=true` を必須にする。
+第1段階ランナーは画像 deployment の provision / check の後に
+`generate_profile_image.py` を実行し、その成否を確認してから publish へ進む。
+画像 API は `auth_helper.get_session()` の共有認証を使い、テストで URL・model・PNG 出力を検証する。
+
+## 103. Global Administrator なのに Foundry と Azure リソースが 403 になる（恒久対策）
+
+**症状**: Microsoft 365 の Global Administrator で本人確認できても、
+subscription / Foundry account / ACR の ARM と data plane が 403 / 401 になる。
+
+**原因**: Entra ディレクトリ ロールと Azure RBAC、Foundry data plane は別の承認体系。
+Global Administrator や AI Administrator の名前だけでは Azure RBAC を推定できない。
+
+**対処（恒久対策済み）**: 開発者の Foundry account scope には `Foundry Owner`、
+既存モデルだけを使う場合は `Foundry User` を選ぶ。quota だけが必要なら
+subscription scope に `Cognitive Services Usages Reader` を追加する。
+外部 ACR の quick build / push は Foundry role ではなく ACR role
+（`Container Registry Tasks Contributor` + `Container Registry Repository Writer`）で分離する。
+ロール改名中の互換は `Foundry User` → `Azure AI User` のフォールバックで処理し、
+runtime instance には project と画像 API の account の両 scope へ `Foundry User` を付ける。
+
+## 104. hosted agent の Copilot SDK で shell / edit / write が公開される（恒久対策）
+
+**症状**: MCP や画像生成以外にもローカルの `bash` / `edit` / `write` をモデルが選べ、
+コンテナーのホストファイルやランタイムへ到達する。
+
+**原因**: `ToolSet().add_builtin("*")` はコーディング用組み込みツールまで全許可し、
+`system_message.mode="replace"` は SDK の既定安全セクションも差し替えていた。
+
+**対処（恒久対策済み）**: Autopilot は `skill` と `task_complete` の安全な
+built-in、全 MCP、turn ごとの custom tools だけを `available_tools` に列挙する。
+shell / edit / write の wildcard は使わず、system message は `customize` で SDK の既定ガードを保持する。

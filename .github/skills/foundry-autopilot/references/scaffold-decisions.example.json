@@ -43,6 +43,13 @@
     "mode": "file",
     "path": "assets/agent-icon.png"
   },
+  "copilotModel": {
+    "provider": "azure",
+    "name": "gpt-chat-existing",
+    "deployment": "gpt-chat-existing",
+    "hosting": "azure",
+    "reuseExistingDeployment": true
+  },
   "goal": "d",
   "poc": {
     "selected": false

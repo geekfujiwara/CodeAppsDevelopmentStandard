@@ -32,7 +32,9 @@ AI teammate / AIチームメイト / AI チームメイトの既定は **Foundry
 | Frontier preview program に登録済み | M365 管理センター |
 | 採用後、agent user に Microsoft 365 Frontier for Autopilot を割り当てる担当者がいる | `License Administrator` |
 | 承認できる管理者がいる（`Global Administrator` または `AI Administrator`） | 事前確認の質問 5 |
-| サブスクリプション / RG で `Owner`（または `Contributor` + `Role Based Access Control Administrator`） | `az role assignment list` |
+| 開発者に Foundry account scope の `Foundry Owner` | Foundry portal / Azure IAM |
+| quota を確認するなら subscription scope の `Cognitive Services Usages Reader` | Azure IAM |
+| Foundry account 外の ACR へビルド・push する権限 | ACR scope の `Container Registry Tasks Contributor` + `Container Registry Repository Writer` |
 | Foundry アカウントが hosted agents 対応リージョンにある | [Learn: hosted agent quickstart](https://learn.microsoft.com/azure/foundry/agents/quickstarts/quickstart-hosted-agent) |
 
 Docker は**不要**。イメージは ACR Tasks（`az acr build`）でクラウド ビルドする。
@@ -40,6 +42,19 @@ Docker は**不要**。イメージは ACR Tasks（`az acr build`）でクラウ
 前提が不足または未確認のまま発行しない。`--check` が成功しても、プレビュー参加・ライセンス・
 管理者承認など UI / 担当者による確認が必要な前提を満たしたことにはならない。
 確認できなければ停止し、通常 Agent のデプロイや自己ホストで成功扱いにしない。
+
+Global Administrator / AI Administrator は Azure RBAC の `Owner`、`Foundry Owner`、`Foundry User`
+を自動では付与しない。既存モデルだけを使う開発者は `Foundry User`、モデルのデプロイ・Agent 公開も
+行う開発者は account scope の `Foundry Owner`（または `Foundry Account Owner` + `Foundry User`）を使う。
+Foundry ロールは改名移行中なので、スクリプトは新名称でロール定義を探し、
+見つからない場合に旧名称へフォールバックする。
+
+| 新名称 | 旧名称 |
+|---|---|
+| Foundry User | Azure AI User |
+| Foundry Owner | Azure AI Owner |
+| Foundry Account Owner | Azure AI Account Owner |
+| Foundry Project Manager | Azure AI Project Manager |
 
 ## 3. 経路の全体像
 
@@ -343,32 +358,38 @@ Requests の Type と Agents for your team からの hire を確認済みのテ�
 
 公式サンプルの中身は **Foundry Responses API を 1 回呼ぶだけ**で、複数手順の作業は苦手。
 **GitHub Copilot SDK**（`github-copilot-sdk`。Copilot CLI と同じランタイムをライブラリとして使う）を
-頭脳に据えると、計画立案・シェル / Python 実行・ファイル操作・多段ツール呼び出しが入る。
+頭脳に据えると、計画立案・多段 MCP / custom tool 呼び出し・コンテキスト圧縮が入る。
+ローカル shell / edit / write は公開せず、コード実行は隔離された Toolbox / MCP へ任せる。
 モデルは BYOK プロバイダーとして**同じ Foundry デプロイ**を向くので、別枠のモデル費用は増えない。
 
 ```python
-from copilot import CopilotClient, PermissionHandler, ProviderConfig, ToolSet
+from copilot import CopilotClient, PermissionHandler, ProviderConfig
 
 session = await client.create_session(
     session_id=session_id,
     provider=ProviderConfig(
         type="azure", base_url=FOUNDRY_PROJECT_ENDPOINT,
         wire_api="responses", bearer_token=<https://ai.azure.com/.default のトークン>,
-    ),
+    ),  # Anthropic は type="anthropic"、Foundry の /anthropic endpoint と同じ bearer_token
     model=<ModelDeployment>,
     mcp_servers={ "mcp_MailServer": {
         "type": "http", "url": "...",
         "headers": {"Authorization": f"Bearer {委任トークン}"} } },
-    available_tools=ToolSet().add_builtin("*").add_mcp("*"),
-    system_message={"mode": "replace", "content": instructions},
+    available_tools=["builtin:skill", "builtin:task_complete", "mcp:*", "custom:my_tool"],
+    system_message={"mode": "customize", "content": instructions},
     on_permission_request=PermissionHandler.approve_all,
 )
 ```
+
+Anthropic provider は Messages API を使うため `wire_api` は指定しない。Foundry endpoint は
+`https://<resource>.services.ai.azure.com/anthropic`。Copilot SDK の `bearer_token` で短期 Entra ID
+トークンを渡せる。`EVAL_JUDGE_DEPLOYMENT` は OpenAI Responses API を使う評価用デプロイとして別途設定する。
 
 | 論点 | やること |
 |---|---|
 | Agent 365 の MCP | Responses API の `{"type":"mcp", server_url, headers}` を `{"type":"http", url, headers}` に読み替えて `mcp_servers` に渡す。委任トークンはそのまま使えるので**ユーザーの権限のまま**動く |
 | トークンの失効 | 委任トークンは 1 時間程度で切れる。**セッションはトークンごと**にキャッシュし、変わったら作り直す（古いセッションは失効トークンを使い続ける） |
+| ホスト保護 | `builtin:*` を使わず、shell / edit / write は公開しない。`customize` は SDK の安全セクションを保持する |
 | 同時実行 | SDK のセッションは 1 ターンずつ。Teams / M365 Copilot は activity をまとめて投げてくるので、**ターンを直列化**しないと idle 待ちでデッドロックする |
 | ランタイム | `CopilotClient.start()` が初回に GitHub Releases からランタイムを取りに行く。**Dockerfile でビルド時に取得**しておく（下記） |
 

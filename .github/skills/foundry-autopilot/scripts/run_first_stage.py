@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def skill_root(target: Path) -> Path:
@@ -44,9 +45,24 @@ def validate_decisions(decisions: dict) -> None:
     group_name = resource_group.get("name", "")
     if not isinstance(group_name, str) or (resource_group["mode"] == "existing" and not group_name.strip()):
         raise ValueError("Confirm the existing resourceGroup.name.")
+    foundry = decisions.get("foundryProject")
+    if foundry is not None:
+        if not isinstance(foundry, dict) or foundry.get("mode") != "existing":
+            raise ValueError("foundryProject.mode must be existing when a Foundry project is reused.")
+        for key in ("account", "project", "location"):
+            if not isinstance(foundry.get(key), str) or not foundry[key].strip():
+                raise ValueError(f"foundryProject.{key} is required.")
+        if resource_group["mode"] != "existing":
+            raise ValueError("An existing Foundry project requires an existing resourceGroup.")
     image = decisions.get("profileImage") or {}
-    if not isinstance(image, dict) or image.get("mode") != "file" or not image.get("path"):
-        raise ValueError("Supply the user's profile icon as profileImage={mode:file,path:...}.")
+    if not isinstance(image, dict) or image.get("mode") not in ("file", "generate"):
+        raise ValueError("profileImage.mode must be file or generate.")
+    if image["mode"] == "file" and not image.get("path"):
+        raise ValueError("profileImage.path is required when mode is file.")
+    if image["mode"] == "generate" and not image.get("prompt"):
+        raise ValueError("profileImage.prompt is required when mode is generate.")
+    if image["mode"] == "generate" and decisions.get("imageGenerationEnabled") is not True:
+        raise ValueError("profileImage.mode=generate requires imageGenerationEnabled=true.")
     styles = decisions.get("communicationStyle") or {}
     if not isinstance(styles, dict):
         raise ValueError("communicationStyle must be an object.")
@@ -100,10 +116,18 @@ def main() -> int:
         scaffold.build_plan(decisions, target)
         scaffold.communication_style(decisions)
         if args.plan:
+            existing_foundry = decisions.get("foundryProject")
             print(json.dumps({"hosting": "foundry-autopilot", "goal": "d",
-                              "infrastructure": "new-public",
+                              "infrastructure": (
+                                  "existing-foundry-project" if existing_foundry else "new-public"
+                              ),
                               "resourceGroup": decisions["resourceGroup"],
-                              "steps": ["provision-new-public-foundry", "discover",
+                              "foundryProject": existing_foundry,
+                              "steps": [(
+                                            "reuse-existing-foundry-project"
+                                            if existing_foundry else
+                                            "provision-new-public-foundry"
+                                        ), "discover",
                                         "scaffold", "hub", "publish", "approve/hire",
                                         "instance", "logic-app", "Teams API + Hub acceptance"]}, indent=2))
             return 0
@@ -132,15 +156,48 @@ def main() -> int:
                 group_values = {"AZURE_RESOURCE_GROUP_MODE": resource_group["mode"]}
                 if resource_group.get("name"):
                     group_values["AZURE_RESOURCE_GROUP"] = resource_group["name"].strip()
+                foundry = decisions.get("foundryProject")
+                if foundry:
+                    group_values["FOUNDRY_PROJECT_REUSE"] = "true"
                 apply_decision_env(env_path, group_values)
-                run("provision_foundry.py", "--env", str(env_path),
-                    "--agent-name", decisions["agentName"], "--execute")
+                if foundry:
+                    run(
+                        "discover_foundry_context.py", "--env", str(env_path),
+                        "--account", str(foundry["account"]).strip(),
+                        "--project", str(foundry["project"]).strip(),
+                        "--write", str(env_path),
+                    )
+                    discovered = scaffold.load_dotenv(env_path)
+                    if (
+                        discovered.get("AZURE_RESOURCE_GROUP")
+                        and discovered["AZURE_RESOURCE_GROUP"] != group_values["AZURE_RESOURCE_GROUP"]
+                    ):
+                        raise ValueError(
+                            "The selected Foundry project belongs to another resource group: "
+                            f"{discovered['AZURE_RESOURCE_GROUP']}"
+                        )
+                    apply_decision_env(env_path, {
+                        "AZURE_LOCATION": str(foundry["location"]).strip(),
+                        "FOUNDRY_ACCOUNT_NAME": str(foundry["account"]).strip(),
+                        "FOUNDRY_PROJECT_NAME": str(foundry["project"]).strip(),
+                        "AZURE_AI_ACCOUNT": str(foundry["account"]).strip(),
+                        "AZURE_AI_PROJECT": str(foundry["project"]).strip(),
+                        "AZURE_OPENAI_RESOURCE_GROUP": resource_group["name"].strip(),
+                        "AZURE_OPENAI_ACCOUNT": str(foundry["account"]).strip(),
+                    })
+                else:
+                    run("provision_foundry.py", "--env", str(env_path),
+                        "--agent-name", decisions["agentName"], "--execute")
+                apply_decision_env(
+                    env_path, copilot_model_env(decisions, scaffold.load_dotenv(env_path))
+                )
                 model_args = [argument for flag, value in (
                     ("--model", args.model), ("--model-version", args.model_version),
                     ("--model-sku", args.model_sku), ("--model-location", args.model_location),
                 ) if value for argument in (flag, value)]
+                foundation_args = [] if decisions.get("foundryProject") else ["--new-foundation"]
                 run("prepare_first_stage.py", "--env", str(env_path), "--execute",
-                    "--new-foundation", *model_args)
+                    *foundation_args, *model_args)
                 plan = scaffold.build_plan(decisions, target)
                 scaffold.scaffold(plan, scaffold.load_dotenv(env_path), True, decisions, decisions_file.parent)
                 scaffold.install_skills(scaffold.skills_root(plan), scaffold.load_dotenv(env_path), env_path)
@@ -151,6 +208,13 @@ def main() -> int:
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
             if decisions["imageGenerationEnabled"]:
                 run("provision_image_model.py", "--env", str(env_path), "--execute", "--shared-auth")
+                profile = decisions.get("profileImage") or {}
+                if profile.get("mode") == "generate":
+                    run(
+                        "generate_profile_image.py", "--env", str(env_path),
+                        "--prompt-file", str(target / "assets" / "profile-prompt.txt"),
+                        "--out", str(target / "assets" / "profile.png"),
+                    )
             # Preflight precedes the build; the generated deploy script also preflights before publish.
             run("publish_foundry_autopilot.py", "--env", str(env_path), "--check")
             run("powershell", "-NoProfile", "-File", str(target / "deploy.ps1"))
@@ -200,6 +264,33 @@ def apply_decision_env(path: Path, values: dict[str, str]) -> None:
             output.append(line)
     output.extend(f"{key}={value}" for key, value in remaining.items())
     path.write_text("\n".join(output) + "\n", encoding="utf-8")
+
+
+def copilot_model_env(decisions: dict, environment: dict[str, str]) -> dict[str, str]:
+    model = decisions.get("copilotModel")
+    if model is None:
+        return {"COPILOT_MODEL_PROVIDER": "azure", "COPILOT_MODEL_ENDPOINT": ""}
+    if not isinstance(model, dict):
+        raise ValueError("copilotModel must be an object.")
+    provider = str(model.get("provider") or "").strip().lower()
+    deployment = str(model.get("deployment") or "").strip()
+    if provider not in ("azure", "anthropic") or not deployment:
+        raise ValueError("copilotModel requires provider (azure or anthropic) and deployment.")
+    values = {
+        "COPILOT_MODEL_PROVIDER": provider,
+        "COPILOT_MODEL_ENDPOINT": "",
+        "AUTOPILOT_MODEL_DEPLOYMENT": deployment,
+    }
+    if provider == "azure":
+        values["AZURE_OPENAI_DEPLOYMENT"] = deployment
+        values["EVALUATION_JUDGE_DEPLOYMENT"] = deployment
+    if provider == "anthropic":
+        project_endpoint = (environment.get("FOUNDRY_PROJECT_ENDPOINT") or "").strip()
+        parsed = urlsplit(project_endpoint)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("FOUNDRY_PROJECT_ENDPOINT is required for the Anthropic Foundry endpoint.")
+        values["COPILOT_MODEL_ENDPOINT"] = f"{parsed.scheme}://{parsed.netloc}/anthropic"
+    return values
 
 
 def deploy_hub(root: Path, target: Path, env: dict[str, str]) -> None:
