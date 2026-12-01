@@ -1,8 +1,7 @@
-# Code Apps × Microsoft Foundry Prompt Agent — Entra ID 連携候補
+# Code Apps × Microsoft Foundry Prompt Agent — Entra ID 標準経路
 
-> **検証候補・既定化前**。App Service の起動と未認証拒否、コネクタ接続・接続参照の読み戻し、
-> Code App への組み込みと push までは確認済み。Power Apps Player から Foundry の実応答を受け取る
-> 認証済み E2E は未検証。下記の受け入れゲートを通すまで稼働済みと扱わない。
+> **既定経路**。利用者は Entra ID 委任 OAuth で中継 API に認証し、App Service は Managed Identity で Foundry を呼ぶ。
+> Power Apps Player から Foundry の実応答を受け取る認証済み E2E は未検証のため、実稼働前に下記の受け入れゲートを通す。
 
 ```text
 Power Apps Player / Code App
@@ -15,10 +14,12 @@ Power Apps Player / Code App
 
 - 既に利用者が閲覧できる入力だけで提案・要約などの単発 JSON 応答を生成する場合に検討する。
   標準の Prompt Agent が対象。Hosted Agent、M365 / Teams 公開、Agent Template / Autopilot は別経路。
-- **コネクタ → App Service の公開 HTTPS 受信**と **App Service → Foundry の公開エンドポイントへの送信**が、
-  それぞれ組織ポリシーとデータ分類で許可されることを確認する。Entra ID による認可はネットワーク分離の代わりではない。
-  この経路で Private Link や非公開の依存先への接続が必須ならこの簡易構成を使わず、
-  [ネットワーク設計](secure-website.md)と[App Service の受信/送信の違い][app-service-network]に従う。
+- **既定経路**は、コネクタ → App Service の HTTPS 受信と App Service → Foundry の公開エンドポイントへの送信が、
+  それぞれ組織ポリシーとデータ分類で許可される場合に使う。Entra ID による認可はネットワーク分離の代わりではない。
+- Private Link や非公開エンドポイントが必須の場合は、この既定経路に固執せず、**fallback として閉域ネットワーク構成を選ぶ**。
+  App Service / Foundry の受信・送信それぞれの Private Link 要件、VNet 統合、Private DNS、および
+  Power Platform コネクタからの到達経路を個別に設計・検証する。[ネットワーク設計](secure-website.md)と
+  [App Service の受信/送信の違い][app-service-network]を参照し、Private Endpoint だけで全経路が閉じると仮定しない。
 - コネクタと接続参照は Code App と同じソリューションに置く。Player 検証には、利用条件を満たす
   ライセンスまたは課金設定と、意図した利用者のアプリ・接続へのアクセスを用意する
   （[Code Apps の要件][code-apps-licensing]）。未充足でも開発・ビルド・push を妨げない。
@@ -74,7 +75,7 @@ Power Apps Player / Code App
 |---|---|
 | 中継 API | ヘルス `200`、未認証の推論 `401`、認証済みでも未許可のクライアント・利用者を拒否する。 |
 | Power Platform 設定 | 対象環境の接続が `Connected`。専用接続参照のバインドとソリューション所属、生成アクションと push を確認する。 |
-| **認証済み E2E（既定化条件）** | ライセンスのある一般利用者が Power Apps Player で本人接続を許可し、合成入力で生成する。推論 `200` と正しい JSON の画面表示、Broker の相関 ID と Foundry の応答 ID・対象 Agent/モデルが一致することを確認する。管理者や接続所有者だけの検証で代替しない。 |
+| **認証済み E2E（実稼働前の受け入れ条件）** | ライセンスのある一般利用者が Power Apps Player で本人接続を許可し、合成入力で生成する。推論 `200` と正しい JSON の画面表示、Broker の相関 ID と Foundry の応答 ID・対象 Agent/モデルが一致することを確認する。管理者や接続所有者だけの検証で代替しない。 |
 | 異常時・副作用 | 未許可ユーザー、接続失効、推論エラーを表示でき、確認前に元データ更新や送信が起きないことを確認する。 |
 
 [ブラウザ自動化方針](../../standard/references/browser-automation.md)に従って Edge プロファイルを確認し、

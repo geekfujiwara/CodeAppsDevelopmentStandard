@@ -42,7 +42,8 @@ Foundry のパブリッシュ先は主に M365 Copilot / Teams。**任意の Web
 **バックエンドから Responses API / エージェントエンドポイントを呼び、ブラウザへストリーム**するのが基本パターン
 （このスキルの [secure-website.md](secure-website.md) と同じ「API プロキシ」思想）。
 
-Code Apps で単発の JSON 応答を受け取る場合は、[Entra ID で保護した App Service 中継の検証候補](foundry-agent-code-apps.md)を参照する。
+Code Apps で単発の JSON 応答を受け取る場合は、[Entra ID で保護した App Service 中継の標準経路](foundry-agent-code-apps.md)を参照する。
+Private Link が必須なら、同資料の fallback として閉域ネットワーク構成を選ぶ。
 
 ```
 [ブラウザ(チャットUI)] ──HTTPS──> [自前バックエンド(Functions/App Service)]

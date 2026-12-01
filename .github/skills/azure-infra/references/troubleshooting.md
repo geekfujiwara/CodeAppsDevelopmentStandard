@@ -95,7 +95,7 @@
 
 | 症状 | 切り分けと対処 |
 |---|---|
-| Functions のパッケージ配備が Blob `403` | Functions のデプロイ用コンテナに対するネットワーク到達性と Managed Identity のアクセス権を別々に確認する。ストレージの公開禁止を解除しない。ストレージ不要の中継で、App Service と Foundry の公開経路が許可される場合に限り、[Entra ID 中継の候補](foundry-agent-code-apps.md)を検討する。 |
+| Functions のパッケージ配備が Blob `403` | Functions のデプロイ用コンテナに対するネットワーク到達性と Managed Identity のアクセス権を別々に確認する。ストレージの公開禁止を解除しない。ストレージ不要の中継で、App Service と Foundry の公開経路が許可される場合は[Entra ID 中継の標準経路](foundry-agent-code-apps.md)を使う。Private Link が必須なら、同資料の fallback を選ぶ。 |
 | コネクタから `Connected` は読めるが、直接の実行テストが `Bad authorization header scheme` | コネクタ ランタイムのトークン交換で拒否されている。Broker の JWT 検証や Foundry の RBAC に到達した証拠ではない。PAC トークンや SDK 内部の認証ヘッダーを転用せず、ライセンスと本人接続を整え、生成アクションを実 Player から呼ぶ。 |
 | 接続は `Connected` だが Player はサインイン・同意・ライセンス表示で停止 | 配備成功とは分けて記録する。対象利用者の条件を解消後、合成データで応答まで再検証する。サインイン遷移だけではライセンス拒否と断定しない。 |
 | Broker から Foundry が `401` / `403` | 呼び先が Classic か現行の Responses API かを区別し、App Service の送信 ID、プロジェクト/エージェント、必要なデータプレーン ロールのスコープと反映を確認する。保持する本人トークンの流用、管理者ロール・API キーへの切り替えはしない。 |

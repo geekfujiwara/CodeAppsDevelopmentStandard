@@ -60,7 +60,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 | セキュアな Web × ストレージ | 公衆アクセス禁止ストレージのコンテンツを Web で安全配信 | [references/secure-website.md](references/secure-website.md) |
 | Web / SPA の Entra ID ログイン | 同一タブ redirect、API access token、認証後の実機検証 | [references/browser-auth.md](references/browser-auth.md) |
 | Microsoft Foundry エージェント | Web 組み込みエージェント / 知識グラウンディング(Work IQ・Foundry IQ・Fabric IQ) / AI Gateway ガバナンス | [references/foundry-agent.md](references/foundry-agent.md) |
-| Code Apps × Foundry Prompt Agent | 公開 HTTPS が許可された環境で、Entra ID と Managed Identity を使う App Service 中継の検証候補 | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
+| Code Apps × Foundry Prompt Agent | Entra ID と Managed Identity を使う App Service 中継を既定経路とし、Private Link 必須時は閉域ネットワーク構成を fallback とする | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
 | MCP Server（Azure Functions） | 社内データを Copilot Studio エージェントへ公開する自前 MCP Server | [mcp-server スキル](../mcp-server/SKILL.md) |
 | 短期トークン発行（トークン ブローカー） | ブラウザから Azure サービスへ直結する（WebSocket 等）ための短期トークンを、Managed Identity で発行してカスタム コネクタ経由で渡す | [references/token-broker.md](references/token-broker.md) |
 
