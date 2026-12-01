@@ -12,13 +12,13 @@
 
 ## 2. API が 401（`missing scope`）を返す。CLI のトークンでは通る
 
-**原因**: コネクタは API アプリ自身をクライアントにして v1 トークンを取る（client = resource）。
-このトークンは `aud` と `appid` が API アプリ自身で、`scp` に公開スコープではなく **Graph の委任スコープ（例: `User.Read`）** が入る（実測）。
+**原因の例**: 既存テンプレートの検証では、受信した v1 トークンの `aud` と `appid` は API アプリ自身を示し、
+`scp` は公開したスコープではなく `User.Read` だった。別のコネクタ設定もこの形式だとは仮定しない。
 
-**対処**: API 側で「`scp` に公開スコープがある」か「`appid`/`azp` が信頼するクライアント（既定は API アプリ自身）」のどちらかで許可する。
-委任トークン（`scp` と `oid` がある）であることは必ず確認し、アプリ専用トークンは拒否する。
-拒否時は `ver` / `aud` / `scp` / `appid` だけをログに出すと原因がすぐ分かる。
-**恒久対策済み** — realtime-speech の Function テンプレートの `authorizeClaims()`（テスト付き）。
+**対処**: まず署名等を検証した対象 API 向けトークンの `ver` / `aud` / `scp` / `appid`（または `azp`）を
+保護された診断で照合する。生トークンは記録しない。新規 API では専用の委任スコープを要求し、合わなければ OAuth 設定を見直す。
+既存の OAuth テンプレート用の互換処理例は realtime-speech の `authorizeClaims()`（テスト付き）。
+利用者の委任、信頼するクライアント、対象操作の認可を確認できない場合は、クレーム検査を弱めず未検証として止める。
 
 ## 3. 統合ブラウザで「新しい接続」を作ると、ポップアップがブロックされ接続が消える
 
@@ -43,7 +43,15 @@
 
 **原因**: 接続参照の論理名にハイフンが入っている（カスタム コネクタの ID 由来）、または接続参照に接続がバインドされていない。
 
-**対処**: code-apps の `setup_connection_reference.py`（論理名を正規化）で作り、`create_connection.py --connection-reference` でバインドしてから追加する。
+**対処**: 先に対象の接続を `Connected` にし、`setup_connection_reference.py --connection-id <connection-id>` で
+接続参照を作成・バインドしてから追加する。未作成の接続参照を接続作成 plan に指定しない。
+
+**接続は `Connected` だが npm 版 `pa` の一覧に出ない、または追加時に `403`**: npm 版 `pa` と PAC/Python は別の
+認証キャッシュを使う。同じテナントに別アカウントがあっても、接続所有者と一致するとは限らない。
+承認済み所有者を `PP_AUTH_ACCOUNT` に設定し、`pa auth status` で比較する。不一致なら
+`pa auth switch --account <approved-upn>` で承認済みのキャッシュを選び、`deploy_code_app.py --check-auth` を再実行する。
+**恒久チェック**: `--check-auth` はアカウント未設定でも失敗し、設定済みのアカウントと一致しない場合は一覧取得前に停止する。
+切り替え後も失敗する場合は対象環境・接続権限を診断し、接続作成・権限変更・データソースの手編集で代替しない。
 
 ## 7. 「Confirmation required」が出る
 
@@ -146,3 +154,11 @@ Code Apps の SDK（`@microsoft/power-apps` の `runtimeDataClient`）は、JSON
   `dataSourcesInfo` の操作が `"responseInfo": { "default": … }` になったことを確かめる
 - アプリ側で、受け取った文字列をバイト列に戻してページの charset で読み直す（[public-site.md](public-site.md)「受け取り」）
 - **恒久対策済み** — `deploy_connector.py` の `validate_definition()` が、JSON 以外を返す操作を状態コードで宣言していると作成前に止める
+
+## 16. OBO 接続作成が `AADSTS65001` で止まる
+
+スコープ公開・クライアント事前承認と、対象利用者に対する OAuth の委任同意は別。
+[Entra の同意トラブルシュート](https://learn.microsoft.com/troubleshoot/entra/entra-id/app-integration/troubleshoot-consent-issues)に沿って、
+対象テナント・クライアント・リソース・接続所有者に絞り、今回要求する委任スコープの同意を確認する。
+同意が必要なら本人、または承認済みの管理者が必要最小限の範囲で行う。全利用者への同意や追加の Graph 権限を自動付与しない。
+同意の読み戻しと重複接続がないことを確認し、同じ承認済み plan を一度だけ再実行する。解消しない場合は再作成を繰り返さない。

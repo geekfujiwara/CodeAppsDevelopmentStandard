@@ -44,6 +44,10 @@ Foundry account / project・Basic ACR・Log Analytics / Application Insights・p
 必要な RBAC を含み、VNet / Firewall / Private DNS の構築を待ちません。
 公開は匿名ではなく Entra 認証です。同じ bootstrap 所有資産なら再実行でき、
 別の既存資産の取り込みや既存 private 設定の公開化はしません。
+これは Public access が許可され、追加の分離要件がない場合の既定構成です。
+選択ネットワーク / IP 制限、Private Endpoint、hosted-agent VNet egress 分離などを求める場合は、
+この template が自動設定すると扱わず、M365 Autopilot の接続経路と対応仕様を確認して別途設計・実装・検証します。
+hosted-agent の VNet 注入は Foundry account 作成時に決め、後から追加・変更できません。
 格納先の RG だけは新規作成／既存利用を本人に確認し、全 Azure 資産をその1つに集約します。
 回答は decisions JSON の `resourceGroup`、生成後は `.env` の
 `AZURE_RESOURCE_GROUP_MODE=new` または `existing` と `AZURE_RESOURCE_GROUP` に保存します。

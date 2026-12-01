@@ -149,9 +149,11 @@ def list_connections(timeout: int = 600, allow_interactive: bool = False) -> lis
     return json_items(result)
 
 
-def verify_cli_account(timeout: int = 600) -> None:
-    expected = os.getenv("PP_AUTH_ACCOUNT", "")
+def verify_cli_account(timeout: int = 600, *, required: bool = False) -> None:
+    expected = os.getenv("PP_AUTH_ACCOUNT", "").strip()
     if not expected:
+        if required:
+            raise SystemExit("NG: Set PP_AUTH_ACCOUNT to the approved CLI account before checking authentication.")
         return
     result = run_cli(["auth", "status", "--json", "--non-interactive"], timeout)
     if result.returncode:

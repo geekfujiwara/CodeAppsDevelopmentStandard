@@ -172,13 +172,32 @@ class WorkflowTests(unittest.TestCase):
         console.assert_not_called()
 
     def test_deploy_auth_check_is_read_only(self):
-        with patch("sys.argv", ["deploy", "--check-auth"]), \
-             patch.object(deploy, "verify_cli_account"), patch.object(deploy, "list_connections") as connections, \
+        payload = {"success": True, "activeAccount": {"username": "maker@example.com"}}
+        with patch.dict(os.environ, {"PP_AUTH_ACCOUNT": "Maker@example.com"}), \
+             patch("sys.argv", ["deploy", "--check-auth"]), \
+             patch.object(cli, "run_cli", side_effect=[result(out=json.dumps(payload)), result(out=json.dumps(payload)),
+                                                       result(out='{"items":[]}')]) as run, \
              patch.object(deploy.subprocess, "run") as npm, patch.object(deploy, "run_with_recovery") as push:
             deploy.main()
-        connections.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:2], ["connection", "list"])
         npm.assert_not_called()
         push.assert_not_called()
+
+    def test_deploy_auth_check_requires_configured_account(self):
+        with patch("sys.argv", ["deploy", "--check-auth"]), patch.object(cli, "run_cli") as run, \
+             self.assertRaisesRegex(SystemExit, "Set PP_AUTH_ACCOUNT"):
+            deploy.main()
+        run.assert_not_called()
+
+    def test_deploy_auth_check_stops_before_listing_for_wrong_account(self):
+        payload = {"success": True, "activeAccount": {"username": "other@example.com"}}
+        with patch.dict(os.environ, {"PP_AUTH_ACCOUNT": "maker@example.com"}), \
+             patch("sys.argv", ["deploy", "--check-auth"]), \
+             patch.object(cli, "run_cli", return_value=result(out=json.dumps(payload))) as run, \
+             self.assertRaisesRegex(SystemExit, "active account differs"):
+            deploy.main()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:2], ["auth", "status"])
 
     def test_deploy_predeploy_failure_never_pushes(self):
         with patch("sys.argv", ["deploy"]), patch.object(deploy, "verify_cli_account"), \

@@ -2,6 +2,18 @@
 
 ## Step 1: 最小の回答を保存する
 
+ネットワークは、Public endpoint がポリシーで禁止されず、より強い分離の要望もない場合、
+**Entra ID / Managed Identity で保護する Public 構成を既定提案**とする。選択ネットワーク / IP 制限、
+Private Endpoint、hosted agent の managed / BYO VNet egress 分離、データ依存先の Private Link は、
+要望がある場合の追加候補として費用・運用負荷とともに説明する。
+[Foundry Agent Service のネットワーク選択肢](https://learn.microsoft.com/azure/foundry/agents/concepts/networking-options)と
+[VNet 構成](https://learn.microsoft.com/azure/foundry/agents/how-to/virtual-networks)を確認し、
+M365 Autopilot の公開経路が保たれるか実際の接続経路で検証する。Private Endpoint で M365 callback まで閉じると仮定しない。
+現在の `provision_foundry.py` と同梱 template は Public 構成のみを自動作成するため、選択ネットワークや
+private 構成が必要ならこの既定フローでリソース作成を始めず、対応する設計・実装・検証が必要と報告する。
+hosted agent の VNet 注入は Foundry account の作成時に決定し、後から追加・変更できないため、
+強化案を選ぶ場合は最初の Azure 書き込み前に確定する。
+
 名前・プロフィール PNG、社外メール送信可否、画像生成可否、社内／社外の
 `tone`（`friendly` / `formal`）と `emoji`（boolean）だけを最初に聞く。
 回答は [decisions の例](scaffold-decisions.example.json) へエージェントが保存する。
@@ -31,7 +43,7 @@ python .github\skills\foundry-autopilot\scripts\run_first_stage.py `
 `--plan` だけはローカルの計画表示。通常実行は以下を順に行う。
 
 1. `provision_foundry.py --execute` で認証プロファイルと共通キャッシュを利用し、
-   本人・owner・サブスクリプションを検証して**新規の公開 Foundry 基盤**を作成する。
+   本人・owner・サブスクリプションを検証して**新規の Public + Entra 認証 Foundry 基盤**を作成する。
    未指定の RG / account / project / ACR 名は agent 名・subscription・owner から安定して導出する。
    `AZURE_LOCATION` は未指定なら `japaneast`。API キーと ACR 管理者認証は無効、
    Entra ID / Managed Identity で認証し、VNet / Firewall / Private DNS は作成しない。

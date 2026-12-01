@@ -29,7 +29,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 >
 > **担当範囲**: 基盤（VNet / Private Endpoint / Managed Identity / RBAC / デプロイ経路）を扱う。
 > Azure の個別サービスを使うアプリ側の実装（MCP Server、データ基盤、音声認識など）は各専門スキルが持ち、基盤部分だけをこのスキルに委譲する。
-> `publicNetworkAccess=Disabled` でも Private Link は常に到達可能——これを土台にする。
+> `publicNetworkAccess=Disabled` のリソースへは、承認された Private Link 経路の DNS・到達性とアクセス権を確認する。
 
 ## Step 0: 実装先と承認境界を確定する
 
@@ -51,7 +51,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 
 広い `Owner` を既定にせず、リソース作成と role assignment を分離する。
 明示された予算上限・課金禁止、組織の支出制限・ライセンス条件は遵守し、超過する操作だけを止める。
-Policy、MFA、Private DNS のいずれかが不明なら Step 4 の構築へ進まない。
+適用される Policy・MFA の要件は構築前に確認する。Private DNS の確認は Private Link を使う経路で行う。
 
 ## リファレンスアーキテクチャ一覧（メニュー）
 
@@ -60,6 +60,7 @@ Policy、MFA、Private DNS のいずれかが不明なら Step 4 の構築へ進
 | セキュアな Web × ストレージ | 公衆アクセス禁止ストレージのコンテンツを Web で安全配信 | [references/secure-website.md](references/secure-website.md) |
 | Web / SPA の Entra ID ログイン | 同一タブ redirect、API access token、認証後の実機検証 | [references/browser-auth.md](references/browser-auth.md) |
 | Microsoft Foundry エージェント | Web 組み込みエージェント / 知識グラウンディング(Work IQ・Foundry IQ・Fabric IQ) / AI Gateway ガバナンス | [references/foundry-agent.md](references/foundry-agent.md) |
+| Code Apps × Foundry Prompt Agent | API の Public 公開が禁止されていなければ、Entra ID 認証で保護した Public API を既定とする。追加のセキュリティ制御は要件に応じて選択可能 | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
 | MCP Server（Azure Functions） | 社内データを Copilot Studio エージェントへ公開する自前 MCP Server | [mcp-server スキル](../mcp-server/SKILL.md) |
 | 短期トークン発行（トークン ブローカー） | ブラウザから Azure サービスへ直結する（WebSocket 等）ための短期トークンを、Managed Identity で発行してカスタム コネクタ経由で渡す | [references/token-broker.md](references/token-broker.md) |
 
@@ -95,7 +96,7 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 
 ### Step 2: 事前確認で「Sure」にする
 1. [references/preflight-checklist.md](references/preflight-checklist.md) を上から確認する。
-2. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定し、公開バックエンド可否を判断する。
+2. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定する。API の Public 公開が禁止されていなければ、Entra ID 認証・認可で保護した Public API を既定とし、追加のセキュリティ制御は要件に応じて提案する。
 3. **公式仕様は Microsoft Learn MCP**（`microsoft_docs_search` / `microsoft_docs_fetch`）で裏取りし、推測を残さない。
 
 ### Step 3: MFA 認証済みセッションを確保する
@@ -103,20 +104,20 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 2. トークンの `amr` に `mfa`/`rsa` が含まれることを確認（`amr=pwd` は未 MFA で書込不可）。
 
 ### Step 4: インフラを段階構築する
-1. `scripts/setup_private_endpoint.ps1` を **段階（Stage）実行**する（ポリシーでの失敗を切り分けるため）。
-2. VNet/サブネット → Private DNS → Private Endpoint → バックエンドストレージ → コンピュート（VNet 統合・**MI デプロイ認証を作成時に指定**）→ RBAC → アプリ設定 → フロント連携 の順。
+1. Private Link 構成では `scripts/setup_private_endpoint.ps1` を **段階（Stage）実行**する（ポリシーでの失敗を切り分けるため）。
+2. 同構成では VNet/サブネット → Private DNS → Private Endpoint → バックエンドストレージ → コンピュート（VNet 統合・**MI デプロイ認証を作成時に指定**）→ RBAC → アプリ設定 → フロント連携 の順。別の構成は選定したリファレンスに従う。
 3. パラメータは引数か `.env`（[references/.env.example](references/.env.example)）から取得する。
 4. Azure 上のトップレベル Web / SPA が自前で Entra 認証する場合は、[ブラウザ認証標準](references/browser-auth.md)と同梱テンプレートを使う。対話認証は **同一タブの `loginRedirect`** を既定とし、起動時に `initialize` → `handleRedirectPromise` の完了を待ってから保護 API / ルーターを開始する。API スコープの access token とサーバー側認可を維持する。ホスト認証を使う Code Apps、Easy Auth / BFF、埋め込みは同資料の適用範囲に従う。
 
 ### Step 5: アプリをデプロイする
-1. **企業ネットワークからの大容量デプロイはリセットされる**ため、CI からデプロイする（`scripts/deploy_functionapp.yml`）。
-2. コンテンツ配信はブラウザ直アクセスをやめ、**API プロキシ（HTTP Range 対応）**に変更する（詳細は各リファレンス）。
+1. Functions の大容量デプロイは企業ネットワークでリセットされるため、CI からデプロイする（`scripts/deploy_functionapp.yml`）。App Service の中継 API は選定したリファレンスの配備方式に従う。
+2. 非公開ストレージのコンテンツ配信は、ブラウザ直アクセスではなく **API プロキシ（HTTP Range 対応）**を使う（詳細は各リファレンス）。
 3. 自前 MSAL SPA はデプロイ前に `node .github/skills/azure-infra/scripts/check_browser_auth.mjs --project <APP_DIR> --auth-file src/auth.ts --callback-file public/auth-callback.html` を実行する（既存アプリは入口ファイルを指定）。静的チェックの合格と実際のログイン成功は分けて記録する。
 
 ### Step 6: 検証する
 1. 未認証で保護エンドポイントが `401` を返す（配信・認証保護の確認）。
-2. 認証後にデータ取得が `200`（**Private Endpoint 経由の読取成功**）。
-3. コンテンツは Range 要求に `206` + `Content-Range` を返す。
+2. 認証後に対象の操作が成功する。Private Link 構成では **Private Endpoint 経由**で到達したことも確認する。
+3. HTTP Range を提供する構成では、Range 要求に `206` + `Content-Range` を返す。
 4. [ブラウザ自動化方針](../standard/references/browser-automation.md)に従い、起動前に
   `AskUserQuestion` で Edge プロファイルを確認してから、ブラウザ E2E を
   **VS Code 統合ブラウザ**で自動化する（Playwright 単体・MCP は使わない）。

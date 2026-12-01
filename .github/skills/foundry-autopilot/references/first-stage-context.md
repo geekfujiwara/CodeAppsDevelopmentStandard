@@ -1,12 +1,17 @@
 # First-stage context discovery
 
-The first-stage runner now defaults to **new public Foundry infrastructure**, before
-this discovery step. It runs `provision_foundry.py --execute` using the shared auth cache
+The first-stage runner defaults to **new public Foundry infrastructure protected by Entra ID / Managed Identity**, before
+this discovery step. This is the first recommendation when public access is allowed and no stronger network requirement is given.
+It runs `provision_foundry.py --execute` using the shared auth cache
 and the bundled [ARM template](../templates/foundry-public/azuredeploy.json).
 This creates a dedicated account/project, Basic ACR, Log Analytics, Application Insights,
 the project telemetry connection and RBAC. Public access still requires Entra ID /
 Managed Identity; account keys and ACR admin credentials are disabled.
 No VNet, firewall or private DNS is required. Existing Azure resources are never adopted.
+The bundled provisioner currently automates only this public configuration. Selected-network/IP restrictions,
+private endpoints, or hosted-agent VNet egress isolation are separate proposals, not provisioner options; verify
+the Microsoft 365 Autopilot access path and implement/test the selected design before creating resources.
+Hosted-agent network injection is chosen at account creation and can't be added or changed later.
 Confirm whether the single destination resource group is new or existing before any
 creation. Save the answer as `resourceGroup.mode` (`new` / `existing`) and, for an
 existing group, `resourceGroup.name` in the decisions JSON. All Azure resources,
