@@ -23,20 +23,20 @@ class ProviderOptionsTests(unittest.TestCase):
     def test_azure_keeps_the_existing_responses_configuration(self) -> None:
         options = model_provider.build_provider_options(
             provider_type="azure",
-            project_endpoint="https://example.services.ai.azure.com/api/projects/mol",
+            project_endpoint="https://example.services.ai.azure.com/api/projects/example",
             model_endpoint="",
             bearer_token="token",
         )
 
         self.assertEqual(options["type"], "azure")
-        self.assertEqual(options["base_url"], "https://example.services.ai.azure.com/api/projects/mol")
+        self.assertEqual(options["base_url"], "https://example.services.ai.azure.com/api/projects/example")
         self.assertEqual(options["wire_api"], "responses")
         self.assertEqual(options["bearer_token"], "token")
 
     def test_anthropic_uses_foundry_endpoint_and_bearer_auth(self) -> None:
         options = model_provider.build_provider_options(
             provider_type="anthropic",
-            project_endpoint="https://example.services.ai.azure.com/api/projects/mol",
+            project_endpoint="https://example.services.ai.azure.com/api/projects/example",
             model_endpoint="https://example.services.ai.azure.com/anthropic/",
             bearer_token="token",
         )
@@ -51,7 +51,7 @@ class ProviderOptionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "COPILOT_MODEL_ENDPOINT"):
             model_provider.build_provider_options(
                 provider_type="anthropic",
-                project_endpoint="https://example.services.ai.azure.com/api/projects/mol",
+                project_endpoint="https://example.services.ai.azure.com/api/projects/example",
                 model_endpoint="",
                 bearer_token="token",
             )
@@ -60,7 +60,7 @@ class ProviderOptionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported COPILOT_MODEL_PROVIDER"):
             model_provider.build_provider_options(
                 provider_type="unknown",
-                project_endpoint="https://example.services.ai.azure.com/api/projects/mol",
+                project_endpoint="https://example.services.ai.azure.com/api/projects/example",
                 model_endpoint="",
                 bearer_token="token",
             )

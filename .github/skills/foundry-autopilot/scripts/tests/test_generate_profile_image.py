@@ -37,8 +37,8 @@ class GenerateProfileImageTests(unittest.TestCase):
                     str(SCRIPT_PATH), "--prompt-file", str(prompt), "--out", str(output)
                 ]),
                 patch.dict(os.environ, {
-                    "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/mol",
-                    "IMAGE_MODEL_DEPLOYMENT": "gpt-image-2.5-flare",
+                    "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+                    "IMAGE_MODEL_DEPLOYMENT": "gpt-image-existing",
                 }, clear=True),
             ):
                 self.assertEqual(generator.main(), 0)
@@ -51,7 +51,7 @@ class GenerateProfileImageTests(unittest.TestCase):
         )
         self.assertEqual(
             session.post.call_args.kwargs["json"]["model"],
-            "gpt-image-2.5-flare",
+            "gpt-image-existing",
         )
 
 
