@@ -480,6 +480,51 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(fallback["route"], "graph-fallback")
         self.assertTrue(fallback["fallbackUsed"])
 
+    def test_skill_evidence_binds_the_marker_to_the_exact_skill_name(self):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance({
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+        }, auth)
+        test.trace_target = Mock(return_value=("/sample/insights", "workspace"))
+        marker = test.run_id + "-presentation-history"
+        test.request = Mock(return_value={"tables": [{"rows": [[
+            f"Skill execution evidence: {marker} skill=powerpoint-builder"
+        ]]}]})
+        self.assertEqual(test.skill_evidence(marker, "powerpoint-builder"), {
+            "name": "powerpoint-builder", "names": ["powerpoint-builder"], "invoked": True,
+        })
+        test.request.return_value = {"tables": [{"rows": [[
+            f"Skill execution evidence: {marker} skill=unresolved"
+        ]]}]}
+        with self.assertRaisesRegex(ValueError, "Required Agent Skill"):
+            test.skill_evidence(marker, "powerpoint-builder")
+
+    def test_expired_session_token_is_refreshed_once_and_retried(self):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance({
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+        }, auth)
+        session = Mock()
+        session.headers = {}
+        first, second = Mock(status_code=401), Mock(status_code=200)
+        second.content = b'{"ok": true}'
+        second.headers = {"Content-Type": "application/json"}
+        second.json.return_value = {"ok": True}
+        session.request.side_effect = [first, second]
+        auth.get_token.return_value = "refreshed"
+        test._session_auth[id(session)] = ("https://management.azure.com/.default", None)
+
+        self.assertEqual(test.request(session, "GET", "https://management.azure.com/test"), {"ok": True})
+        self.assertEqual(session.request.call_count, 2)
+        auth.get_token.assert_called_once_with("https://management.azure.com/.default", client_id=None)
+        self.assertEqual(session.headers["Authorization"], "Bearer refreshed")
+
     def test_calendar_acceptance_requires_exact_slots_and_no_calendar_write(self):
         marker = "accept-marker"
         expected = [("09:00", "09:30", "空き"), ("10:00", "10:30", "予定あり")]
@@ -713,7 +758,10 @@ class AcceptanceTests(unittest.TestCase):
         sent_at = "2026-10-25T01:00:00Z"
         reply = {"createdDateTime": "2026-10-25T01:00:01Z"}
         test.collection = Mock(return_value=[message])
-        self.assertEqual(test.image(sent_at, reply), {"format": "PNG", "width": 4, "height": 6, "messageId": "image"})
+        self.assertEqual(test.image(sent_at, reply), {
+            "format": "PNG", "width": 4, "height": 6, "messageId": "image",
+            "sha256": hashlib.sha256(buffer.getvalue()).hexdigest(),
+        })
         test.collection.return_value = [{**message, "createdDateTime": "2026-10-25T01:00:02Z"}]
         with self.assertRaisesRegex(ValueError, "No decodable Teams image"):
             test.image(sent_at, reply)
@@ -755,6 +803,28 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(test.graph.get.call_args_list[0].args[0], f"{acceptance.GRAPH}/shares/{token}/driveItem")
         self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "users"})
 
+    def test_feedback_acceptance_verifies_and_removes_its_single_row(self):
+        test = acceptance.Acceptance({
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+            "AGENT_OWNER_UPN": "owner@example.com",
+        }, Mock(), timeout=1, poll=0)
+        marker = "accept-marker"
+        row = {
+            "sample_aiteammatefeedbackid": "row-id",
+            "sample_name": f"受入 {marker}",
+            "sample_summary": f"E2E {marker}",
+            "sample_requirements": "required",
+            "sample_purpose": 2,
+            "sample_category": 3,
+            "sample_status": 1,
+            "sample_requestedbyemail": "owner@example.com",
+        }
+        test.collection = Mock(return_value=[row])
+        test.request = Mock(return_value={})
+        self.assertEqual(test.feedback(marker), {"id": "row-id", "removed": True})
+        self.assertEqual(test.request.call_args.args[1], "DELETE")
+
     def test_html_is_an_actual_marked_artifact_not_a_link_or_plain_text(self):
         content = ('<html><head><meta name="viewport" content="width=device-width"><style>'
                    'body { margin: 2rem }</style></head><body><h1>run-123</h1><table></table>'
@@ -764,6 +834,31 @@ class AcceptanceTests(unittest.TestCase):
                         content + "<script>alert(1)</script>"):
             with self.assertRaises(ValueError):
                 acceptance.assert_html(invalid, "run-123")
+
+    def test_powerpoint_contract_requires_real_slides_marker_and_conversation_image(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root / "source.png"
+            Image.new("RGB", (20, 20), "blue").save(image)
+            image_hash = hashlib.sha256(image.read_bytes()).hexdigest()
+            deck = Presentation()
+            for index in range(3):
+                slide = deck.slides.add_slide(deck.slide_layouts[5])
+                slide.shapes.add_picture(str(image), Inches(1), Inches(1), width=Inches(2))
+                slide.shapes.add_textbox(
+                    Inches(1), Inches(3), Inches(5), Inches(1)
+                ).text_frame.text = f"accept-marker page {index + 1}"
+            output = root / "test.pptx"
+            deck.save(output)
+            details = acceptance.assert_presentation(
+                output.read_bytes(), "accept-marker", image_hash
+            )
+        self.assertEqual(details["slides"], 3)
+        self.assertTrue(details["embeddedConversationImage"])
 
     def test_cross_origin_paging_never_sends_auth_elsewhere(self):
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",

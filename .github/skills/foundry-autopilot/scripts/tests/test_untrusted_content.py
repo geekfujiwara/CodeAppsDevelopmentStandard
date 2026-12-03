@@ -147,6 +147,27 @@ class GuardTests(unittest.TestCase):
             message="内容を承認します", channel="agents:email",
         ))
 
+    def test_calendar_fallback_tools_require_explicit_teams_approval(self):
+        for tool in ("create_calendar_event", "cancel_calendar_event", "record_feedback"):
+            with self.subTest(tool=tool):
+                self.assertIsNotNone(uc.guard_work_iq_write(
+                    tool, {}, message="予定を作成したい", channel="msteams"
+                ))
+                self.assertIsNone(uc.guard_work_iq_write(
+                    tool, {}, message="予定を作成してよいと承認します", channel="msteams"
+                ))
+                self.assertIsNotNone(uc.guard_work_iq_write(
+                    tool, {}, message="承認します", channel="agents:email"
+                ))
+        self.assertIsNotNone(uc.guard_work_iq_write(
+            "workiq-create_entity", {"parentUrl": "/me/events"},
+            message="予定の作成について相談したい", channel="msteams",
+        ))
+        self.assertIsNotNone(uc.guard_work_iq_write(
+            "create_entity", {"parentUrl": "/me/events"},
+            message="予定の作成について相談したい", channel="msteams",
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

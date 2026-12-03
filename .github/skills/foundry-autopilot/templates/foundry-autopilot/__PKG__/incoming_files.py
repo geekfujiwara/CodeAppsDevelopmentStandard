@@ -18,6 +18,7 @@ images are also passed inline so the model can see them.
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import mimetypes
 import os
@@ -29,6 +30,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote
 
 import httpx
+from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -67,15 +69,32 @@ class IncomingFile:
             {"type": "file", "path": str(self.path), "displayName": self.name}
         ]
         if self.is_image:
+            preview, preview_type = self.preview()
             attachments.append(
                 {
                     "type": "blob",
-                    "data": base64.b64encode(self.path.read_bytes()).decode("ascii"),
-                    "mimeType": self.content_type,
+                    "data": base64.b64encode(preview).decode("ascii"),
+                    "mimeType": preview_type,
                     "displayName": self.name,
                 }
             )
         return attachments
+
+    def preview(self) -> tuple[bytes, str]:
+        original = self.path.read_bytes()
+        try:
+            with Image.open(io.BytesIO(original)) as image:
+                image = ImageOps.exif_transpose(image)
+                if image.mode not in {"RGB", "L"}:
+                    image = image.convert("RGB")
+                elif image.mode == "L":
+                    image = image.convert("RGB")
+                image.thumbnail((768, 768), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                image.save(output, format="JPEG", quality=76, optimize=True)
+                return output.getvalue(), "image/jpeg"
+        except (OSError, ValueError):
+            return original, self.content_type
 
 
 def sniff(data: bytes, declared: str, name: str) -> tuple[str, str]:

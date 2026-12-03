@@ -151,12 +151,15 @@ python scripts/test_first_stage.py --target . --execute
 |---|---|
 | 挨拶 | 既存の認証済み 1 対 1 チャットで `/help` を送り、エージェント本人から設定した挨拶が 1 通届く |
 | 通常会話 | owner と採用済み agent user の1対1チャットに送信し、その agent user から最終返信が届く |
+| Foundry code execution（必須） | 実 Teams 1 対 1 から `code_interpreter` を呼び、独立に計算できる値と stdout、対象 Foundry version を照合 |
 | 会議調整 | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。owner の予定表で件名・主催者・開始終了を照合し、会話で取り消した結果まで確認 |
 | 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` を最初に使う。M365 管理ポリシー、同意、権限、ツール制限で利用できない場合だけ Graph フォールバックを使い、実際に使った経路・理由を Hub / Application Insights へ残す。owner の独立 Graph 結果と Teams の「空き / 予定あり」を照合 |
 | ニュース・Web 検索 | 実際の検索ツール呼び出しと出典リンク |
 | スキル・資料・OneDrive | スキルと作成／配信ツールの成功、同じターンに Teams へ届いたリンクを受取人として開き、実ファイル・組織内のみの共有・HTML の識別子、見出し、比較表、CSS、viewport、出典リンクを確認 |
 | スキルの提案 | 困りごとから会議フォローアップを提案し、依頼前に送信・更新しない。同じスキルの同期を評価 Hub で確認 |
 | 画像（許可時のみ） | 画像ツールの完了イベントと、同じターンにエージェントから届いたインライン画像の実データ・寸法 |
+| PowerPoint と履歴画像 | `powerpoint-builder` の Skill evidence、会話履歴の原本 JPEG、3枚の実PPTX、元画像 SHA-256 の byte 一致、OneDrive の受取人限定リンクを照合。履歴 asset は agent container の path を Code Interpreter の別 sandbox へ渡さず、host の専用 tool で処理する |
+| feedback スキル | `feedback-intake` の Skill evidence、`record_feedback` の承認済み1件作成・値・依頼者・cleanupを照合 |
 | Dataverse | Dataverse MCP の成功と、評価Hub のマスター行から別経路で取得した名前との一致 |
 | 社内メール | owner だけに送信した識別子付きメールを、owner の受信箱で差出人・件名・宛先と照合 |
 | メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
@@ -166,6 +169,15 @@ python scripts/test_first_stage.py --target . --execute
 | 日次ルーティン | 期限に余裕のあるテスト用日次ルーティンを登録・一覧で確認し、固有名を指定して取り消す。一覧から消えたことを確認 |
 | プレゼンス | agent user の Graph presence が Available / Busy / DoNotDisturb |
 | Hub 接続 | 同じ agentkey のマスター行・スキル同期と、**今回の識別子を含む query・response・toolcalls** を照合 |
+
+次の6つは Mina系の業務手順を重複のない canonical skill に統合した標準ケースである。
+`meeting-coordination` / `news-digest` / `interactive-report` /
+`image-generation` / `powerpoint-builder` / `feedback-intake`。
+各ケースはビルトイン `skill` の呼び出し名、Hubのスキル本文、成果物・データの結果を個別に照合する。
+名前を明示した Skill は同梱本文を決定論的に注入する。名前を明示しない自然な依頼も、
+frontmatter の `triggers` で同じ Skill を読み、履歴が増えても model の tool 選択に依存しない。
+長時間の full E2E は 401 のときだけ共有 token をサイレント再取得して1回再送し、
+対話認証や測定漏れを成功に置き換えない。
 
 通常経路は Work IQ MCP の全13 tools を公開し、`setup_autopilot_instance.py` が採用済み agent user だけを principal とする
 `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` の管理者同意を作成する。

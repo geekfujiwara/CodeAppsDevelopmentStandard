@@ -289,6 +289,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [run_first_stage.py](scripts/run_first_stage.py) | 最小回答から新規公開 Foundry 基盤作成・探索・scaffold・Hub 展開・Autopilot 発行を実行し、承認・採用後は `--resume` で Teams API 受入まで続ける | 0〜13 |
 | [provision_foundry.py](scripts/provision_foundry.py) | 新規公開・Entra 認証の Foundry / project / ACR / 監視・RBAC を同梱 ARM テンプレートから作成。所有タグ・設定を再確認し、実応答の endpoint を保存。`--execute` なしは読み取りのみ | 0〜3 |
 | [prepare_first_stage.py](scripts/prepare_first_stage.py) | 共通認証と環境のメタデータ探索。新規基盤では `--new-foundation`、既存 Foundry project の明示選択では対象 account だけを探索して既存 model deployment を検証する | 0〜3 |
+| [provision_foundry_toolbox.py](scripts/provision_foundry_toolbox.py) | 初回デプロイで Foundry Toolbox を作成／read-backし、Web search と Code Interpreter を既定版へ公開する。既存箱を壊さず新しい不可変 version を使う | 3・6 |
 | [build_autopilot_image.py](scripts/build_autopilot_image.py) | 共通認証の ACR Tasks ビルド。別の Azure CLI ログインを増やさず、指定タグの digest を確認する | 6 |
 | [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
 | [configure_work_iq.py](scripts/configure_work_iq.py) | 成果物照合用の Work IQ 委任接続と、構成した場合は実行用カタログを検証する。Teams の本人委任 `ask` は独立した個別検証。テナント ポリシーは変更しない | 13 |
@@ -813,14 +814,16 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] （B9）承認後に**エージェント名義で**メッセージが届く。`TeamsChat__FromMailbox` が `false`
 - [ ] （B11）指定時刻に配信され、「よろしいですか？」で止まらない
 - [ ] （B11）起動ログに `Schedule <id> ... next run <日時> JST` が出ている（登録漏れと停止をここで切り分ける）
-- [ ] （B12）`provision_code_sandbox.py --check` が OK。zip / PDF / Excel の中身を読んで答え、意図的なエラーを自分で直して再実行する
+- [ ] Foundry Autopilot は `provision_foundry_toolbox.py --check` が OK で、`web_search` と `code_interpreter` が既定版にある
+- [ ] （B12）実 Teams で Foundry `code_interpreter` を1回実行し、独立した値と出力を照合する。履歴画像のPowerPointは agent 内の原本を専用toolで実PPTXへ変換し、3枚・marker・画像SHA-256一致まで検証する
 - [ ] （B13）数分かかる依頼で状況通知が届き、最終返信のあとに入力中表示が残らない
 - [ ] （B13）**日本語で話しかけたら最初の一言も日本語**で、何をしようとしているかが具体的に書いてある（定型の英語文が出ない）
 - [ ] （B13）その一言と最終返信で、同じ了解のあいさつが 2 回並んでいない
 - [ ] （B15）「今月の利用状況」「誰が一番使ってる？」「どのツールが多い？」で内訳が切り替わり、金額が出る
 - [ ] （B15）`Usage:Admins` に載っていない人が聞くと**本人の分だけ**に絞られる。空のまま放置していない
 - [ ] （B15）`group_by=actor` に **`(不明)` の行が出ていない**。出たら入口が `Actor` を渡していない（後から埋められない）
-- [ ] （B16）Teams で画像を添付して聞くと中身を説明し、続けて `run_python` で `/mnt/data/<ファイル名>` を開ける
+- [ ] （B16）Teams で画像を添付して聞くと中身を説明し、続けて Foundry code interpreter でファイルを開ける
+- [ ] 次のターンで「先ほどの画像」と言い、履歴JSONにbase64を残さず縮小プレビューとローカル作業パスから1度だけ水和して再利用する。Code Interpreterの別sandboxへローカルpathを渡さない
 - [ ] （B16）**本文なしでファイルだけ**送っても「テキストが読み取れませんでした」で止まらない
 - [ ] （B16）`build_teams_package.py` が通っている（`bots[].supportsFiles` が `true`）
 - [ ] （B17）`provision_image_model.py --check` が成功し、要求したモデル名・バージョン・SKU と実デプロイが一致する
@@ -835,6 +838,9 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 **回帰テストと評価（Step 13）**
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
+- [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
+- [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
+- [ ] `record_feedback` は承認済みの1件を作成・read-backし、受入E2Eが同じ行をcleanupした
 - [ ] 採用済み agent user の権限で開発者の空き状況を読み、Teams の回答を別経路の Graph 結果・Hub・同じコンテナー版の Application Insights 証跡と照合した
 - [ ] 第1段階の `first-stage-results.json` に全必須ケースがあり、画像だけが本人の回答に応じて無効化される
 - [ ] `python scripts/run_regression_tests.py --check` が exit 0（不変条件が全部 green）

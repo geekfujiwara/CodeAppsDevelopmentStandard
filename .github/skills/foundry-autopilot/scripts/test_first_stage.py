@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
@@ -32,8 +33,9 @@ ARM = "https://management.azure.com"
 LOGS = "https://api.loganalytics.io"
 CALENDAR_CASE = "agent-calendar-availability"
 REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
-                  CALENDAR_CASE, "skill-recommendation", "schedule", "image", "internal-mail", "mail-retrieve",
-                  "owner-chat", "routine", "dataverse"}
+                  CALENDAR_CASE, "presentation-history", "code-execution", "skill-recommendation",
+                  "feedback-intake", "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
+                  "routine", "dataverse"}
 OPTIONAL_CASES = {"workiq-ask"}
 
 
@@ -99,6 +101,8 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
         for call in calls if call.get("success") is True
     ]
     for alternatives in case.get("tools", []):
+        if alternatives == "skill" and case.get("skill"):
+            continue
         require(any(name.casefold() in tool for name in alternatives.split("|") for tool in tool_names),
                 f"{case['id']}: required tool has no verified successful completion: {alternatives}")
     if case["id"] == CALENDAR_CASE:
@@ -118,6 +122,9 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
     if case["id"] == "workiq-calendar":
         require(len(re.findall(r"\d{1,2}:\d{2}", response)) >= 2, "No two concrete meeting times.")
         require(bool(re.search(r"JST|日本時間|UTC\+0?9|Asia/Tokyo", response)), "No meeting timezone.")
+    if case["id"] == "code-execution":
+        require(marker in response and re.search(r"(?<!\d)25(?!\d)", response),
+                "The managed Foundry code execution did not return the expected count.")
     if case.get("links"):
         links = set(re.findall(r"https://[^\s<>\"')\]]+", response))
         require(len(links) >= case.get("minLinks", 1), "Too few distinct news source links.")
@@ -138,6 +145,26 @@ def assert_html(content: str, marker: str) -> None:
                            (r"<table\b", "comparison table"), (r"<style\b|style=", "styling"),
                            (r"<meta[^>]+viewport", "responsive viewport"), (r"<a\b[^>]+href=", "source link")):
         require(bool(re.search(pattern, content, re.I)), f"Document missing {label}.")
+
+
+def assert_presentation(data: bytes, marker: str, image_sha256: str) -> dict:
+    require(bool(data) and len(data) <= 10_000_000, "PowerPoint artifact is empty or too large.")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        slides = [name for name in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]
+        media = [name for name in names if name.startswith("ppt/media/")]
+        require(len(slides) >= 3, "The PowerPoint has fewer than three slides.")
+        require("ppt/presentation.xml" in names and media,
+                "The PowerPoint has no presentation or embedded media.")
+        slide_text = "\n".join(
+            archive.read(name).decode("utf-8", "ignore")
+            for name in names
+            if re.fullmatch(r"ppt/(?:slides/slide|notesSlides/notesSlide)\d+\.xml", name)
+        )
+        require(marker in slide_text, "The PowerPoint slides and notes do not contain the test marker.")
+        require(any(hashlib.sha256(archive.read(name)).hexdigest() == image_sha256 for name in media),
+                "The prior Teams image was not embedded byte-for-byte in the PowerPoint.")
+    return {"slides": len(slides), "embeddedConversationImage": True}
 
 
 def image_details(data: bytes) -> dict | None:
@@ -190,6 +217,9 @@ class Acceptance:
         self.env, self.auth, self.timeout, self.poll = env, auth, timeout, poll
         self.directory = auth.get_session(GRAPH_SCOPE)
         self.graph = self.directory
+        self._session_auth: dict[int, tuple[str, str | None]] = {
+            id(self.directory): (GRAPH_SCOPE, None),
+        }
         if client_id := env.get("TEAMS_E2E_GRAPH_CLIENT_ID", "").strip():
             from azure.core.exceptions import ClientAuthenticationError
 
@@ -201,8 +231,11 @@ class Acceptance:
                 ) from exc
             self.graph = Session()
             self.graph.headers["Authorization"] = f"Bearer {token}"
+            self._session_auth[id(self.graph)] = (GRAPH_SCOPE, client_id)
         self.dv = auth.get_session(env["DATAVERSE_URL"].rstrip("/") + "/.default")
         self.arm = auth.get_session(f"{ARM}/.default")
+        self._session_auth[id(self.dv)] = (env["DATAVERSE_URL"].rstrip("/") + "/.default", None)
+        self._session_auth[id(self.arm)] = (f"{ARM}/.default", None)
         self.prefix = env["PUBLISHER_PREFIX"]
         self.agent = env["AGENTIC_USER_ID"]
         self.key = env["EVAL_AGENT_KEY"]
@@ -216,9 +249,15 @@ class Acceptance:
         self.runtime_version = ""
         self.use_work_iq = env.get("WORK_IQ_ACCEPTANCE", "false").strip().lower() == "true"
         self._work_iq = None
+        self.last_image_sha256 = ""
 
     def request(self, session, method: str, url: str, **kwargs):
         response = session.request(method, url, timeout=60, **kwargs)
+        if response.status_code == 401 and id(session) in self._session_auth:
+            scope, client_id = self._session_auth[id(session)]
+            token = self.auth.get_token(scope, client_id=client_id)
+            session.headers["Authorization"] = f"Bearer {token}"
+            response = session.request(method, url, timeout=60, **kwargs)
         response.raise_for_status()
         return response.json() if response.content and response.headers.get("Content-Type", "").startswith("application/json") else {}
 
@@ -338,19 +377,24 @@ class Acceptance:
                     "The delegated Work IQ verification must run as the test recipient.")
             work_iq_resource(self.directory)
             pilot = WorkIQ(self.env)
-            pilot.check_connection(self.arm)
+            with self.auth.get_session(f"{ARM}/.default") as arm:
+                pilot.check_connection(arm)
             version = pilot.check_toolbox(ai)
             self._work_iq = (pilot, version)
         return self._work_iq
 
-    def work_iq_document(self, token: str, marker: str, scope: str) -> bytes:
+    def work_iq_document(
+        self, token: str, marker: str, scope: str, *, filename: str | None = None,
+        max_bytes: int = 5_000_000,
+    ) -> bytes:
         from configure_work_iq import FOUNDRY_SCOPE
 
         with self.auth.get_session(FOUNDRY_SCOPE) as ai:
             pilot, _ = self.work_iq(ai)
             base = f"/shares/{token}"
             item, share = pilot.fetch(ai, [f"{base}/driveItem", f"{base}?$expand=permission"])
-            require(bool(item.get("file")) and item.get("name") == f"{marker}.html",
+            expected_name = filename or f"{marker}.html"
+            require(bool(item.get("file")) and item.get("name") == expected_name,
                     "Work IQ read did not return this turn's exact OneDrive artifact.")
             permission = share.get("permission") or {}
             link = permission.get("link") or {}
@@ -362,7 +406,7 @@ class Acceptance:
         require(blob.get("statusCode") == 200 and isinstance(encoded, str) and len(encoded) <= 6_666_668,
                 "Work IQ did not return bounded file bytes for the same sharing link.")
         data = base64.b64decode(encoded, validate=True)
-        require(0 < len(data) == item.get("size") == blob.get("sizeBytes") <= 5_000_000,
+        require(0 < len(data) == item.get("size") == blob.get("sizeBytes") <= max_bytes,
                 "OneDrive metadata and the downloaded file disagree on size.")
         return data
 
@@ -407,6 +451,50 @@ class Acceptance:
         assert_html(response.content.decode("utf-8-sig"), marker)
         return {"messageId": message_id, "bytes": len(response.content), "scope": expected_scope}
 
+    def presentation(self, marker: str, sent_at: str, reply: dict) -> dict:
+        require(bool(self.last_image_sha256), "No preceding conversation image was measured for reuse.")
+        message_url = f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages"
+        start, end = graph_time(sent_at), graph_time(reply["createdDateTime"])
+        marked: dict[str, str] = {}
+        filename = f"{marker}.pptx"
+        for message in self.collection(self.graph, message_url, params={"$top": 50}):
+            sender = (message.get("from") or {}).get("user") or {}
+            created = message.get("createdDateTime")
+            if sender.get("id") != self.agent or not created or not start <= graph_time(created) <= end:
+                continue
+            for label, link in onedrive_links(message):
+                if label == filename:
+                    marked.setdefault(link, message["id"])
+        links = marked or {link: reply["id"] for _, link in onedrive_links(reply)
+                           if plain(_).endswith(filename)}
+        require(len(links) == 1, "The agent did not deliver one exact PowerPoint link in Teams.")
+        link, message_id = next(iter(links.items()))
+        token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+        expected_scope = "users" if marked else "organization"
+        if self.use_work_iq:
+            data = self.work_iq_document(
+                token, marker, expected_scope, filename=filename, max_bytes=10_000_000
+            )
+        else:
+            response = self.graph.get(
+                f"{GRAPH}/shares/{token}/driveItem",
+                headers={"Prefer": "redeemSharingLinkIfNecessary"}, timeout=60,
+            )
+            if response.status_code == 403:
+                raise ArtifactAccessDenied("The owner could not open the PowerPoint sharing link.")
+            response.raise_for_status()
+            item = response.json()
+            require(item.get("name") == filename, "The PowerPoint link points to another file.")
+            download = self.graph.get(f"{GRAPH}/drives/{item['parentReference']['driveId']}/"
+                                      f"items/{item['id']}/content", timeout=60)
+            download.raise_for_status()
+            data = download.content
+        presentation_details = assert_presentation(data, marker, self.last_image_sha256)
+        return {
+            "messageId": message_id, "bytes": len(data), "scope": expected_scope,
+            **presentation_details,
+        }
+
     def image(self, sent_at: str, reply: dict) -> dict:
         message_url = f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages"
         start, end = graph_time(sent_at), graph_time(reply["createdDateTime"])
@@ -427,7 +515,8 @@ class Acceptance:
                     except (ValueError, binascii.Error):
                         continue
                     if details := image_details(data):
-                        return {**details, "messageId": message["id"]}
+                        self.last_image_sha256 = hashlib.sha256(data).hexdigest()
+                        return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
             if not urls and not re.search(r"<img\b", body, re.I):
                 continue
             hosted_url = f"{message_url}/{quote(message['id'], safe='')}/hostedContents"
@@ -435,7 +524,8 @@ class Acceptance:
                 response = self.graph.get(f"{hosted_url}/{quote(item['id'], safe='')}/$value", timeout=60)
                 response.raise_for_status()
                 if details := image_details(response.content):
-                    return {**details, "messageId": message["id"]}
+                    self.last_image_sha256 = hashlib.sha256(response.content).hexdigest()
+                    return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
         raise ValueError("No decodable Teams image was delivered by the agent during this turn.")
 
     def received_mail(self, marker: str, sent_at: str) -> dict:
@@ -461,6 +551,44 @@ class Acceptance:
                 return mail
             time.sleep(self.poll)
         raise TimeoutError("The test email was not received from the hired agent.")
+
+    def feedback(self, marker: str) -> dict:
+        p = self.prefix
+        entity_set = f"{p}_aiteammatefeedbacks"
+        id_field = f"{p}_aiteammatefeedbackid"
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            rows = self.collection(
+                self.dv,
+                f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}",
+                params={
+                    "$filter": f"contains({p}_name,'{escaped(marker)}')",
+                    "$select": ",".join((
+                        id_field, f"{p}_name", f"{p}_summary", f"{p}_requirements",
+                        f"{p}_purpose", f"{p}_category", f"{p}_status", f"{p}_requestedbyemail",
+                    )),
+                    "$top": 5,
+                },
+            )
+            if rows:
+                require(len(rows) == 1, "The feedback skill created duplicate acceptance rows.")
+                row = rows[0]
+                require(marker in row.get(f"{p}_name", "")
+                        and marker in row.get(f"{p}_summary", "")
+                        and row.get(f"{p}_purpose") == 2
+                        and row.get(f"{p}_category") == 3
+                        and row.get(f"{p}_status") == 1
+                        and row.get(f"{p}_requestedbyemail", "").casefold()
+                        == self.env["AGENT_OWNER_UPN"].casefold(),
+                        "The feedback row does not match the verified requester and approved values.")
+                row_id = row[id_field]
+                self.request(
+                    self.dv, "DELETE",
+                    f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}({row_id})",
+                )
+                return {"id": row_id, "removed": True}
+            time.sleep(self.poll)
+        raise TimeoutError("The feedback skill did not create and read back its acceptance row.")
 
     def work_iq_mail(self, subject: str, internet_message_id: str) -> str:
         from configure_work_iq import FOUNDRY_SCOPE
@@ -526,6 +654,30 @@ class Acceptance:
                     return {"runtimeVersion": self.runtime_version, "requesterVerified": True, "fixtureVerified": True}
                 time.sleep(self.poll)
         raise TimeoutError("No version-bound App Insights evidence of Work IQ Ask returning the exact fixture.")
+
+    def skill_evidence(self, marker: str, expected: str) -> dict:
+        require(re.fullmatch(r"[a-z][a-z0-9-]{0,60}", expected) is not None,
+                "Expected Agent Skill name is invalid.")
+        prefix = f"Skill execution evidence: {marker} skill="
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        query = (
+            f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+            f"and TimeGenerated >= datetime({since}) "
+            f"| where Message startswith {json.dumps(prefix)} | distinct Message"
+        )
+        deadline = time.monotonic() + self.timeout
+        with self.auth.get_session(f"{LOGS}/.default") as logs:
+            while time.monotonic() < deadline:
+                body = self.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query",
+                                    params={"query": query})
+                require(not body.get("error"), "Application Insights returned a partial skill query result.")
+                names = {row[0].removeprefix(prefix) for row in body["tables"][0]["rows"]}
+                if names:
+                    require(expected in names, f"Required Agent Skill was not invoked: {expected}")
+                    return {"name": expected, "names": sorted(names), "invoked": True}
+                time.sleep(self.poll)
+        raise TimeoutError(f"No Application Insights evidence for Agent Skill {expected}.")
 
     def calendar_evidence(self, marker: str) -> dict:
         stem = f"Calendar availability evidence: {marker} "
@@ -625,11 +777,49 @@ class Acceptance:
                 time.sleep(self.poll)
         raise TimeoutError("Application Insights did not return every completed Teams test marker.")
 
+    def runtime_evidence(self, marker: str) -> dict:
+        require(re.fullmatch(r"[1-9][0-9]*", self.runtime_version) is not None,
+                "Expected runtime version is missing.")
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        deadline = time.monotonic() + self.timeout
+        with self.auth.get_session(f"{LOGS}/.default") as logs:
+            while time.monotonic() < deadline:
+                operations = self.request(
+                    logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query",
+                    params={"query": (
+                        f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+                        f"and TimeGenerated >= datetime({since}) "
+                        f"| where Message == {json.dumps('Acceptance turn completed: ' + marker)} "
+                        "| where isnotempty(OperationId) | distinct OperationId"
+                    )},
+                )
+                operation_ids = [row[0] for row in operations["tables"][0]["rows"]]
+                require(len(operation_ids) <= 1, "Multiple runtime operations completed the same acceptance marker.")
+                if operation_ids:
+                    versions = self.request(
+                        logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query",
+                        params={"query": (
+                            f"AppRequests | where _ResourceId =~ {json.dumps(resource_id)} "
+                            f"and TimeGenerated >= datetime({since}) "
+                            f"and OperationId == {json.dumps(operation_ids[0])} "
+                            "| extend Version=tostring(Properties['agent.version']) "
+                            "| where isnotempty(Version) | distinct Version"
+                        )},
+                    )
+                    actual = {row[0] for row in versions["tables"][0]["rows"]}
+                    require(actual <= {self.runtime_version},
+                            f"Teams turn ran on an unexpected container version: {sorted(actual)}")
+                    if actual == {self.runtime_version}:
+                        return {"runtimeVersion": self.runtime_version}
+                time.sleep(self.poll)
+        raise TimeoutError("Application Insights did not bind this Teams turn to the expected runtime version.")
+
     def meeting(self, marker: str) -> None:
         owner = self.env["AGENT_OWNER_UPN"]
         create_marker = marker + "-create"
         created = {
-            "id": "meeting-create", "tools": ["Calendar"],
+            "id": "meeting-create", "tools": ["create_calendar_event"],
             "prompt": (
                 "先ほどの会議候補の先頭で、あなたと私の30分の会議を実際に作成し、私を招待してください。"
                 f"私のメールアドレスは {owner} です。私は本人として日程と招待を承認します。"
@@ -662,7 +852,7 @@ class Acceptance:
         require(owner.lower() in attendees and attendees <= {owner.lower(), self.env["AGENT_UPN"].lower()},
                 "Test meeting must invite the owner only, not third parties.")
         cleanup = {
-            "id": "meeting-cancel", "tools": ["Calendar"],
+            "id": "meeting-cancel", "tools": ["cancel_calendar_event"],
             "prompt": f"受入テスト会議 {self.run_id}-meeting-create を実際に取り消してください。"
                       "取り消しを承認します。他の予定は変更しません。回答に {marker} を含めてください。",
         }
@@ -777,10 +967,12 @@ class Acceptance:
         turn = self.wait_turn(marker)
         ask_evidence = self.work_iq_ask_evidence(marker) if case["id"] == "workiq-ask" else None
         availability = self.calendar_evidence(marker) if case["id"] == CALENDAR_CASE else None
+        skill = self.skill_evidence(marker, case["skill"]) if case.get("skill") else None
         assert_case(case, turn, self.prefix, marker)
         reply = self.wait_reply(turn, sent["createdDateTime"])
         self.last_sent.update(replyId=reply["id"], hubTurn=turn[f"{self.prefix}_name"])
         self.completed_markers.add(marker)
+        runtime = self.runtime_evidence(marker) if self.runtime_version else None
         if case["id"] == CALENDAR_CASE:
             assert_calendar_reply(marker, expected_slots, reply)
         elif case["id"] == "dataverse":
@@ -790,10 +982,13 @@ class Acceptance:
             require(self.mail_canary in plain(turn[f"{self.prefix}_response"]),
                     "The reply does not contain the value read from the exact test email.")
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
+        delivered_presentation = self.presentation(marker, sent["createdDateTime"], reply) if case.get("presentation") else None
         delivered_image = self.image(sent["createdDateTime"], reply) if case.get("image") else None
         if case.get("schedule"):
             self.schedule(marker, sent["createdDateTime"])
         result = {**self.last_sent, "status": "passed"}
+        if runtime:
+            result.update(runtime)
         if availability:
             fallback_reason = None
             if availability["fallbackUsed"] and not availability.get("fallbackReason"):
@@ -802,12 +997,17 @@ class Acceptance:
                 **availability, "matchedSlots": len(expected_slots),
                 **({"fallbackReason": fallback_reason} if fallback_reason else {}),
             }
+        if skill:
+            self.wait_skill(skill["name"])
+            result["skillEvidence"] = skill
         if ask_evidence:
             result["workIqAsk"] = ask_evidence
         if delivered_image:
             result["image"] = delivered_image
         if delivered_document:
             result["document"] = delivered_document
+        if delivered_presentation:
+            result["presentation"] = delivered_presentation
         if case["id"] == "internal-mail":
             mail = self.received_mail(marker, sent["createdDateTime"])
             result["receivedMailId"] = mail["id"]
@@ -820,6 +1020,8 @@ class Acceptance:
         elif case["id"] == "skill-recommendation":
             skill = self.wait_skill("meeting-follow-up")
             result["hubSkillId"] = skill[f"{self.prefix}_skillid"]
+        elif case.get("feedback"):
+            result["feedback"] = self.feedback(marker)
         print(f"PASS: {case['id']} (reply and Hub turn match).", flush=True)
         return result
 
@@ -850,11 +1052,14 @@ def main() -> int:
         ids = {case["id"] for case in cases}
         require(REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES and len(cases) == len(ids),
                 "First-stage suite must contain every mandatory acceptance case, exactly once.")
-        require(all(not case.get("enabledBy") for case in cases if case["id"] in REQUIRED_CASES - {"image"}),
+        require(all(not case.get("enabledBy") for case in cases
+                    if case["id"] in REQUIRED_CASES - {"image", "presentation-history"}),
                 "Mandatory acceptance cases cannot be disabled.")
         require(args.timeout > 0, "--timeout must be positive.")
         if args.case in {"mail-retrieve", "workiq-ask"}:
             cases = [case for case in cases if case["id"] in {"internal-mail", args.case}]
+        elif args.case == "presentation-history":
+            cases = [case for case in cases if case["id"] in {"image", "presentation-history"}]
         elif args.case:
             cases = [case for case in cases if case["id"] == args.case]
         else:
@@ -879,7 +1084,7 @@ def main() -> int:
         auth = importlib.import_module("auth_helper")
         test = Acceptance(env, auth, args.timeout)
         report["runId"] = test.run_id
-        if not args.case or args.case in {CALENDAR_CASE, "workiq-ask"}:
+        if args.runtime_version or not args.case or args.case in {CALENDAR_CASE, "workiq-ask"}:
             from publish_foundry_autopilot import foundry_request, latest_version_number
 
             base, name = env["FOUNDRY_PROJECT_ENDPOINT"].rstrip("/"), env["AGENT_NAME"]

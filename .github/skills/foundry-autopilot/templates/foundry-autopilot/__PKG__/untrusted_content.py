@@ -27,8 +27,12 @@ TRUSTED_TOOLS = frozenset(
     {
         "generate_image",
         "deliver_file",
+        "create_presentation_from_conversation",
+        "record_feedback",
         "usage_report",
         "create_schedule",
+        "create_calendar_event",
+        "cancel_calendar_event",
         "list_schedules",
         "delete_schedule",
         "react_to_message",
@@ -126,6 +130,9 @@ _DATAVERSE_DESTRUCTIVE = re.compile(r"^dataverse-(delete_\w*|\w*_table|\w*_skill
 _EMAIL_CHANNELS = frozenset({"email", "agents:email"})
 _MAIL_SEND_TOOL = re.compile(r"mail.*(send|reply|forward)|(?:send|reply|forward).*mail", re.IGNORECASE)
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
+_CALENDAR_WRITE_TOOLS = {
+    "create-calendar-event", "cancel-calendar-event", "record-feedback",
+}
 _WORK_IQ_MUTATING_INTENT = re.compile(
     r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
     r"|send|reply|forward|post|share|create|update|edit|delete|cancel|invite",
@@ -140,15 +147,25 @@ _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
 
 def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str) -> str | None:
     name = (tool_name or "").casefold().replace("_", "-")
-    if "workiq" not in name:
+    action = args.get("actionUrl") if isinstance(args, dict) else None
+    parent = args.get("parentUrl") if isinstance(args, dict) else None
+    entity = args.get("entityUrl") if isinstance(args, dict) else None
+    has_work_iq_path = any(
+        isinstance(value, str) and value.casefold().startswith("/me/")
+        for value in (action, parent, entity)
+    )
+    if "workiq" not in name and not has_work_iq_path and name not in _CALENDAR_WRITE_TOOLS:
         return None
-    is_write = any(name.endswith("-" + tool.replace("_", "-")) for tool in _WORK_IQ_WRITE_TOOLS)
+    normalized_writes = {tool.replace("_", "-") for tool in _WORK_IQ_WRITE_TOOLS}
+    is_write = (
+        any(name == tool or name.endswith("-" + tool) for tool in normalized_writes)
+        or name in _CALENDAR_WRITE_TOOLS
+    )
     if name.endswith("-ask"):
         question = args.get("question", "") if isinstance(args, dict) else ""
         is_write = bool(_WORK_IQ_MUTATING_INTENT.search(str(question)))
     if not is_write:
         return None
-    action = args.get("actionUrl") if isinstance(args, dict) else None
     if (name.endswith("-do-action") and isinstance(action, str)
             and action.casefold() == "/me/calendar/getschedule"):
         return None

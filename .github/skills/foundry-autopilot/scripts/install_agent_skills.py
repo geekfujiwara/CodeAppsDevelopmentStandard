@@ -9,6 +9,9 @@ Source of truth is a GitHub release. Preferred path is one ``skills-manifest.jso
 lists every skill with a sha256; that makes the install deterministic and verifiable. Releases
 published before the manifest existed are still supported through the releases API.
 
+The released catalog is followed by this skill's local canonical overlays. Local additions have
+source hashes in ``.installed.json`` and a failed install blocks Autopilot publication.
+
 Usage:
     python scripts/install_agent_skills.py --target .
     python scripts/install_agent_skills.py --target . --check
@@ -34,6 +37,8 @@ STATE_FILE = ".installed.json"
 USER_AGENT = "foundry-autopilot-skill-installer"
 # A skill folder without this file is not a skill; the runtime would silently ignore it.
 SKILL_ENTRY = "SKILL.md"
+LOCAL_SKILLS_DIR = Path(__file__).resolve().parents[1] / "templates" / "foundry-autopilot" / "agent-skills"
+OVERLAY_MARKER = "<!-- foundry-autopilot-local-overlay -->"
 
 
 def load_env(path: Path) -> None:
@@ -159,7 +164,75 @@ def write_state(root: Path, repo: str, tag: str, installed: list[str]) -> None:
     )
 
 
-def check(root: Path, repo: str, tag: str, skills: list[dict]) -> int:
+def tree_hash(root: Path) -> str:
+    digest = hashlib.sha256()
+    if not root.is_dir():
+        return ""
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def merge_overlay(target: Path, source: Path) -> str:
+    addition = source.read_text(encoding="utf-8-sig").strip()
+    current = target.read_text(encoding="utf-8-sig")
+    start = current.find(OVERLAY_MARKER)
+    if start >= 0:
+        current = current[:start].rstrip()
+    else:
+        current = current.rstrip()
+    target.write_text(
+        f"{current}\n\n{OVERLAY_MARKER}\n{addition}\n", encoding="utf-8"
+    )
+    return hashlib.sha256(addition.encode()).hexdigest()
+
+
+def install_local(
+    root: Path, source: Path, wanted: set[str], skipped: set[str]
+) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    installed: set[str] = set()
+    hashes: dict[str, str] = {}
+    overlays: dict[str, str] = {}
+    if not source.is_dir():
+        raise SystemExit(f"Local skill source is missing: {source}")
+    for folder in sorted(source.iterdir()):
+        if not folder.is_dir():
+            continue
+        entry = folder / SKILL_ENTRY
+        if not entry.is_file():
+            continue
+        name = folder.name
+        if (wanted and name not in wanted) or name in skipped:
+            continue
+        destination = root / name
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(folder, destination)
+        installed.add(name)
+        hashes[name] = tree_hash(destination)
+    overlay_dir = source / "overlays"
+    if overlay_dir.is_dir():
+        for overlay in sorted(overlay_dir.glob("*.md")):
+            name = overlay.stem
+            if (wanted and name not in wanted) or name in skipped:
+                continue
+            target = root / name / SKILL_ENTRY
+            if not target.is_file():
+                raise SystemExit(
+                    f"Local overlay {overlay.name} has no installed base skill {name}; "
+                    "publish the base skill or add a complete local SKILL.md."
+                )
+            overlays[name] = merge_overlay(target, overlay)
+    return installed, hashes, overlays
+
+
+def check(
+    root: Path, repo: str, tag: str, skills: list[dict],
+    local_skills: set[str], local_hashes: dict[str, str], overlay_hashes: dict[str, str],
+) -> int:
     """Drift here is silent at runtime: the agent still answers, just without the procedure the
     prompt assumes it has."""
     state = read_state(root)
@@ -171,12 +244,22 @@ def check(root: Path, repo: str, tag: str, skills: list[dict]) -> int:
             problems.append(f"installed from {state.get('repo')}, expected {repo}")
         if state.get("tag") != tag:
             problems.append(f"installed tag {state.get('tag')}, latest is {tag}")
-    available = {str(skill["name"]) for skill in skills}
+    available = {str(skill["name"]) for skill in skills} | local_skills
     on_disk = {path.name for path in root.glob("*") if (path / SKILL_ENTRY).is_file()}
     for name in sorted(on_disk - available):
         problems.append(f"{name} is installed but no longer published by {repo}")
     for name in sorted(set(state.get("skills", [])) - on_disk):
         problems.append(f"{name} is recorded as installed but {SKILL_ENTRY} is missing on disk")
+    for name, expected in local_hashes.items():
+        actual = tree_hash(root / name)
+        if not actual or actual != expected:
+            problems.append(f"local skill {name} differs from the scaffolded source hash")
+    for name, expected in overlay_hashes.items():
+        target = root / name / SKILL_ENTRY
+        actual = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+        part = actual.partition(OVERLAY_MARKER)[2].strip().encode()
+        if hashlib.sha256(part).hexdigest() != expected:
+            problems.append(f"skill overlay {name} differs from the scaffolded source hash")
 
     print(f"repo   : {repo}")
     print(f"tag    : {tag}")
@@ -193,6 +276,8 @@ def main() -> int:
     parser.add_argument("--tag", help="Release tag, or 'latest'. Default latest.")
     parser.add_argument("--only", action="append", default=[], help="Install just this skill. Repeatable.")
     parser.add_argument("--skip", action="append", default=[], help="Do not install this skill. Repeatable.")
+    parser.add_argument("--local-skills-dir", type=Path, default=LOCAL_SKILLS_DIR,
+                        help="Local skills and overlays to install after the release.")
     parser.add_argument("--check", action="store_true", help="Report drift without downloading anything.")
     parser.add_argument("--env", default=".env")
     args = parser.parse_args()
@@ -203,14 +288,35 @@ def main() -> int:
     root = Path(args.target).resolve() / "skills"
 
     resolved_tag, skills = release_manifest(repo, tag)
+    wanted = set(args.only)
+    skipped = set(args.skip)
+    local_names = {
+        folder.name for folder in args.local_skills_dir.iterdir()
+        if folder.is_dir() and (folder / SKILL_ENTRY).is_file()
+        and (not wanted or folder.name in wanted) and folder.name not in skipped
+    } if args.local_skills_dir.is_dir() else set()
+    local_hashes = {name: tree_hash(args.local_skills_dir / name) for name in local_names}
 
     if args.check:
-        return check(root, repo, resolved_tag, skills)
+        overlays = {
+            path.stem: hashlib.sha256(path.read_text(encoding="utf-8-sig").strip().encode()).hexdigest()
+            for path in (args.local_skills_dir / "overlays").glob("*.md")
+            if (not wanted or path.stem in wanted) and path.stem not in skipped
+        }
+        return check(root, repo, resolved_tag, skills, local_names, local_hashes, overlays)
 
-    installed = install(repo, resolved_tag, skills, root, set(args.only), set(args.skip))
-    write_state(root, repo, resolved_tag, installed)
-    print(f"Installed {len(installed)} skills from {repo}@{resolved_tag} into {root}")
-    for name in sorted(installed):
+    remote = install(repo, resolved_tag, skills, root, wanted, skipped)
+    local_names, local_hashes, overlay_hashes = install_local(
+        root, args.local_skills_dir, wanted, skipped
+    )
+    installed = sorted(set(remote) | local_names)
+    state = {"repo": repo, "tag": resolved_tag, "skills": installed,
+             "localSkillHashes": local_hashes, "overlayHashes": overlay_hashes}
+    (root / STATE_FILE).write_text(
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"Installed {len(installed)} skills into {root}")
+    for name in installed:
         print(f"  + {name}")
     return 0
 

@@ -14,6 +14,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 PKG_DIR = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
+RUNTIME_DIR = (
+    Path(__file__).resolve().parents[5] / "src" / "hello_world_a365_agent"
+)
 
 
 class FakeDataverse:
@@ -29,15 +32,15 @@ class FakeDataverse:
         return None
 
 
-def load():
+def load(package_dir: Path = PKG_DIR):
     package = types.ModuleType("et_pkg")
-    package.__path__ = [str(PKG_DIR)]
+    package.__path__ = [str(package_dir)]
     dataverse = types.ModuleType("et_pkg.dataverse")
     dataverse.Dataverse = FakeDataverse
     dataverse.eval_agent_key = lambda: os.getenv("EVAL_AGENT_KEY", "")
     sys.modules["et_pkg"] = package
     sys.modules["et_pkg.dataverse"] = dataverse
-    spec = importlib.util.spec_from_file_location("et_pkg.eval_turns", PKG_DIR / "eval_turns.py")
+    spec = importlib.util.spec_from_file_location("et_pkg.eval_turns", package_dir / "eval_turns.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -66,6 +69,19 @@ class TurnMirrorTests(unittest.TestCase):
         self.assertEqual(module.source_of(types.SimpleNamespace(type="event", channel_id="msteams")), "schedule")
         self.assertEqual(module.source_of(types.SimpleNamespace(type="message", channel_id="agents:email")), "mailbox")
         self.assertEqual(module.source_of(types.SimpleNamespace(type="message", channel_id="msteams")), "chat")
+
+    def test_acceptance_marker_uses_the_current_turn_after_history_recall(self) -> None:
+        message = (
+            "テスト識別子: accept-11111111111111111111111111111111-workiq-calendar\n"
+            "過去の会話\n"
+            "テスト識別子: accept-22222222222222222222222222222222-meeting-create"
+        )
+        for package_dir in (PKG_DIR, RUNTIME_DIR):
+            with self.subTest(package_dir=package_dir):
+                self.assertEqual(
+                    load(package_dir).acceptance_marker(message),
+                    "accept-22222222222222222222222222222222-meeting-create",
+                )
 
     def test_incomplete_and_failed_tools_are_distinguished_from_success(self) -> None:
         module = load()

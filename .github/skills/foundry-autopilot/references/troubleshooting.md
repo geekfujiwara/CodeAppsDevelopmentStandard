@@ -2662,3 +2662,80 @@ Teams の利用者本人の Work IQ 委任トークンとは限らない。
 `responses_mcp_tool()` の token gate / 13-tool allowlist、
 `work_iq_ask_verified()` の部分回答・policy denial 判定、
 `test_first_stage.py` の Work IQ-first / fallback E2E で毎回検証する。
+
+## 113. 会話履歴を付けた後の識別子が、今回の受入ターンではなく直前ターンになる
+
+**症状**: 作成・取消・PPTX・後続 Skill の処理そのものは成功しているのに、
+`runtime_evidence()` や Skill evidence だけがタイムアウトする。
+Application Insights では前の `accept-...-workiq-calendar` 等が記録されている。
+
+**原因**: `ConversationAssets.recall()` が過去のテキストを新しい依頼より前へ付けるため、
+`re.search()` の最初の識別子が旧ターンになる。
+
+**対処（恒久対策済み）**: `acceptance_marker()` は全一致の末尾を現在の識別子として返す。
+Skill execution、Calendar evidence、`Acceptance turn completed` はこの関数か同じ末尾選択を使う。
+生成 runtime と template の両方を `test_eval_turns.py` で実行し、片方だけ `re` import や helper が欠けることも止める。
+
+## 114. Work IQ の `create_entity` / `delete_entity` が拒否された後、モデルが Calendar fallback を呼ばない
+
+**症状**: Hub には `server=workiq, name=create_entity, success=false` が残る。
+post-tool failure hook が `fallback=required` でも、同じターンで Calendar MCP が実行されない。
+
+**原因**: MCP の server と tool が別フィールドで届き、hook の tool 名だけでは Work IQ を識別できない場合がある。
+また `additionalContext` は必須実行ではなく、モデルの次回判断に依存する。
+
+**対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
+Work IQ の `create_entity` / `delete_entity`、identity read-back、明確な consent / policy 拒否、
+Graph fallback、結果照合を1回の handler 内で完結させる。transport failure のように副作用不明な場合は
+fallback せず失敗とする。raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。
+
+## 115. Teams の履歴画像は見えるのに、Code Interpreter から原本 JPEG を読めない
+
+**症状**: 履歴 recall は縮小プレビューと `/home/session/...` の作業パスを渡すが、
+別 sandbox の `code_interpreter` は「ファイルがない」と返す。検索や Python 実行自体は成功している。
+
+**原因**: agent コンテナーのローカル path は Foundry の Code Interpreter sandbox と共有されない。
+画像 preview を見ることと、コード実行環境から原本を開くことは別である。
+
+**対処（恒久対策済み）**: 通常の履歴回収は低コスト preview のままにし、PPTX 要求は
+host 側の `create_presentation_from_conversation` へ決定論的にルーティングする。
+原本ファイルを hosted agent 内で `python-pptx` が開き、3枚以上を生成し、PPTX OOXML の media hash と
+元画像 SHA-256 の byte 完全一致、marker、共有 scope、`fetch_blob` を E2E で照合する。
+base64 を履歴 JSON や最終応答へ展開しない。
+
+## 116. 承認済み Feedback は作成されたのに、read-back で host が `AttributeError` になる
+
+**症状**: Dataverse `POST` は 204、同じ row の GET は 200 だが、
+`requestedbyemail` が `null` で `casefold()` 例外になる。
+
+**原因**: hosted container は予約名の `AGENT_OWNER_UPN` ではなく、
+発行スクリプトが転記した `TEAMMATE_OWNER_UPN` を持つ。空文字を送ると Dataverse は null を返す。
+
+**対処（恒久対策済み）**: `record_feedback` は hosted 名を優先しローカル互換だけ fallback する。
+read-back は `str(value or "")` で扱い、requester email / name / choice / status / row 数を検証する。
+作成だけで成功にせず、同じ E2E 直後に開発者クライアントで row を削除して `removed=true` を確認する。
+
+## 117. 17ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
+
+**症状**: 個別ケースは全部通るが、長時間 full E2E の Application Insights resource lookup だけ
+`401 Unauthorized` になる。
+
+**原因**: `test_first_stage.py` が run 開始時の `requests.Session` を最後まで使い、
+共有 cache の token を refresh していなかった。短い個別 run では期限内だった。
+
+**対処（恒久対策済み）**: session ごとに scope / client ID を保持し、401 のときだけ
+`auth_helper.get_token()` でサイレント再取得して1回再送する。CI や対話なしの再認証に落ちない。
+Work IQ の ARM check は毎回新しい context manager を使う。
+
+## 118. Skill 名を明示しない困りごとでは、履歴が増えた後に `skill` tool を選ばない
+
+**症状**: 「会議を終えた。話があちこち」という自然な相談で、model が `skill` を呼ぶ回と、
+呼ばずに一般的な返答だけにする回がある。
+
+**原因**: `activate_requested()` が明示された Skill 名だけを検出していた。
+自然語 trigger は model の任意判断に委ねられていた。
+
+**対処（恒久対策済み）**: SKILL frontmatter の `triggers` を literal・case-insensitive で照合し、
+名前なしでも同梱 SKILL.md を system message へ決定論的に注入する。
+E2E は tool call の有無だけでなく、Application Insights の Skill execution evidence と
+送信・更新を伴わない具体的な提案内容を検証する。

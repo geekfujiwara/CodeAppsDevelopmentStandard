@@ -464,6 +464,13 @@ def build_version_body() -> dict:
     owner_id = (os.environ.get("AGENT_OWNER_ID") or "").strip()
     if owner_id:
         env_vars["TEAMMATE_OWNER_ID"] = owner_id
+    for source, target in (
+        ("AGENT_OWNER_UPN", "TEAMMATE_OWNER_UPN"),
+        ("AGENT_UPN", "TEAMMATE_AGENT_UPN"),
+    ):
+        value = (os.environ.get(source) or "").strip().lower()
+        if value:
+            env_vars[target] = value
     display_name = (os.environ.get("AGENT_DISPLAY_NAME") or "").strip()
     if display_name:
         env_vars["TEAMMATE_DISPLAY_NAME"] = display_name
@@ -999,6 +1006,15 @@ def main() -> int:
 
     env_path = args.env or find_repo_env() or Path(".env")
     load_env(env_path)
+    if (
+        args.execute
+        and not args.monitor_only
+        and (os.environ.get("AGENT_IMAGE_TAG") or "").strip() in {"", "latest"}
+    ):
+        raise SystemExit(
+            "AGENT_IMAGE_TAG が一意ではありません。build_autopilot_image.py と同じ非 latest タグを "
+            "同じプロセスで環境変数に設定してから --execute してください。"
+        )
     if args.monitor_only:
         try:
             owner_id = require("AGENT_OWNER_ID")

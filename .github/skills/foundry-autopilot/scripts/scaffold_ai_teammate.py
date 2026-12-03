@@ -545,6 +545,8 @@ OVERLAY_REQUIREMENTS = f"""
 github-copilot-sdk>=1.0.13
 # Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
 mcp>=2.0.0
+Pillow>=10.0.0
+python-pptx>=1.0.2
 # Foundry state store for schedules (B11); only Invocations sessions use it.
 azure-ai-agentserver-core==2.2.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
@@ -1259,8 +1261,8 @@ def skills_root(plan: ScaffoldPlan) -> Path:
 
 def install_skills(target: Path, env: dict[str, str], env_file: Path | None = None) -> None:
     """A teammate with no skills still answers, just without any of the procedures its role
-    implies, so the default is to start complete rather than to start empty. Skipped silently
-    when the release cannot be reached: scaffolding offline is still useful."""
+    implies, so the default is to stop before publication rather than silently deploy an empty or
+    stale skill set."""
     script = Path(__file__).resolve().parent / "install_agent_skills.py"
     env_path = env_file or (target / ".env")
     command = [sys.executable, str(script), "--target", str(target), "--env", str(env_path)]
@@ -1275,10 +1277,9 @@ def install_skills(target: Path, env: dict[str, str], env_file: Path | None = No
     if result.returncode == 0:
         print((result.stdout or "").strip())
     else:
-        print(
-            f"WARN: skills were not installed ({(result.stderr or '').strip() or 'unknown error'}).\n"
-            f"      Run: python scripts/install_agent_skills.py --target {target}",
-            file=sys.stderr,
+        raise RuntimeError(
+            f"skills were not installed ({(result.stderr or result.stdout).strip() or 'unknown error'}). "
+            f"Run: python scripts/install_agent_skills.py --target {target}"
         )
 
 

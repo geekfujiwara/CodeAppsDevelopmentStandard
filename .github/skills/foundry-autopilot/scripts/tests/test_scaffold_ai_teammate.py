@@ -86,6 +86,18 @@ class FoundryDeployScriptTests(unittest.TestCase):
         self.assertIn("Verify Type=Agent template", script)
 
 
+class SkillInstallationTests(unittest.TestCase):
+    def test_skill_install_failure_stops_scaffold_publication(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            scaffold_ai_teammate.subprocess, "run",
+            return_value=SimpleNamespace(returncode=2, stdout="", stderr="network unavailable"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "skills were not installed"):
+                scaffold_ai_teammate.install_skills(
+                    Path(temporary), {}, Path(temporary) / ".env"
+                )
+
+
 class HostingTests(unittest.TestCase):
     def test_default_hosting_is_foundry_autopilot(self) -> None:
         decisions = base_decisions()
@@ -110,6 +122,8 @@ class HostingTests(unittest.TestCase):
         agent_source = (package / "teammate_agent.py").read_text(encoding="utf-8")
         self.assertIn("EvaluationWorker", agent_source)
         self.assertIn("self._evaluation_worker.start()", agent_source)
+        self.assertIn('assets.remember_url(url, actor="agent"', agent_source)
+        self.assertIn("history_presentation_filename(raw_message)", agent_source)
 
     def test_foundry_autopilot_rejects_an_explicit_conflicting_runtime(self) -> None:
         # Silently "fixing" this would ship an agent whose brain is not the one that was asked for.

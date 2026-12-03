@@ -28,9 +28,38 @@ _MARKER = re.compile(r"^テスト識別子: (accept-[0-9a-f]{32}-agent-calendar-
 
 
 class AvailabilityParams(BaseModel):
-    address: str
+    address: str = "requester"
     start: AwareDatetime
     end: AwareDatetime
+
+
+def is_calendar_availability_request(message: str) -> bool:
+    text = (message or "").casefold()
+    calendar = any(term in text for term in (
+        "予定", "会議", "予定表", "calendar", "meeting", "schedule",
+    ))
+    availability = any(term in text for term in (
+        "空き", "候補", "空いて", "free/busy", "freebusy", "availability",
+    ))
+    return calendar and availability
+
+
+def resolve_availability_address(
+    params: AvailabilityParams, requester: str, teammate: str,
+) -> AvailabilityParams:
+    addresses = {
+        "requester": requester.strip().lower(),
+        "owner": requester.strip().lower(),
+        "teammate": teammate.strip().lower(),
+        "agent": teammate.strip().lower(),
+    }
+    address = params.address.strip().lower()
+    if address not in addresses:
+        return params
+    resolved = addresses[address]
+    if not resolved:
+        raise ValueError("availability-address-unavailable")
+    return AvailabilityParams(address=resolved, start=params.start, end=params.end)
 
 
 def graph_utc(value: datetime) -> dict[str, str]:
@@ -176,8 +205,10 @@ async def read_work_iq_availability(token: str, agent: str, params: Availability
     })
 
 
-def build_calendar_availability(*, activity, graph_token, owner: str, agent: str,
-                                internal_domains: str, version: str) -> Tool | None:
+def build_calendar_availability(
+    *, activity, graph_token, owner: str, agent: str, internal_domains: str, version: str,
+    owner_address: str = "", agent_address: str = "",
+) -> Tool | None:
     chat_id = getattr(activity.conversation, "id", None)
     requester = getattr(activity.from_property, "aad_object_id", None)
     if not (activity.type == "message" and str(activity.channel_id).startswith("msteams")
@@ -197,6 +228,7 @@ def build_calendar_availability(*, activity, graph_token, owner: str, agent: str
     async def availability(params: AvailabilityParams, _invocation) -> str | ToolResult:
         fallback_reason = ""
         try:
+            params = resolve_availability_address(params, owner_address, agent_address)
             graph = await graph_token(GRAPH_SCOPE)
             if not graph:
                 raise AgentChatError("no-agent-token", "No delegated Graph token for the hired agent user.")
@@ -240,7 +272,8 @@ def build_calendar_availability(*, activity, graph_token, owner: str, agent: str
         description="Read free/busy for one internal SMTP address in the verified Teams 1:1. First use Work IQ "
                     "fetch + do_action with the hired agent's token; only a verified Work IQ error, missing consent, "
                     "or tenant-policy denial activates the Microsoft Graph getSchedule fallback. "
-                    "Provide start and end as ISO 8601 with offsets. "
+                    "Use address=requester for the person currently asking, address=teammate for this hired agent, "
+                    "or a concrete internal SMTP address. Provide start and end as ISO 8601 with offsets. "
                     "Each 30-minute slot is 0 (free or working elsewhere), 1 (tentative), 2 (busy), "
                     "3 (out of office), or 4 (working elsewhere if surfaced). Never returns event details.",
         handler=availability, params_type=AvailabilityParams, skip_permission=True,

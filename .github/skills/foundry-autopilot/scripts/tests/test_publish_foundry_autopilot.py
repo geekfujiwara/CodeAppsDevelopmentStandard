@@ -45,8 +45,14 @@ class VersionBodyTests(unittest.TestCase):
         self.assertEqual(env_vars["IMAGE_MODEL_DEPLOYMENT"], "gpt-image-2")
 
     def test_owner_uses_non_reserved_hosted_agent_environment_name(self) -> None:
-        env_vars = self.env_vars({"AGENT_OWNER_ID": "sample-owner"})
+        env_vars = self.env_vars({
+            "AGENT_OWNER_ID": "sample-owner",
+            "AGENT_OWNER_UPN": "Owner@Example.com",
+            "AGENT_UPN": "Teammate@Example.com",
+        })
         self.assertEqual(env_vars["TEAMMATE_OWNER_ID"], "sample-owner")
+        self.assertEqual(env_vars["TEAMMATE_OWNER_UPN"], "owner@example.com")
+        self.assertEqual(env_vars["TEAMMATE_AGENT_UPN"], "teammate@example.com")
         self.assertFalse(any(key.startswith(("AGENT_", "FOUNDRY_")) for key in env_vars))
 
     def test_image_deployment_is_omitted_when_unset(self) -> None:
@@ -187,6 +193,7 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(
             publish.os.environ,
             {**BASE_ENV, **AutopilotPublishBodyTests.PUBLISH_ENV, "AGENT_NAME": "teammate",
+             "AGENT_IMAGE_TAG": "test-1",
              "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/project"},
             clear=True,
         ))

@@ -8,6 +8,14 @@
 既定の配布元は [geekfujiwara/copilot-cowork-skills](https://github.com/geekfujiwara/copilot-cowork-skills)
 のリリース資産（`skills-manifest.json`）である。
 
+Foundry Autopilot はそのあと、
+`templates/foundry-autopilot/agent-skills/` のローカル canonical skill を追加する。
+個別プロジェクト資料はそのままコピーせず、既存スキルへ重なる内容を統合し、
+固有 prefix / 人名 / 製品名を除く。現在の追加は
+`meeting-coordination` / `news-digest` / `image-generation` /
+`feedback-intake` / `meeting-follow-up`。
+`powerpoint-builder` / `interactive-report` は overlay で統合する。
+
 ```powershell
 # 全部入れる（scaffold 時に自動実行される）
 python scripts/install_agent_skills.py --target .
@@ -62,6 +70,9 @@ options["skill_directories"] = [str(d) for d in skill_dirs]   # 明示したも�
 キーが (agentkey, skillkey) なので再デプロイは**その場で更新**される。
 スキルの名前を変えた場合、古い行は**わざと残す**——そのチームメイトが以前どう振る舞っていたかの
 記録になるからである。
+
+`install_agent_skills.py --check` は remote skill、local skill hash、overlay hash の3種類を検査する。
+不足またはdriftは初回 scaffold を失敗させ、スキルなしコンテナーを公開しない。
 
 同期間隔は `SKILLS_SYNC_MINUTES`（既定 30 分）。`DATAVERSE_URL` / `PUBLISHER_PREFIX` /
 `AGENT_NAME` のどれかが無ければ SkillSync は起動せず、ログにその旨を出す。

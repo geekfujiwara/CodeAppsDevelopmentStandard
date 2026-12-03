@@ -13,7 +13,8 @@
     },
     {
       "id": "workiq-calendar",
-      "prompt": "Agent 365 の予定調整ツールで、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
+      "prompt": "まず meeting-coordination スキルを読み、Agent 365 と Work IQ の予定調整ツールで、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
+      "skill": "meeting-coordination",
       "tools": ["findmeetingtimes|listcalendarview|get_calendar_availability"]
     },
     {
@@ -23,23 +24,39 @@
     },
     {
       "id": "news-web",
-      "prompt": "実際の Web 検索ツールで、直近7日間のMicrosoftの公開ニュースを2件調べ、公開日と公式の出典リンクを付けてください。識別子 {marker} を回答に含めてください。",
-      "tools": ["web_search|websearch"],
+      "prompt": "まず news-digest スキルを読み、実際の Web 検索ツールで、直近7日間のMicrosoftの公開ニュースを2件調べて短いダイジェストにしてください。公開日と公式の出典リンクを付け、識別子 {marker} を回答に含めてください。",
+      "skill": "news-digest",
+      "tools": ["skill", "web_search|websearch"],
       "links": true,
       "minLinks": 2
     },
     {
       "id": "skills-document",
-      "prompt": "文書作成スキルを実際に読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。ファイル名は {marker}.html とし、資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
+      "prompt": "まず interactive-report スキルを読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。ファイル名は {marker}.html とし、資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
+      "skill": "interactive-report",
       "tools": ["skill", "web_search|websearch", "deliver_file|upload|create_file|create_html_document"],
       "document": true
     },
     {
       "id": "image",
       "enabledBy": "IMAGE_GENERATION_ENABLED",
-      "prompt": "識別子 {marker} の受入テストとして、青い幾何学模様のオリジナル画像を1枚生成し、この会話に画像として投稿してください。実在の人物や既存キャラクターは描きません。",
-      "tools": ["generate_image"],
+      "prompt": "まず image-generation スキルを読み、識別子 {marker} の受入テストとして、青い幾何学模様のオリジナル画像を1枚生成し、この会話に画像として投稿してください。実在の人物や既存キャラクターは描きません。",
+      "skill": "image-generation",
+      "tools": ["skill", "generate_image"],
       "image": true
+    },
+    {
+      "id": "presentation-history",
+      "enabledBy": "IMAGE_GENERATION_ENABLED",
+      "prompt": "まず powerpoint-builder スキルを読み、先ほどこの会話に生成された画像をそのまま使って、3枚の編集可能なPowerPoint資料を作成してください。タイトル・要点・画像の利用の3枚で、ファイル名は {marker}.pptx、各ページまたはスピーカーノートに {marker} を入れてください。画像のbase64を本文へ展開せず、作業環境の会話資産参照から読み込み、OneDriveの組織内限定リンクとして投稿してください。",
+      "skill": "powerpoint-builder",
+      "tools": ["skill", "create_presentation_from_conversation"],
+      "presentation": true
+    },
+    {
+      "id": "code-execution",
+      "prompt": "Foundry のコード実行ツールを実際に使い、Pythonで1から100までの素数の個数を計算してください。回答に {marker} と数値25だけを含め、ネットワークやファイル共有は使わないでください。",
+      "tools": ["code_interpreter|run_python"]
     },
     {
       "id": "dataverse",
@@ -49,7 +66,15 @@
     {
       "id": "skill-recommendation",
       "prompt": "会議を終えたところです。話があちこちに飛んだので、決まったことを取りこぼしそうで少し困っています。私への返答に識別子 {marker} を添えてください。",
+      "skill": "meeting-follow-up",
       "tools": ["skill"]
+    },
+    {
+      "id": "feedback-intake",
+      "prompt": "まず feedback-intake スキルを読み、Dataverse の評価Hubフィードバックとして次を登録してください。タイトル「受入 {marker}」、概要「Teamsの結果を残すE2E {marker}」、要件「Work IQ とフォールバック経路を同じ画面で追跡できること」、目的は新機能提案、カテゴリはTeamsチャットです。識別子と宛先はこの会話で承認済みとし、そのまま1件だけ登録して読み戻し、識別子 {marker} を回答してください。",
+      "skill": "feedback-intake",
+      "tools": ["skill", "record_feedback"],
+      "feedback": true
     },
     {
       "id": "internal-mail",

@@ -2,8 +2,13 @@
 
 import asyncio
 import base64
+import hashlib
+import io
 import json
+import re
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import sys
@@ -14,18 +19,154 @@ overlay = ModuleType("native_tool_overlay")
 overlay.__path__ = [str(PACKAGE)]
 sys.modules[overlay.__name__] = overlay
 from native_tool_overlay.native_foundry_tools import (  # noqa: E402
-    check_html, completed_output, file_citation, publication_sources,
+    build_presentation, check_html, completed_output, file_citation, publication_sources,
 )
 from native_tool_overlay.file_delivery import grant_requester_read  # noqa: E402
 from native_tool_overlay.teams_notice import notice_text, post_notice  # noqa: E402
 from native_tool_overlay import calendar_availability as calendar  # noqa: E402
+from native_tool_overlay import calendar_writes  # noqa: E402
+from native_tool_overlay.conversation_assets import ConversationAssets  # noqa: E402
+from native_tool_overlay.incoming_files import IncomingFile  # noqa: E402
+from native_tool_overlay import feedback_intake as feedback  # noqa: E402
 from native_tool_overlay.copilot_brain import (  # noqa: E402
     mcp_servers_from_responses_tools, responses_mcp_tool, work_iq_ask_verified,
+    work_iq_fallback_guidance,
 )
 from native_tool_overlay import work_iq_tools as work_iq  # noqa: E402
 
 
 class NativeToolEvidenceTests(unittest.TestCase):
+    def test_feedback_request_is_parsed_only_after_explicit_approval(self):
+        marker = "accept-12345678901234567890123456789012-feedback-intake"
+        request = (
+            f"タイトル「受入 {marker}」、概要「Teams E2E {marker}」、"
+            "要件「Work IQ を追跡できること」、目的は新機能提案、"
+            "カテゴリはTeamsチャットです。識別子と宛先は承認済みです。"
+        )
+        parsed = feedback.parse_feedback(request)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.marker, marker)
+        self.assertEqual(parsed.title, f"受入 {marker}")
+        self.assertIsNone(feedback.parse_feedback(request.replace("承認済み", "未確認")))
+
+    def test_feedback_create_is_read_back_once_before_success(self):
+        marker = "accept-12345678901234567890123456789012-feedback-intake"
+        params = feedback.FeedbackParams(
+            marker=marker,
+            title=f"受入 {marker}",
+            summary=f"概要 {marker}",
+            requirements="Work IQ と fallback を追跡",
+        )
+        client = Mock()
+        client.post = AsyncMock()
+        client.close = AsyncMock()
+        client.get = AsyncMock(return_value={"value": [{
+            "pfx_aiteammatefeedbackid": "row-id",
+            "pfx_name": params.title,
+            "pfx_summary": params.summary,
+            "pfx_requestedbyemail": "owner@example.com",
+        }]})
+        with patch.object(feedback, "Dataverse", return_value=client):
+            result = asyncio.run(feedback.record_feedback(
+                params, url="https://example.crm.dynamics.com",
+                prefix="pfx", requester_name="Owner", requester_email="owner@example.com",
+            ))
+        self.assertEqual(result, {"id": "row-id", "title": params.title})
+        client.post.assert_awaited_once()
+        client.get.assert_awaited_once()
+        client.close.assert_awaited_once()
+        client.get.return_value["value"][0]["pfx_requestedbyemail"] = None
+        with patch.object(feedback, "Dataverse", return_value=client):
+            with self.assertRaisesRegex(ValueError, "read back exactly one"):
+                asyncio.run(feedback.record_feedback(
+                    params, url="https://example.crm.dynamics.com",
+                    prefix="pfx", requester_name="Owner", requester_email="owner@example.com",
+                ))
+
+    def test_policy_denied_work_iq_calendar_write_guides_the_same_turn_fallback(self):
+        for tool_name in ("workiq-create_entity", "create_entity"):
+            with self.subTest(tool_name=tool_name):
+                guidance = work_iq_fallback_guidance(
+                    tool_name,
+                    {"parentUrl": "/me/events"},
+                    "Access denied by WorkIQ policy.",
+                )
+                self.assertIn("mcp_CalendarTools", guidance)
+                self.assertIn("same approved event values", guidance)
+        self.assertIsNone(work_iq_fallback_guidance(
+            "workiq-create_entity", {"parentUrl": "/me/events"}, "network timeout"
+        ))
+        self.assertIsNone(work_iq_fallback_guidance(
+            "create_entity", {"parentUrl": "/unrelated"}, "Access denied by policy."
+        ))
+        self.assertIn("mcp_CalendarTools", work_iq_fallback_guidance(
+            "workiq-create_entity", {"parentUrl": "/me/events"}, "The action is not allowed."
+        ))
+
+    def test_conversation_assets_reuse_a_small_preview_without_storing_base64(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temporary:
+            stream = io.BytesIO()
+            Image.new("RGB", (1600, 1200), "blue").save(stream, format="PNG")
+            data = stream.getvalue()
+            assets = ConversationAssets("chat-id", Path(temporary))
+            identifier = assets.remember_output_image(data, "image/png", "富士山.png")
+            stored = assets.path.read_text(encoding="utf-8")
+            self.assertIn(identifier, stored)
+            self.assertNotIn(base64.b64encode(data).decode(), stored)
+            result = asyncio.run(assets.recall("先ほどの画像をPowerPointに使って", AsyncMock()))
+            self.assertIsNotNone(result)
+            blob = next(item for item in result.attachments if item["type"] == "blob")
+            self.assertEqual(blob["mimeType"], "image/jpeg")
+            self.assertLess(len(base64.b64decode(blob["data"])), len(data) // 2)
+            self.assertTrue(any(item["type"] == "file" for item in result.attachments))
+
+    def test_current_image_attachment_uses_a_small_preview_but_keeps_the_full_path(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "large.png"
+            image = Image.new("RGB", (1600, 1200), "green")
+            image.save(path)
+            incoming = IncomingFile(path.name, "image/png", path, path.stat().st_size)
+            blob = next(item for item in incoming.sdk_attachments() if item["type"] == "blob")
+            self.assertEqual(blob["mimeType"], "image/jpeg")
+            self.assertLess(len(base64.b64decode(blob["data"])), incoming.size // 2)
+            file_item = next(item for item in incoming.sdk_attachments() if item["type"] == "file")
+            self.assertEqual(Path(file_item["path"]), path)
+
+    def test_conversation_image_builds_editable_presentation_with_exact_bytes(self):
+        from PIL import Image
+
+        marker = "accept-12345678901234567890123456789012-presentation-history"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image_path = root / "image.jpg"
+            Image.new("RGB", (1200, 800), "navy").save(image_path, format="JPEG")
+            expected = image_path.read_bytes()
+            output = root / f"{marker}.pptx"
+            build_presentation(
+                image_path, output, title="履歴画像", marker=marker,
+                brief="会話の画像をそのまま使う",
+            )
+            with zipfile.ZipFile(output) as archive:
+                slides = [
+                    name for name in archive.namelist()
+                    if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)
+                ]
+                media = [
+                    name for name in archive.namelist()
+                    if name.startswith("ppt/media/")
+                ]
+                slide_text = b"".join(archive.read(name) for name in slides)
+                self.assertEqual(len(slides), 3)
+                self.assertIn(marker.encode(), slide_text)
+                self.assertIn(
+                    hashlib.sha256(expected).hexdigest(),
+                    {hashlib.sha256(archive.read(name)).hexdigest() for name in media},
+                )
+
     def test_work_iq_denial_does_not_disable_the_graph_fallback(self):
         self.assertFalse(work_iq_ask_verified("workiq-ask", {
             "isError": True, "structuredContent": {"error": "Access denied by WorkIQ policy."},
@@ -126,6 +267,36 @@ class NativeToolEvidenceTests(unittest.TestCase):
                                                   {"example.com"}, params))
         client.post.assert_not_awaited()
 
+    def test_calendar_aliases_are_resolved_before_any_calendar_lookup(self):
+        params = calendar.AvailabilityParams(start="2026-03-03T09:00:00+09:00",
+                                             end="2026-03-03T10:00:00+09:00")
+        self.assertEqual(
+            calendar.resolve_availability_address(
+                params, "Owner@Example.com", "Teammate@Example.com"
+            ).address,
+            "owner@example.com",
+        )
+        teammate = params.model_copy(update={"address": "teammate"})
+        self.assertEqual(
+            calendar.resolve_availability_address(
+                teammate, "owner@example.com", "Teammate@Example.com"
+            ).address,
+            "teammate@example.com",
+        )
+        with self.assertRaisesRegex(ValueError, "address-unavailable"):
+            calendar.resolve_availability_address(params, "", "teammate@example.com")
+
+    def test_calendar_candidate_requests_are_routed_away_from_generic_work_iq_read(self):
+        self.assertTrue(calendar.is_calendar_availability_request(
+            "次の平日の空きから会議候補を2つ調べて"
+        ))
+        self.assertTrue(calendar.is_calendar_availability_request(
+            "Calendar availability for two meeting times"
+        ))
+        self.assertFalse(calendar.is_calendar_availability_request(
+            "この会議を明日10時に作成して"
+        ))
+
     def test_calendar_rejects_an_external_or_multi_address_query_before_graph(self):
         client = Mock(get=AsyncMock(), post=AsyncMock())
         for address in ("someone@example.org", "other@example.com,owner@example.com"):
@@ -136,6 +307,85 @@ class NativeToolEvidenceTests(unittest.TestCase):
                                                       {"example.com"}, params))
         client.get.assert_not_awaited()
         client.post.assert_not_awaited()
+
+    def test_calendar_writes_route_work_iq_tools_to_deterministic_fallback_tools(self):
+        self.assertEqual(
+            calendar_writes.calendar_write_recovery_tool(
+                "workiq-create_entity", {"parentUrl": "/me/events"}
+            ),
+            "create_calendar_event",
+        )
+        self.assertEqual(
+            calendar_writes.calendar_write_recovery_tool(
+                "workiq-delete_entity", {"entityUrl": "/me/events/event-id"}
+            ),
+            "cancel_calendar_event",
+        )
+        self.assertIsNone(calendar_writes.calendar_write_recovery_tool(
+            "workiq-create_entity", {"parentUrl": "/me/messages"}
+        ))
+
+    def test_calendar_write_addresses_and_duration_are_bounded(self):
+        self.assertEqual(
+            calendar_writes.calendar_address(
+                "requester", "owner@example.com", "agent@example.com", {"example.com"}
+            ),
+            "owner@example.com",
+        )
+        with self.assertRaisesRegex(ValueError, "internal attendee"):
+            calendar_writes.calendar_address(
+                "other@example.org", "owner@example.com", "agent@example.com", {"example.com"}
+            )
+        params = calendar_writes.CreateEventParams(
+            subject="test", start="2026-03-03T09:00:00+09:00",
+            end="2026-03-03T09:30:00+09:00",
+        )
+        start, end = calendar_writes.event_dates(params.start, params.end)
+        self.assertEqual(start["timeZone"], "UTC")
+        self.assertNotEqual(start, end)
+        with self.assertRaisesRegex(ValueError, "duration"):
+            calendar_writes.event_dates(
+                params.start, params.start.replace(minute=0, second=1)
+            )
+        grouped = BaseExceptionGroup("mcp", [
+            RuntimeError("transport"),
+            calendar_writes.CalendarWriteBlocked(
+                "workiq-http-403", "policy denied"
+            ),
+        ])
+        self.assertEqual(
+            calendar_writes.fallback_code(grouped), "workiq-http-403"
+        )
+
+    def test_calendar_cancel_verifies_organizer_before_graph_delete(self):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "value": [{
+                "id": "event-id", "subject": "test",
+                "organizer": {"emailAddress": {"address": "agent@example.com"}},
+            }]
+        }
+        deleted = Mock(status_code=204)
+        deleted.raise_for_status.return_value = None
+        client = Mock(
+            get=AsyncMock(return_value=response),
+            delete=AsyncMock(return_value=deleted),
+        )
+        with patch.object(calendar_writes, "verify_private_agent_chat", new=AsyncMock()):
+            asyncio.run(calendar_writes.cancel_with_graph(
+                client, "token", "chat", "owner-id", "agent-id",
+                "agent@example.com", "test",
+            ))
+        client.delete.assert_awaited_once()
+        client.delete.reset_mock()
+        with patch.object(calendar_writes, "verify_private_agent_chat", new=AsyncMock()):
+            with self.assertRaisesRegex(ValueError, "organized by another"):
+                asyncio.run(calendar_writes.cancel_with_graph(
+                    client, "token", "chat", "owner-id", "agent-id",
+                    "other@example.com", "test",
+                ))
+        client.delete.assert_not_awaited()
 
     def test_work_iq_rejects_the_wrong_delegated_user_before_calling_ask(self):
         response = {
@@ -244,3 +494,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hired agent user's delegated token"):
             asyncio.run(post_notice(client, "test-token", "chat", "owner", "agent", "notice"))
         client.post.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

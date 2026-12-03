@@ -29,8 +29,10 @@ def enabled() -> bool:
 
 
 def acceptance_marker(message: str) -> str | None:
-    match = re.search(r"\baccept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40}\b", message)
-    return match.group() if match else None
+    matches = re.findall(
+        r"\baccept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40}\b", message
+    )
+    return matches[-1] if matches else None
 
 
 def source_of(activity: Any) -> str:

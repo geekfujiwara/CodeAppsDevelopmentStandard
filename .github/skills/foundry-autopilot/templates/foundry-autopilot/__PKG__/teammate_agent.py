@@ -26,6 +26,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import aiohttp
+import httpx
 from azure.ai.projects.aio import AIProjectClient
 from azure.identity.aio import DefaultAzureCredential, ManagedIdentityCredential
 from microsoft_agents.activity import Activity, Attachment
@@ -33,7 +34,9 @@ from microsoft_agents.hosting.core import Authorization, TurnContext
 
 from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
+from .conversation_assets import ConversationAssets
 from .incoming_files import IncomingFiles, describe as describe_files
+from .skill_activation import activate_requested
 from .usage import build_usage_tool, record_turn
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,21 @@ def is_outbound_teams_request(message: str) -> bool:
         re.search(rf"{_TEAMS_ACTION}.{{0,80}}{_TEAMS_TARGET}", message, re.IGNORECASE)
         or re.search(rf"{_TEAMS_TARGET}.{{0,80}}{_TEAMS_ACTION}", message, re.IGNORECASE)
     )
+
+
+def history_presentation_filename(message: str) -> Optional[str]:
+    if not (
+        re.search(r"先ほど|さっき|前の|同じ画像|previous|earlier|same image", message, re.I)
+        and re.search(r"PowerPoint|pptx|スライド", message, re.I)
+        and re.search(r"作成|作って|生成|create|build", message, re.I)
+    ):
+        return None
+    match = re.search(
+        r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,89}\.pptx)",
+        message,
+        re.I,
+    )
+    return match.group(1) if match else "conversation-presentation.pptx"
 
 
 def user_clock(context: TurnContext) -> tuple[str, str]:
@@ -271,6 +289,7 @@ class TeammateAgent(AgentInterface):
         *,
         external: tuple[tuple[str, str], ...] = (),
     ) -> str:
+        raw_message = message
         conversation_id = getattr(getattr(context, "activity", None), "conversation", None)
         conversation_id = getattr(conversation_id, "id", "") or ""
         activity = getattr(context, "activity", None)
@@ -283,6 +302,14 @@ class TeammateAgent(AgentInterface):
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
+        activated_skill_text, activated_skills = activate_requested(message, self._skill_dirs)
+        if activated_skill_text:
+            instructions += "\n\n## Requested Agent Skills\n" + activated_skill_text
+            from .eval_turns import acceptance_marker
+
+            if marker := acceptance_marker(raw_message):
+                for name in activated_skills:
+                    logger.info("Skill execution evidence: %s skill=%s", marker, name)
         tools = await self._build_mcp_tools(
             auth, auth_handler_name, context, include_teams=include_teams
         )
@@ -311,11 +338,170 @@ class TeammateAgent(AgentInterface):
             task.add_done_callback(_BACKGROUND.discard)
 
         files = await IncomingFiles().collect(getattr(context, "activity", None), graph_token)
+        assets = ConversationAssets(conversation_id) if conversation_id else None
+        recalled = await assets.recall(message, graph_token) if assets else None
+        if assets:
+            assets.remember_text(message, actor="requester", message_id=getattr(activity, "id", "") or "")
+            assets.remember_output_urls(message, actor="requester")
+            for item in files:
+                assets.remember_file(
+                    item.path, actor="requester", name=item.name, content_type=item.content_type,
+                    message_id=getattr(activity, "id", "") or "",
+                )
         if files:
             message = f"{describe_files(files)}\n\n{message}"
+        if recalled:
+            message = f"{recalled.text}\n\n{message}"
+        from .feedback_intake import parse_feedback, record_feedback
+
+        feedback = parse_feedback(raw_message)
+        if feedback and str(channel).startswith("msteams") and activity is not None:
+            marker = feedback.marker
+            started = time.monotonic()
+            success = False
+            try:
+                saved = await record_feedback(
+                    feedback,
+                    url=os.getenv("DATAVERSE_URL", ""),
+                    prefix=os.getenv("PUBLISHER_PREFIX", ""),
+                    requester_name=getattr(activity.from_property, "name", "") or "",
+                    requester_email=os.getenv("TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")),
+                )
+                success = True
+                response = (
+                    f"評価Hubへフィードバックを1件記録し、読み戻しを確認しました。"
+                    f"タイトル: {saved['title']}。識別子: {marker}"
+                )
+                error_code = ""
+            except (OSError, ValueError, httpx.HTTPError) as exc:
+                logger.exception("Deterministic feedback intake failed")
+                error_code = type(exc).__name__
+                response = f"{marker} のフィードバックを登録・読み戻しできませんでした。ログを確認します。"
+            caller = getattr(activity, "from_property", None)
+            tool_calls = ["record_feedback"]
+            record_turn(
+                user_id=getattr(caller, "aad_object_id", "") or "",
+                user_name=getattr(caller, "name", "") or "",
+                channel=channel,
+                usage={},
+                tool_calls=tool_calls,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            mirror = getattr(self, "_turn_mirror", None)
+            if mirror is not None and mirror.enabled:
+                from .eval_turns import source_of
+
+                task = asyncio.create_task(mirror.record(
+                    query=message,
+                    response=response,
+                    tool_calls=tool_calls,
+                    tool_success=[success],
+                    actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
+                    source=source_of(activity),
+                ))
+                logger.info("Acceptance turn completed: %s", marker)
+                logger.info(
+                    "Feedback intake evidence: marker=%s outcome=%s error=%s",
+                    marker, "verified" if success else "blocked", error_code,
+                )
+                _BACKGROUND.add(task)
+                task.add_done_callback(_BACKGROUND.discard)
+            return response
+        requested_presentation = history_presentation_filename(raw_message)
+        if (
+            requested_presentation
+            and assets is not None
+            and str(channel).startswith("msteams")
+            and activity is not None
+        ):
+            from urllib.parse import quote
+
+            from .eval_turns import acceptance_marker
+            from .file_delivery import FILES_READ_WRITE, save_and_link
+            from .native_foundry_tools import build_presentation
+
+            marker = acceptance_marker(raw_message) or Path(requested_presentation).stem
+            image_path = assets.latest_path("image")
+            started = time.monotonic()
+            success = False
+            error_code = ""
+            response = ""
+            if image_path is None:
+                error_code = "no-conversation-image"
+                response = f"{marker} の PowerPoint を作成できません。今回参照できる元画像がありません。"
+            else:
+                try:
+                    from tempfile import TemporaryDirectory
+
+                    with TemporaryDirectory() as temporary:
+                        output = Path(temporary) / requested_presentation
+                        build_presentation(
+                            image_path, output, title=Path(requested_presentation).stem,
+                            marker=Path(requested_presentation).stem, brief=raw_message,
+                        )
+                        token = await graph_token(FILES_READ_WRITE)
+                        if not token:
+                            raise ValueError("The agent has no delegated OneDrive token.")
+                        async with httpx.AsyncClient(timeout=120) as client:
+                            item, url = await save_and_link(
+                                client, {"Authorization": f"Bearer {token}"},
+                                quote(requested_presentation, safe=""),
+                                output.read_bytes(),
+                                requester=getattr(activity.from_property, "aad_object_id", "") or "",
+                            )
+                    await context.send_activity(Activity(
+                        type="message",
+                        text=f"[{item['name']}]({url})",
+                        text_format="markdown",
+                    ))
+                    assets.remember_url(url, actor="agent", name=item["name"])
+                    success = True
+                    response = (
+                        f"{item['name']} を OneDrive に保存し、組織内の閲覧リンクを投稿しました。"
+                        f"識別子: {marker}"
+                    )
+                except (OSError, ValueError, httpx.HTTPError) as exc:
+                    logger.exception("Deterministic history presentation failed")
+                    error_code = type(exc).__name__
+                    response = f"{marker} の PowerPoint は作成・共有できませんでした。ログを確認して再試行します。"
+            caller = getattr(activity, "from_property", None)
+            tool_calls = ["create_presentation_from_conversation"]
+            record_turn(
+                user_id=getattr(caller, "aad_object_id", "") or "",
+                user_name=getattr(caller, "name", "") or "",
+                channel=channel,
+                usage={},
+                tool_calls=tool_calls,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            mirror = getattr(self, "_turn_mirror", None)
+            if mirror is not None and mirror.enabled:
+                from .eval_turns import source_of
+
+                task = asyncio.create_task(mirror.record(
+                    query=message,
+                    response=response,
+                    tool_calls=tool_calls,
+                    tool_success=[success],
+                    actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
+                    source=source_of(activity),
+                ))
+                if marker:
+                    logger.info("Acceptance turn completed: %s", marker)
+                logger.info(
+                    "History presentation evidence: marker=%s outcome=%s error=%s",
+                    marker, "verified" if success else "blocked", error_code,
+                )
+                _BACKGROUND.add(task)
+                task.add_done_callback(_BACKGROUND.discard)
+            return response
         # A scheduled run arrives as an event; nobody is watching it happen.
         scheduled = getattr(activity, "type", "") == "event"
-        turn_tools = self._build_custom_tools(context, auth, auth_handler_name, scheduled=scheduled)
+        document_deliveries: list[tuple[str, str]] = []
+        turn_tools = self._build_custom_tools(
+            context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
+            document_deliveries=document_deliveries,
+        )
         # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
         revision = (activity.id or "") if any(
             t.name in {"post_requester_notice", "get_calendar_availability"}
@@ -332,13 +518,19 @@ class TeammateAgent(AgentInterface):
             tool_revision=revision,
             on_progress=None if scheduled else (lambda text: context.send_activity(text)),
             channel=getattr(activity, "channel_id", "") or "",
-            attachments=[item for f in files for item in f.sdk_attachments()],
+            attachments=[
+                *[item for f in files for item in f.sdk_attachments()],
+                *((recalled.attachments) if recalled else []),
+            ],
             external=external,
         )
-        marker_match = re.search(
-            r"\b(accept-[0-9a-f]{32}-agent-calendar-availability)\b", message
-        )
-        if marker_match:
+        if document_deliveries:
+            names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
+            answer = f"{names} を OneDrive に保存し、同じ Teams 会話へ組織内の閲覧リンクを投稿しました。"
+        from .eval_turns import acceptance_marker
+
+        marker = acceptance_marker(message)
+        if marker and marker.endswith("-agent-calendar-availability"):
             successful = {
                 name for name, success in zip(
                     self._brain.last_tool_calls, self._brain.last_tool_success
@@ -352,7 +544,7 @@ class TeammateAgent(AgentInterface):
             if route and version.isdecimal():
                 logger.info(
                     "Calendar availability evidence: %s version=%s route=%s outcome=%s",
-                    marker_match[1], version, route,
+                    marker, version, route,
                     "verified" if route == "workiq" else "no-successful-route",
                 )
         caller = getattr(activity, "from_property", None)
@@ -364,6 +556,9 @@ class TeammateAgent(AgentInterface):
             tool_calls=self._brain.last_tool_calls,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
+        if assets:
+            assets.remember_text(answer, actor="agent")
+            assets.remember_output_urls(answer)
         mirror = getattr(self, "_turn_mirror", None)
         if mirror is not None and mirror.enabled:
             from .eval_turns import source_of
@@ -377,8 +572,8 @@ class TeammateAgent(AgentInterface):
                 actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                 source=source_of(activity),
             ))
-            if marker := re.search(r"\baccept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40}\b", message):
-                logger.info("Acceptance turn completed: %s", marker.group())
+            if marker:
+                logger.info("Acceptance turn completed: %s", marker)
             _BACKGROUND.add(task)
             task.add_done_callback(_BACKGROUND.discard)
         return answer
@@ -598,6 +793,8 @@ class TeammateAgent(AgentInterface):
         auth_handler_name: Optional[str] = None,
         *,
         scheduled: bool = False,
+        assets: ConversationAssets | None = None,
+        document_deliveries: list[tuple[str, str]] | None = None,
     ) -> list[Any]:
         """Tools that need the live conversation, so they are rebuilt every turn."""
         if context is None:
@@ -608,10 +805,25 @@ class TeammateAgent(AgentInterface):
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
 
         tools: list[Any] = [build_delivery_tool(graph_token=graph_token)]
+        availability_only = False
         from . import reactions
+        if not scheduled and (activity := context.activity):
+            from .feedback_intake import build_feedback_tool
+
+            tools.append(build_feedback_tool(
+                url=os.getenv("DATAVERSE_URL", ""),
+                prefix=os.getenv("PUBLISHER_PREFIX", ""),
+                requester_name=getattr(getattr(activity, "from_property", None), "name", "") or "",
+                requester_email=os.getenv(
+                    "TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")
+                ),
+            ))
 
         if not scheduled and auth is not None and auth_handler_name:
-            from .calendar_availability import build_calendar_availability
+            from .calendar_availability import (
+                build_calendar_availability,
+                is_calendar_availability_request,
+            )
             from .teams_notice import build_requester_notice
 
             owner = os.getenv("TEAMMATE_OWNER_ID", "")
@@ -620,14 +832,29 @@ class TeammateAgent(AgentInterface):
                 activity=context.activity, graph_token=graph_token, owner=owner, agent=agent,
                 internal_domains=os.getenv("ORGANIZATION_INTERNAL_DOMAINS", ""),
                 version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                agent_address=os.getenv("TEAMMATE_AGENT_UPN", ""),
             )
             if availability is not None:
                 tools.append(availability)
+                availability_only = is_calendar_availability_request(context.activity.text or "")
             notice = build_requester_notice(
                 context=context, graph_token=graph_token, owner=owner, agent=agent,
             )
             if notice is not None:
                 tools.append(notice)
+            from .calendar_writes import build_calendar_write_tools
+
+            tools += build_calendar_write_tools(
+                activity=context.activity,
+                graph_token=graph_token,
+                owner=owner,
+                agent=agent,
+                internal_domains=os.getenv("ORGANIZATION_INTERNAL_DOMAINS", ""),
+                version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                agent_address=os.getenv("TEAMMATE_AGENT_UPN", ""),
+            )
 
         if reactions.enabled() and not scheduled:
             reaction_tool = reactions.build_reaction_tool(activity=context.activity, graph_token=graph_token)
@@ -655,7 +882,11 @@ class TeammateAgent(AgentInterface):
             return (await self._credential.get_token(scope)).token
 
         caller_id = getattr(getattr(context.activity, "from_property", None), "aad_object_id", "") or ""
-        if not scheduled and (version := os.getenv("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip()):
+        if (
+            not scheduled
+            and not availability_only
+            and (version := os.getenv("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip())
+        ):
             from .work_iq_tools import build_work_iq_tools, runtime_toolbox_url
 
             async def work_iq_token() -> str:
@@ -675,12 +906,16 @@ class TeammateAgent(AgentInterface):
             async def send_document(filename: str, url: str) -> None:
                 await context.send_activity(Activity(type="message", text=f"[{filename}]({url})",
                                                      text_format="markdown"))
+                if assets:
+                    assets.remember_url(url, name=filename)
+                if document_deliveries is not None:
+                    document_deliveries.append((filename, url))
 
             requester = caller_id if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID") else ""
             use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
             tools += build_native_tools(endpoint=self._model_endpoint, model=self._deployment,
                                         model_token=model_token, graph_token=graph_token, requester=requester,
-                                        on_document=send_document if use_chat else None)
+                                        on_document=send_document if use_chat else None, assets=assets)
 
         admins = {s.strip() for s in (os.getenv("USAGE_ADMIN_IDS") or "").split(",") if s.strip()}
         usage_tool = build_usage_tool(
@@ -701,6 +936,8 @@ class TeammateAgent(AgentInterface):
             return (await self._credential.get_token(FOUNDRY_SCOPE)).token
 
         async def send_image(data: bytes, content_type: str, prompt: str) -> None:
+            if assets:
+                assets.remember_output_image(data, content_type, prompt[:60])
             # Posting the picture itself beats returning a link: people asked to see it.
             encoded = base64.b64encode(data).decode("ascii")
             await context.send_activity(
