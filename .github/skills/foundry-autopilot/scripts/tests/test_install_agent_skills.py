@@ -4,6 +4,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install_agent_skills.py"
 SPEC = importlib.util.spec_from_file_location("install_agent_skills", SCRIPT)
@@ -48,6 +49,35 @@ class LocalAgentSkillTests(unittest.TestCase):
             source = self.source(root)
             with self.assertRaisesRegex(SystemExit, "no installed base skill"):
                 MODULE.install_local(root / "installed", source, set(), set())
+
+    def test_partial_install_preserves_the_existing_state_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            skills = root / "skills"
+            skills.mkdir()
+            for name in ("new-skill", "daily-brief"):
+                folder = skills / name
+                folder.mkdir()
+                (folder / MODULE.SKILL_ENTRY).write_text(
+                    f"name: {name}\n", encoding="utf-8"
+                )
+            MODULE.write_state(
+                skills, "repo", "tag-v1", ["new-skill", "daily-brief"]
+            )
+            source = self.source(root)
+            argv = [
+                "install_agent_skills.py", "--target", str(root),
+                "--repo", "repo", "--tag", "tag-v1", "--only", "new-skill",
+                "--local-skills-dir", str(source), "--env", str(root / ".env"),
+            ]
+            with (
+                patch.object(MODULE, "release_manifest", return_value=("tag-v1", [])),
+                patch.object(MODULE, "install", return_value=[]),
+                patch("sys.argv", argv),
+            ):
+                self.assertEqual(MODULE.main(), 0)
+            state = MODULE.read_state(skills)
+            self.assertEqual(state["skills"], ["daily-brief", "new-skill"])
 
 
 if __name__ == "__main__":

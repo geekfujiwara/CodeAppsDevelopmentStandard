@@ -305,13 +305,30 @@ def main() -> int:
         }
         return check(root, repo, resolved_tag, skills, local_names, local_hashes, overlays)
 
+    previous = read_state(root)
     remote = install(repo, resolved_tag, skills, root, wanted, skipped)
     local_names, local_hashes, overlay_hashes = install_local(
         root, args.local_skills_dir, wanted, skipped
     )
-    installed = sorted(set(remote) | local_names)
+    installed = set(remote) | set(local_names)
+    if wanted or skipped:
+        on_disk = {
+            path.name for path in root.glob("*")
+            if (path / SKILL_ENTRY).is_file()
+        }
+        installed |= set(previous.get("skills") or []) & on_disk
+    installed_names = sorted(installed)
+    local_hashes = {
+        **(previous.get("localSkillHashes") or {}),
+        **local_hashes,
+    }
+    overlay_hashes = {
+        **(previous.get("overlayHashes") or {}),
+        **overlay_hashes,
+    }
     state = {"repo": repo, "tag": resolved_tag, "skills": installed,
              "localSkillHashes": local_hashes, "overlayHashes": overlay_hashes}
+    state["skills"] = installed_names
     (root / STATE_FILE).write_text(
         json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

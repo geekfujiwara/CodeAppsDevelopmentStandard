@@ -90,6 +90,8 @@ A365_MCP_DEFAULT_SCOPES = [
     "McpServers.Word.All",
     "McpServers.Excel.All",
 ]
+WORK_IQ_RESOURCE_APP_ID = "fdcc1f02-fc51-4226-8753-f668596af7f7"
+WORK_IQ_SCOPES = ["WorkIQAgent.Ask", "WorkIQ.Read", "WorkIQ.Act"]
 # Optional: only present in tenants that actually use Azure DevOps.
 ADO_MCP_RESOURCE_APP_ID = "2a72489c-aab2-4b65-b93a-a91edccf33b8"
 ADO_MCP_SCOPES = ["Ado.Mcp.Tools"]
@@ -180,11 +182,23 @@ def build_permission_scopes() -> list[dict]:
     """
     wanted = [
         {"resourceAppId": A365_MCP_RESOURCE_APP_ID, "scopes": list(A365_MCP_DEFAULT_SCOPES)},
+        {"resourceAppId": WORK_IQ_RESOURCE_APP_ID, "scopes": list(WORK_IQ_SCOPES)},
     ]
     if (os.environ.get("AZURE_DEVOPS_ORGANIZATION") or "").strip():
         wanted.append({"resourceAppId": ADO_MCP_RESOURCE_APP_ID, "scopes": list(ADO_MCP_SCOPES)})
 
     present = existing_resource_app_ids([entry["resourceAppId"] for entry in wanted])
+    required = {
+        A365_MCP_RESOURCE_APP_ID,
+        WORK_IQ_RESOURCE_APP_ID,
+    }
+    missing = sorted(required - present)
+    if missing:
+        raise PreflightError(
+            "必須 resource app がテナントにありません: "
+            + ", ".join(missing)
+            + "。Agent 365 MCP と Work IQ 第一者アプリをプロビジョニングしてください。"
+        )
     kept, dropped = [], []
     for entry in wanted:
         (kept if entry["resourceAppId"] in present else dropped).append(entry)

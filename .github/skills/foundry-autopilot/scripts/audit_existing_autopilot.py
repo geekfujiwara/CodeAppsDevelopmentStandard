@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,14 +21,26 @@ for _stream in (sys.stdout, sys.stderr):
 
 
 def root_from_target(target: Path) -> Path:
+    candidates: list[Path] = []
+    configured = (os.environ.get("FOUNDRY_AUTOPILOT_SKILL_ROOT") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
     local = target / "first-stage.local.json"
     if local.is_file():
         value = json.loads(local.read_text(encoding="utf-8-sig")).get("skillRoot")
         if isinstance(value, str):
-            candidate = Path(value)
-            if (candidate / "scripts" / "scaffold_ai_teammate.py").is_file():
-                return candidate
-    return Path(__file__).resolve().parents[1]
+            candidates.append(Path(value))
+    candidates.append(Path(__file__).resolve().parents[1])
+    candidates.append(target / ".github" / "skills" / "foundry-autopilot")
+    for parent in (target, *target.parents):
+        candidates.append(parent / ".github" / "skills" / "foundry-autopilot")
+    for candidate in candidates:
+        if (candidate / "scripts" / "scaffold_ai_teammate.py").is_file():
+            return candidate
+    raise ValueError(
+        "Foundry Autopilot skill root is unavailable. Set "
+        "FOUNDRY_AUTOPILOT_SKILL_ROOT or run from a checkout with the skill."
+    )
 
 
 def load_json(path: Path) -> dict:
@@ -59,7 +72,10 @@ def stable_hash(value: object) -> str:
 
 
 def load_context(target: Path, env_path: Path, decisions_path: Path | None, scaffold) -> tuple[dict, dict, dict, Path]:
-    env = {**os.environ, **scaffold.load_dotenv(env_path)}
+    # Managed file rendering and plan hashes are bound to the target's explicit .env,
+    # never to incidental CI/workstation variables. Child processes still receive the
+    # inherited environment in addition to these target values.
+    env = scaffold.load_dotenv(env_path)
     decisions_file = decisions_path or target / "first-stage.decisions.json"
     decisions = scaffold.load_decisions(decisions_file) if decisions_file.is_file() else {}
     plan = load_json(target / "scaffold-plan.json")
@@ -90,12 +106,22 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
     for name in manifest["managedPackageFiles"]:
         source = template_root / "__PKG__" / name
         destination = package_dir / name
-        content = scaffold.TOKEN_PATTERN.sub(
-            lambda match: str(variables.get(match.group(1), match.group(0))),
-            source.read_text(encoding="utf-8"),
-        ).encode()
+        source_data = source.read_bytes()
+        content = source_data
+        merge_safe: bool | None = None
+        if source.suffix.lower() in {".py", ".md", ".txt"}:
+            content = scaffold.TOKEN_PATTERN.sub(
+                lambda match: str(variables.get(match.group(1), match.group(0))),
+                source_data.decode("utf-8"),
+            ).encode()
+        if name == "ToolingManifest.json":
+            content, merge_safe = merge_tooling_manifest(
+                destination.read_bytes() if destination.is_file() else b"",
+                source_data,
+            )
         pairs[destination.relative_to(target).as_posix()] = {
             "source": source, "destination": destination, "content": content,
+            "mergeSafe": merge_safe,
         }
     for name in manifest["managedTargetScripts"]:
         source = root / "scripts" / name
@@ -117,7 +143,139 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
         pairs[destination.relative_to(target).as_posix()] = {
             "source": source, "destination": destination, "content": source.read_bytes(),
         }
+    requirements_path = package_dir / "requirements.txt"
+    current_requirements = (
+        requirements_path.read_bytes() if requirements_path.is_file() else b""
+    )
+    expected_requirements, requirements_safe = reconcile_requirements(
+        current_requirements, manifest["requiredPackages"]
+    )
+    pairs[requirements_path.relative_to(target).as_posix()] = {
+        "source": requirements_path,
+        "destination": requirements_path,
+        "content": expected_requirements,
+        "mergeSafe": requirements_safe,
+    }
+    prompt_path = package_dir / "prompts" / "system.md"
+    current_prompt = prompt_path.read_bytes() if prompt_path.is_file() else b""
+    merged_prompt = merge_managed_prompt(current_prompt, manifest)
+    pairs[prompt_path.relative_to(target).as_posix()] = {
+        "source": prompt_path,
+        "destination": prompt_path,
+        "content": merged_prompt,
+        "mergeSafe": True,
+    }
+    deploy_path = target / "deploy.ps1"
+    reuse_existing = (
+        str(variables.get("FOUNDRY_PROJECT_REUSE") or "").lower() == "true"
+    )
+    pairs["deploy.ps1"] = {
+        "source": deploy_path,
+        "destination": deploy_path,
+        "content": scaffold.deploy_script_content(
+            package_dir, reuse_existing_foundry=reuse_existing
+        ).encode(),
+        "mergeSafe": False,
+    }
     return pairs
+
+
+def merge_tooling_manifest(current: bytes, managed: bytes) -> tuple[bytes, bool]:
+    desired = json.loads(managed.decode("utf-8-sig"))
+    if not current:
+        return managed, True
+    existing = json.loads(current.decode("utf-8-sig"))
+    if not isinstance(existing, dict):
+        raise ValueError("Existing ToolingManifest.json is not a JSON object.")
+    existing_servers = existing.get("mcpServers")
+    if not isinstance(existing_servers, list):
+        existing_servers = []
+    desired_servers = desired.get("mcpServers") or []
+    desired_by_name = {
+        str(item.get("mcpServerName")): item
+        for item in desired_servers
+        if isinstance(item, dict) and item.get("mcpServerName")
+    }
+    merge_safe = True
+    changed = False
+    merged_servers = list(existing_servers)
+    indexes = {
+        str(item.get("mcpServerName")): index
+        for index, item in enumerate(merged_servers)
+        if isinstance(item, dict) and item.get("mcpServerName")
+    }
+    for name, item in desired_by_name.items():
+        index = indexes.get(name)
+        if index is None:
+            merged_servers.append(item)
+            indexes[name] = len(merged_servers) - 1
+            changed = True
+            continue
+        previous = merged_servers[index]
+        if previous != item:
+            # Preserve all custom additions outside this managed server, but replacing
+            # a same-name managed server requires the caller's overwrite approval.
+            merge_safe = False
+            merged_servers[index] = item
+            changed = True
+    if not changed:
+        return current, True
+    merged = dict(existing)
+    merged["mcpServers"] = merged_servers
+    return (
+        json.dumps(merged, ensure_ascii=False, indent=2).encode() + b"\n",
+        merge_safe,
+    )
+
+
+def distribution_name(requirement: str) -> str:
+    match = re.match(r"\s*([A-Za-z0-9_.-]+)", requirement)
+    return re.sub(r"[-_.]+", "-", match.group(1)).casefold() if match else ""
+
+
+def reconcile_requirements(current: bytes, required: list[str]) -> tuple[bytes, bool]:
+    lines = current.decode("utf-8-sig").splitlines() if current else []
+    by_name: dict[str, list[int]] = {}
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        name = distribution_name(stripped)
+        if name:
+            by_name.setdefault(name, []).append(index)
+    merge_safe = True
+    changed = False
+    for requirement in required:
+        name = distribution_name(requirement)
+        indexes = by_name.get(name) or []
+        if not indexes:
+            lines.append(requirement)
+            by_name[name] = [len(lines) - 1]
+            changed = True
+            continue
+        if len(indexes) == 1 and lines[indexes[0]].strip() == requirement:
+            continue
+        merge_safe = False
+        lines[indexes[0]] = requirement
+        for index in reversed(indexes[1:]):
+            lines.pop(index)
+            changed = True
+        changed = True
+    if not changed:
+        return current, True
+    return ("\n".join(lines).rstrip() + "\n").encode(), merge_safe
+
+
+def merge_managed_prompt(current: bytes, manifest: dict) -> bytes:
+    text = current.decode("utf-8-sig") if current else ""
+    marker = str(manifest["managedPromptMarker"])
+    section = str(manifest["managedPromptSection"]).strip()
+    if marker in text:
+        prefix = text.split(marker, 1)[0].rstrip()
+    else:
+        prefix = text.rstrip()
+    return (prefix + ("\n\n" if prefix else "") + marker + "\n"
+            + section.split(marker, 1)[-1].strip() + "\n").encode()
 
 
 def audit_static(
@@ -137,8 +295,16 @@ def audit_static(
         current_hash = file_hash(destination)
         action = {
             "path": relative,
-            "kind": "add" if not destination.exists() else "update",
-            "safe": not destination.exists() or previous.get(relative) == current_hash,
+            "kind": (
+                "add" if not destination.exists()
+                else "merge" if pair.get("mergeSafe") is True
+                else "update"
+            ),
+            "safe": (
+                not destination.exists()
+                or previous.get(relative) == current_hash
+                or pair.get("mergeSafe") is True
+            ),
             "currentHash": current_hash,
             "expectedHash": content_hash(destination, expected),
         }
@@ -147,15 +313,16 @@ def audit_static(
             conflicts.append(relative)
 
     requirements_path = package_dir / "requirements.txt"
-    requirement_text = requirements_path.read_text(encoding="utf-8") if requirements_path.is_file() else ""
-    package_lines = [
-        line for line in requirement_text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+    requirements_data = requirements_path.read_bytes() if requirements_path.is_file() else b""
+    expected_requirements, requirements_safe = reconcile_requirements(
+        requirements_data, manifest["requiredPackages"]
+    )
+    present_requirement_lines = requirements_data.decode("utf-8-sig").splitlines()
     missing_packages = [
         requirement for requirement in manifest["requiredPackages"]
-        if requirement not in package_lines
+        if requirement not in present_requirement_lines
     ]
+    requirements_changes = expected_requirements != requirements_data
 
     skills_root = package_dir / "skills"
     missing_skills = [
@@ -165,6 +332,34 @@ def audit_static(
     installed_skill_count = sum(
         1 for path in skills_root.glob("*/SKILL.md") if path.is_file()
     )
+    skills_source = root / "templates" / "foundry-autopilot" / "agent-skills"
+    skill_drift: list[str] = []
+    import install_agent_skills as skill_installer
+
+    for name in manifest["canonicalSkills"]:
+        complete = skills_source / name / "SKILL.md"
+        skill_target = skills_root / name / "SKILL.md"
+        overlay = skills_source / "overlays" / f"{name}.md"
+        if complete.is_file():
+            if skill_installer.tree_hash(skills_root / name) != skill_installer.tree_hash(
+                complete.parent
+            ):
+                skill_drift.append(name)
+        elif overlay.is_file() and skill_target.is_file():
+            actual = skill_target.read_text(encoding="utf-8-sig")
+            part = actual.partition(skill_installer.OVERLAY_MARKER)[2].strip().encode()
+            expected = overlay.read_text(encoding="utf-8-sig").strip().encode()
+            if not actual or hashlib.sha256(part).hexdigest() != hashlib.sha256(expected).hexdigest():
+                skill_drift.append(name)
+        elif overlay.is_file():
+            skill_drift.append(name)
+    skill_state_missing = not (skills_root / skill_installer.STATE_FILE).is_file()
+    for name in sorted(set(missing_skills) | set(skill_drift)):
+        directory = skills_root / name
+        if directory.exists():
+            conflicts.append(directory.relative_to(target).as_posix())
+    if skill_state_missing and installed_skill_count:
+        conflicts.append(skills_root.relative_to(target).as_posix())
 
     tooling = load_json(package_dir / "ToolingManifest.json")
     actual_work_iq: list[str] = []
@@ -183,7 +378,10 @@ def audit_static(
 
     prompt_path = package_dir / "prompts" / "system.md"
     prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
-    prompt_marker_missing = manifest["managedPromptMarker"] not in prompt
+    expected_prompt = merge_managed_prompt(
+        prompt.encode("utf-8"), manifest
+    ).decode("utf-8")
+    prompt_marker_missing = expected_prompt != prompt
     missing_env = [
         key for key in (
             "AGENT_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX",
@@ -194,8 +392,9 @@ def audit_static(
     capability_checks = {
         "managed-code": not actions,
         "canonical-skills": not missing_skills,
+        "canonical-skill-hashes": not skill_drift and not skill_state_missing,
         "installed-skill-catalog": installed_skill_count >= manifest["minimumInstalledSkills"],
-        "runtime-packages": not missing_packages,
+        "runtime-packages": not missing_packages and not requirements_changes,
         "work-iq-13-tools": not missing_work_iq,
         "first-stage-cases": not missing_cases,
         "managed-prompt": not prompt_marker_missing,
@@ -211,7 +410,11 @@ def audit_static(
         "actions": actions,
         "conflicts": conflicts,
         "missingPackages": missing_packages,
+        "requirementUpdates": requirements_changes,
+        "requirementMergeSafe": requirements_safe,
         "missingSkills": missing_skills,
+        "skillDrift": sorted(set(skill_drift)),
+        "skillStateMissing": skill_state_missing,
         "installedSkillCount": installed_skill_count,
         "minimumInstalledSkills": manifest["minimumInstalledSkills"],
         "missingWorkIqTools": missing_work_iq,
@@ -233,9 +436,9 @@ def build_plan(static: dict, baseline: dict | None, target: Path) -> dict:
 
 
 def run_e2e(target: Path, env_path: Path, root: Path, runtime_version: str = "") -> dict:
-    script = target / "scripts" / "test_first_stage.py"
+    script = root / "scripts" / "test_first_stage.py"
     if not script.is_file():
-        script = root / "scripts" / "test_first_stage.py"
+        raise ValueError("The current foundry-autopilot skill has no canonical E2E runner.")
     command = [
         sys.executable, str(script), "--target", str(target), "--env", str(env_path), "--execute",
     ]
@@ -254,6 +457,31 @@ def run_e2e(target: Path, env_path: Path, root: Path, runtime_version: str = "")
         "returnCode": result.returncode,
         "report": str(report_path),
         "reportRunId": report.get("runId", ""),
+        "outputTail": output[-4_000:],
+    }
+
+
+def check_installed_skills(
+    target: Path, package_dir: Path, env_path: Path, root: Path, env: dict,
+) -> dict:
+    result = subprocess.run(
+        [
+            sys.executable, str(root / "scripts" / "install_agent_skills.py"),
+            "--target", str(package_dir), "--check", "--env", str(env_path),
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env={**os.environ, **env},
+    )
+    output = ((result.stdout or "") + (result.stderr or "")).strip()
+    return {
+        "passed": result.returncode == 0,
+        "returnCode": result.returncode,
+        "outputHash": stable_hash(output),
         "outputTail": output[-4_000:],
     }
 
@@ -281,6 +509,25 @@ def ensure_requirement_lines(path: Path, required: list[str]) -> None:
     if missing:
         lines.extend(missing)
         path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8", newline="\n")
+
+
+def deploy_existing_container(target: Path, deploy: Path, env: dict, root: Path) -> None:
+    result = subprocess.run(
+        [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(deploy),
+            "-ContainerOnly", "-ConfirmExistingTemplate",
+        ],
+        cwd=target,
+        check=False,
+        env={
+            **os.environ,
+            **env,
+            "FOUNDRY_AUTOPILOT_SKILL_ROOT": str(root),
+        },
+    )
+    if result.returncode != 0:
+        raise ValueError("Existing Autopilot container-only deployment failed.")
 
 
 def apply_plan(
@@ -314,7 +561,11 @@ def apply_plan(
         ):
             continue
         current_hash = file_hash(destination)
-        safe = not destination.exists() or previous_manifest.get(relative) == current_hash
+        safe = (
+            not destination.exists()
+            or previous_manifest.get(relative) == current_hash
+            or pair.get("mergeSafe") is True
+        )
         if not safe and not allow_managed_overwrite:
             continue
         if destination.exists():
@@ -322,35 +573,6 @@ def apply_plan(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(expected)
         changed.append(relative)
-
-    manifest = scaffold.capability_manifest(root)
-    requirements_path = package_dir / "requirements.txt"
-    before_requirements = (
-        requirements_path.read_bytes() if requirements_path.is_file() else b""
-    )
-    ensure_requirement_lines(requirements_path, manifest["requiredPackages"])
-    if requirements_path.is_file() and requirements_path.read_bytes() != before_requirements:
-        if before_requirements:
-            backup = backup_root / requirements_path.relative_to(target)
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            backup.write_bytes(before_requirements)
-    prompt_path = package_dir / "prompts" / "system.md"
-    if prompt_path.is_file():
-        prompt = prompt_path.read_text(encoding="utf-8")
-        if manifest["managedPromptMarker"] not in prompt:
-            backup_file(target, prompt_path, backup_root)
-            prompt_path.write_text(
-                prompt.rstrip() + "\n" + manifest["managedPromptSection"].rstrip() + "\n",
-                encoding="utf-8",
-            )
-    elif not prompt_path.exists():
-        prompt_template = root / "templates" / "foundry-autopilot" / "prompts" / "system.template.md"
-        prompt_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt = scaffold.TOKEN_PATTERN.sub(
-            lambda match: str(variables.get(match.group(1), match.group(0))),
-            prompt_template.read_text(encoding="utf-8"),
-        )
-        prompt_path.write_text(prompt, encoding="utf-8", newline="\n")
 
     host = package_dir / "host_agent_server.py"
     backup_file(target, host, backup_root)
@@ -368,27 +590,36 @@ def apply_plan(
             "The existing quickstart changed at an unsupported anchor: " + ", ".join(failed_patches)
         )
 
-    missing_skills = plan["static"]["missingSkills"]
-    catalog_gap = (
-        plan["static"]["installedSkillCount"]
-        < plan["static"]["minimumInstalledSkills"]
-    )
-    if missing_skills or catalog_gap:
-        if catalog_gap and not missing_skills and not allow_managed_overwrite:
+    skills_to_repair = sorted(set(
+        plan["static"]["missingSkills"] + plan["static"]["skillDrift"]
+    ))
+    skill_state_missing = bool(plan["static"]["skillStateMissing"])
+    skill_installer_failed = not plan["static"].get(
+        "skillInstallerCheck", {"passed": True}
+    ).get("passed", True)
+    catalog_gap = plan["static"]["installedSkillCount"] < plan["static"]["minimumInstalledSkills"]
+    full_skill_install = catalog_gap or skill_state_missing or skill_installer_failed
+    if skills_to_repair or catalog_gap or skill_state_missing or skill_installer_failed:
+        if (
+            catalog_gap
+            or skill_state_missing
+            or skill_installer_failed
+            or skills_to_repair
+        ) and not allow_managed_overwrite:
             raise ValueError(
-                "The installed Skill catalog is below the scaffolded minimum. Review the gap and "
+                "The installed Skill catalog is missing, stale, or below the scaffolded minimum. Review it and "
                 "use --allow-managed-overwrite for the managed catalog replacement."
             )
-        if catalog_gap and not missing_skills:
-            skills_backup = backup_root / (package_dir / "skills").relative_to(target)
-            if (package_dir / "skills").is_dir():
-                shutil.copytree(package_dir / "skills", skills_backup, dirs_exist_ok=True)
+        skills_backup = backup_root / (package_dir / "skills").relative_to(target)
+        if (package_dir / "skills").is_dir():
+            shutil.copytree(package_dir / "skills", skills_backup, dirs_exist_ok=True)
         install_command = [
             sys.executable, str(root / "scripts" / "install_agent_skills.py"),
             "--target", str(package_dir), "--env", str(env_path),
         ]
-        for name in missing_skills:
-            install_command += ["--only", name]
+        if not full_skill_install:
+            for name in skills_to_repair:
+                install_command += ["--only", name]
         install = subprocess.run(
             install_command,
             cwd=target, capture_output=True, text=True, encoding="utf-8",
@@ -413,6 +644,23 @@ def apply_plan(
         encoding="utf-8",
     )
     static = audit_static(target, env, variables, package_dir, root, scaffold)
+    skill_check = check_installed_skills(
+        target, package_dir, env_path, root, env
+    )
+    static["skillInstallerCheck"] = skill_check
+    static["capabilityChecks"]["skill-installer-check"] = skill_check["passed"]
+    if not skill_check["passed"]:
+        static["status"] = "gaps-found"
+        skills_relative = (package_dir / "skills").relative_to(target).as_posix()
+        if skills_relative not in static["conflicts"]:
+            static["conflicts"].append(skills_relative)
+        static["actions"].append({
+            "path": skills_relative,
+            "kind": "refresh",
+            "safe": False,
+            "currentHash": "skill-installer-check-failed",
+            "expectedHash": "skill-installer-check-passed",
+        })
     return {
         "changed": changed,
         "backupRoot": str(backup_root) if backup_root.exists() else "",
@@ -452,10 +700,31 @@ def main() -> int:
                 "--deploy is container-only and requires a verified existing Agent template; "
                 "pass --confirm-existing-template."
             )
+        if args.deploy and not args.apply:
+            raise ValueError("--deploy requires --apply in the existing-project route.")
+        if args.post_e2e and not args.apply:
+            raise ValueError("--post-e2e requires --apply.")
         env, _decisions, variables, package_dir = load_context(
             target, env_path, args.decisions, scaffold
         )
         static = audit_static(target, env, variables, package_dir, root, scaffold)
+        skill_check = check_installed_skills(
+            target, package_dir, env_path, root, env
+        )
+        static["skillInstallerCheck"] = skill_check
+        static["capabilityChecks"]["skill-installer-check"] = skill_check["passed"]
+        if not skill_check["passed"]:
+            static["status"] = "gaps-found"
+            skills_relative = (package_dir / "skills").relative_to(target).as_posix()
+            if skills_relative not in static["conflicts"]:
+                static["conflicts"].append(skills_relative)
+            static["actions"].append({
+                "path": skills_relative,
+                "kind": "refresh",
+                "safe": False,
+                "currentHash": "skill-installer-check-failed",
+                "expectedHash": "skill-installer-check-passed",
+            })
         previous_report = load_json(report_path)
         baseline = run_e2e(
             target, env_path, root, args.runtime_version or ""
@@ -463,6 +732,17 @@ def main() -> int:
             previous_report.get("baselineE2E") if args.apply else None
         )
         plan = build_plan(static, baseline, target)
+        if args.apply:
+            previous_hash = previous_report.get("planHash")
+            if (
+                not args.expected_plan_hash
+                or args.expected_plan_hash != previous_hash
+                or args.expected_plan_hash != plan["planHash"]
+            ):
+                raise ValueError(
+                    "Apply requires the exact unchanged audit plan hash. Re-run existing-audit "
+                    "after reviewing the current files and retry with that plan hash."
+                )
         path = write_report(target, plan)
         print(json.dumps({
             "report": str(path),
@@ -476,8 +756,6 @@ def main() -> int:
             return 0 if static["status"] == "ready" and (
                 not args.run_baseline_e2e or baseline.get("status") == "passed"
             ) else 2
-        if not args.expected_plan_hash or args.expected_plan_hash != plan["planHash"]:
-            raise ValueError("Apply requires the exact --expected-plan-hash from the audit plan.")
         applied = apply_plan(
             target, env_path, root, scaffold, plan,
             allow_managed_overwrite=args.allow_managed_overwrite,
@@ -487,36 +765,44 @@ def main() -> int:
         write_report(target, final)
         if applied["postApply"]["status"] != "ready":
             raise ValueError("Managed overlay was applied but the post-apply capability audit is still incomplete.")
+        skill_check = check_installed_skills(
+            target, package_dir, env_path, root, env
+        )
+        final["postApplySkillCheck"] = skill_check
+        if not skill_check["passed"]:
+            write_report(target, final)
+            return 2
         if args.deploy:
             deploy = target / "deploy.ps1"
             if not deploy.is_file():
                 raise ValueError("deploy.ps1 is missing; the existing project has no verified container-only path.")
-            result = subprocess.run(
-                [
-                    "powershell", "-NoProfile", "-File", str(deploy),
-                    "-ContainerOnly", "-ConfirmExistingTemplate",
-                ],
-                cwd=target, check=False, env={**os.environ, **env},
+            deploy_existing_container(target, deploy, env, root)
+        if args.post_e2e:
+            final["postApplyE2E"] = run_e2e(
+                target, env_path, root, args.runtime_version or ""
             )
-            if result.returncode != 0:
-                raise ValueError("Existing Autopilot container-only deployment failed.")
-            if args.post_e2e:
-                final["postDeployE2E"] = run_e2e(
-                    target, env_path, root, args.runtime_version or ""
-                )
-                if final["postDeployE2E"]["status"] != "passed":
-                    write_report(target, final)
-                    return 2
+            if final["postApplyE2E"]["status"] != "passed":
+                write_report(target, final)
+                return 2
         write_report(target, final)
         print(json.dumps({"status": "applied", **applied}, ensure_ascii=False, indent=2))
         return 0
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
         if target.is_dir():
-            failure = {
-                "route": "existing-audit", "status": "blocked",
-                "error": str(error), "at": datetime.now(timezone.utc).isoformat(),
-            }
-            write_report(target, failure)
+            previous = load_json(report_path)
+            if previous.get("planHash"):
+                write_report(target, {
+                    **previous,
+                    "lastAttempt": {
+                        "status": "blocked", "error": str(error),
+                        "at": datetime.now(timezone.utc).isoformat(),
+                    },
+                })
+            else:
+                write_report(target, {
+                    "route": "existing-audit", "status": "blocked",
+                    "error": str(error), "at": datetime.now(timezone.utc).isoformat(),
+                })
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 

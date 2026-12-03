@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -123,6 +124,19 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual(runner.skill_root(target), SCRIPTS.parent)
             self.assertIn("autopilot-approval.json", (target / ".gitignore").read_text())
 
+    def test_moved_project_resolves_skill_root_from_environment_after_stale_local_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / "first-stage.local.json").write_text(
+                json.dumps({"skillRoot": "C:/missing/old-machine/skill"}), encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"FOUNDRY_AUTOPILOT_SKILL_ROOT": str(SCRIPTS.parent)},
+                clear=True,
+            ):
+                self.assertEqual(runner.skill_root(target), SCRIPTS.parent)
+
     def test_generated_deploy_uses_shared_build_and_preflight(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -134,8 +148,17 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("$ConfirmExistingTemplate", generated)
         self.assertIn("provision_foundry.py", generated)
         self.assertNotIn("$ReuseFoundry", generated)
-        self.assertLess(generated.index("provision_foundry.py"), generated.index("--check --env $envFile"))
-        self.assertLess(generated.index("--check --env $envFile"), generated.index("build_autopilot_image.py"))
+        self.assertIn("FOUNDRY_AUTOPILOT_SKILL_ROOT", generated)
+        self.assertNotIn(str(SCRIPTS.parent.resolve()), generated)
+        self.assertNotIn("\n$publish =", generated)
+        self.assertLess(
+            generated.index("python $provisionScript"),
+            generated.index("python $publishScript --check"),
+        )
+        self.assertLess(
+            generated.index("python $publishScript --check"),
+            generated.index("python $buildScript"),
+        )
         self.assertEqual(infrastructure, (SCRIPTS.parent / "templates/foundry-public/azuredeploy.json").read_bytes())
 
     def test_generated_deploy_skips_provision_for_an_existing_foundry_project(self):
@@ -191,17 +214,18 @@ class DecisionTests(unittest.TestCase):
                 'AGENT_IMAGE_NAME="newagent"\n', encoding="utf-8")
             script = r'''
 $ErrorActionPreference = "Stop"
-$script:calls = @()
-function python {
+$env:FOUNDRY_AUTOPILOT_SKILL_ROOT = '__SKILL_ROOT__'
+$global:testCalls = @()
+function global:python {
     if ($args[0] -eq "-c") {
         & '__PYTHON__' @args
         if ($LASTEXITCODE -ne 0) { throw "dotenv reader failed" }
         return
     }
-    $script:calls += ,@($args)
+    $global:testCalls += ,@($args)
     $global:LASTEXITCODE = 0
 }
-function az {
+function global:az {
     $registryIndex = [array]::IndexOf($args, "--registry") + 1
     $imageIndex = [array]::IndexOf($args, "--image") + 1
     if ($args[$registryIndex] -ne "newregistry") { throw "Registry includes quotes" }
@@ -209,17 +233,21 @@ function az {
     $global:LASTEXITCODE = 0
 }
 & '__DEPLOY__' -UseAzureCli
-if ($script:calls.Count -ne 4) { throw "Unexpected cloud command sequence" }
-if ($script:calls[0][0] -notlike "*provision_foundry.py") { throw "Provision must come first" }
-if ($script:calls[1][1] -ne "--check") { throw "Preflight must precede build" }
-if ($script:calls[3][1] -ne "--execute") { throw "Publish was not reached" }
+if ($global:testCalls.Count -ne 4) { throw "Unexpected cloud command sequence ($($global:testCalls | ConvertTo-Json -Compress))" }
+if ($global:testCalls[0][0] -notlike "*provision_foundry.py") { throw "Provision must come first" }
+if ($global:testCalls[1][1] -ne "--check") { throw "Preflight must precede build" }
+if ($global:testCalls[3][1] -ne "--execute") { throw "Publish was not reached" }
 '''
             script = script.replace("__PYTHON__", sys.executable.replace("'", "''"))
             script = script.replace("__DEPLOY__", str(target / "deploy.ps1").replace("'", "''"))
-            result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            script = script.replace(
+                "__SKILL_ROOT__", str(SCRIPTS.parent.resolve()).replace("'", "''")
+            )
+            result = subprocess.run([
+                "powershell", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-Command", script,
+            ],
                                     capture_output=True, text=True, encoding="utf-8")
-            if result.returncode and "FullyQualifiedErrorId : UnauthorizedAccess" in result.stderr:
-                self.skipTest("System execution policy disallows script files; no policy bypass attempted")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
@@ -325,6 +353,25 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(command[1].endswith("audit_existing_autopilot.py"))
             self.assertIn("--check", command)
             self.assertIn("--run-baseline-e2e", command)
+
+    def test_existing_route_rejects_post_e2e_without_apply(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            decisions = target / "first-stage.decisions.json"
+            decisions.write_text(json.dumps({
+                "projectRoute": "existing-audit",
+                "hosting": "foundry-autopilot",
+                "runtime": "copilot-sdk",
+            }), encoding="utf-8")
+            with (
+                patch.object(sys, "argv", [
+                    "run_first_stage.py", "--target", str(target),
+                    "--route", "existing-audit", "--post-e2e",
+                ]),
+                patch.object(runner.subprocess, "run") as execute,
+            ):
+                self.assertEqual(runner.main(), 2)
+            execute.assert_not_called()
 
     def test_shared_hub_inventory_reuses_one_exact_match(self):
         payload = [{"name": "existing", "properties": {"displayName": "AI Hub"}},
@@ -483,6 +530,25 @@ class ExecutionTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_runtime_evidence_prefers_version_bound_to_acceptance_trace(self):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance({
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+        }, auth)
+        test.runtime_version = "40"
+        test.trace_target = Mock(return_value=("/sample/insights", "workspace"))
+        test.request = Mock(return_value={"tables": [{"rows": [
+            ["operation-id", "sample-agent:40"],
+        ]}]})
+        self.assertEqual(
+            test.runtime_evidence("accept-123-routine-delete"),
+            {"runtimeVersion": "40"},
+        )
+        self.assertEqual(test.request.call_count, 1)
+
     def test_calendar_acceptance_refuses_an_old_version_or_a_blocked_lookup(self):
         auth = Mock()
         auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
@@ -970,14 +1036,14 @@ class PostHireRoleTests(unittest.TestCase):
         steps = instance_setup.plan(Path(".env"), env, user, "instance-app", "environment")
         command, = [
             step for step in steps
-            if instance_setup.is_optional_work_iq_consent(step)
+            if instance_setup.is_work_iq_consent(step)
         ]
         scopes = " ".join(command)
         self.assertIn("WorkIQAgent.Ask", scopes)
         self.assertIn("WorkIQ.Read", scopes)
         self.assertIn("WorkIQ.Act", scopes)
         self.assertEqual(command[command.index("--principal-id") + 1], "agent-user")
-        self.assertFalse(instance_setup.is_optional_work_iq_consent([
+        self.assertFalse(instance_setup.is_work_iq_consent([
             "python", "grant_agent_graph_scopes.py", "--resource-app-id",
             instance_setup.DATAVERSE_APP_ID,
         ]))

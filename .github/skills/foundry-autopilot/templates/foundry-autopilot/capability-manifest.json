@@ -1,18 +1,36 @@
 {
   "version": 1,
   "managedPackageFiles": [
+    "ToolingManifest.json",
     "calendar_availability.py",
     "calendar_writes.py",
     "conversation_assets.py",
     "copilot_brain.py",
+    "dataverse.py",
     "eval_turns.py",
+    "evaluation_worker.py",
     "feedback_intake.py",
+    "file_delivery.py",
+    "image_tools.py",
     "incoming_files.py",
+    "main.py",
+    "model_provider.py",
     "native_foundry_tools.py",
+    "presence.py",
+    "reactions.py",
+    "schedule_host.py",
+    "schedules.py",
     "skill_activation.py",
+    "skill_sync.py",
     "teammate_agent.py",
+    "teams_notice.py",
+    "test_worker.py",
     "untrusted_content.py",
+    "usage.py",
     "work_iq_tools.py"
+  ],
+  "managedMergeFiles": [
+    "ToolingManifest.json"
   ],
   "managedTargetScripts": [
     "run_first_stage.py",
@@ -56,6 +74,7 @@
     "welcome",
     "conversation",
     "workiq-calendar",
+    "workiq-people",
     "agent-calendar-availability",
     "news-web",
     "skills-document",
@@ -72,5 +91,5 @@
     "routine"
   ],
   "managedPromptMarker": "<!-- foundry-autopilot-managed-capabilities -->",
-  "managedPromptSection": "\n<!-- foundry-autopilot-managed-capabilities -->\n## 標準機能の必須ルート\n\n- 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。Work IQ を先に試し、明確な同意・M365 Policy 拒否だけ同じ呼び出し内で Graph にフォールバックする。\n- 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。\n- 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。\n- 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。\n"
+   "managedPromptSection": "\n<!-- foundry-autopilot-managed-capabilities -->\n## 標準機能の必須ルート\n\n- 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。Work IQ を先に試し、明確な同意・M365 Policy 拒否だけ同じ呼び出し内で Graph にフォールバックする。\n- 社員・担当者・同僚・Entra ユーザーの検索は `search_company_people` を使う。Work IQ 失敗を0件扱いせず、Graph・評価Hub・Dataverseへの無断代用を行わない。\n- 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。\n- 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。\n- 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。\n"
 }

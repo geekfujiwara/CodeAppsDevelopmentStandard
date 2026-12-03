@@ -6,7 +6,7 @@ missing without an error: no ChatMessage.Send and reactions never appear, no hub
 and conversation turns never reach the evaluation hub. This script runs every step in order:
 
   1. find the hired agent user (Graph) and record AGENTIC_USER_ID / AGENT_UPN / AGENT_INSTANCE_APP_ID
-  2. delegated scopes on the instance: Graph, principal-bound Work IQ Ask, and Dataverse MCP
+  2. delegated scopes on the instance: Graph, principal-bound Work IQ, and Dataverse MCP
   3. connect_agent_dataverse.py   agent user in the environment, MCP client, role
   4. setup_agent_dataverse_user.py  the container identity's hub application user
   5. setup_evaluation_dataverse.py  hub tables and this teammate's row
@@ -105,7 +105,7 @@ def environment_id(dataverse_url: str) -> str:
     raise SystemExit(f"No Power Platform environment has the Dataverse URL {dataverse_url}")
 
 
-def is_optional_work_iq_consent(step: list[str]) -> bool:
+def is_work_iq_consent(step: list[str]) -> bool:
     return WORK_IQ_APP_ID in step and "--principal-id" in step
 
 
@@ -173,14 +173,6 @@ def main() -> int:
         print(f"\n== {Path(step[1]).name}")
         result = subprocess.run(step, cwd=str(SCRIPTS.parents[3]))
         if result.returncode != 0:
-            if is_optional_work_iq_consent(step):
-                print(
-                    "WORK IQ FALLBACK: the agent-user-only WorkIQAgent.Ask consent could not be granted. "
-                    "Keep the failure above as evidence; the calendar acceptance will use the read-only "
-                    "Graph availability fallback and report that route.",
-                    file=sys.stderr,
-                )
-                continue
             print(f"FAILED ({result.returncode}). Fix the error above and re-run; every step is idempotent.", file=sys.stderr)
             return result.returncode
     print("\nDone. Next: send the teammate one Teams message, then run_regression_tests.py --check --execute")

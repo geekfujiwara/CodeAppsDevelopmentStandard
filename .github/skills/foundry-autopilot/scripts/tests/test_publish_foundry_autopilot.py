@@ -161,6 +161,31 @@ class AutopilotPublishBodyTests(unittest.TestCase):
                 publish.assert_autopilot_body(body, self.BLUEPRINT)
 
 
+class PermissionScopeTests(unittest.TestCase):
+    def test_publish_requests_work_iq_delegated_scopes_for_agentic_token_exchange(self):
+        present = {
+            publish.A365_MCP_RESOURCE_APP_ID,
+            publish.WORK_IQ_RESOURCE_APP_ID,
+        }
+        with patch.object(publish, "existing_resource_app_ids", return_value=present):
+            scopes = publish.build_permission_scopes()
+        work_iq, = [
+            item for item in scopes
+            if item["resourceAppId"] == publish.WORK_IQ_RESOURCE_APP_ID
+        ]
+        self.assertEqual(work_iq["scopes"], publish.WORK_IQ_SCOPES)
+
+    def test_publish_refuses_to_omit_the_required_work_iq_resource_app(self):
+        with (
+            patch.object(
+            publish, "existing_resource_app_ids",
+            return_value={publish.A365_MCP_RESOURCE_APP_ID},
+            ),
+            self.assertRaisesRegex(publish.PreflightError, "Work IQ"),
+        ):
+            publish.build_permission_scopes()
+
+
 class FoundryRequestTests(unittest.TestCase):
     def test_preview_header_and_template_body_reach_the_transport(self) -> None:
         blueprint = AutopilotPublishBodyTests.BLUEPRINT

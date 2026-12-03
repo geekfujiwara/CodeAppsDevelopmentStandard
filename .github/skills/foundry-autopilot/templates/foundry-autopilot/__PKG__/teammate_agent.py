@@ -356,7 +356,10 @@ class TeammateAgent(AgentInterface):
 
         feedback = parse_feedback(raw_message)
         if feedback and str(channel).startswith("msteams") and activity is not None:
-            marker = feedback.marker
+            from .eval_turns import acceptance_marker
+
+            marker = feedback.marker or acceptance_marker(raw_message)
+            label = marker or "feedback intake"
             started = time.monotonic()
             success = False
             try:
@@ -370,13 +373,14 @@ class TeammateAgent(AgentInterface):
                 success = True
                 response = (
                     f"評価Hubへフィードバックを1件記録し、読み戻しを確認しました。"
-                    f"タイトル: {saved['title']}。識別子: {marker}"
+                    f"タイトル: {saved['title']}。"
+                    + (f" 識別子: {marker}" if marker else "")
                 )
                 error_code = ""
-            except (OSError, ValueError, httpx.HTTPError) as exc:
+            except (OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
                 logger.exception("Deterministic feedback intake failed")
                 error_code = type(exc).__name__
-                response = f"{marker} のフィードバックを登録・読み戻しできませんでした。ログを確認します。"
+                response = f"{label} のフィードバックを登録・読み戻しできませんでした。ログを確認します。"
             caller = getattr(activity, "from_property", None)
             tool_calls = ["record_feedback"]
             record_turn(
@@ -399,10 +403,11 @@ class TeammateAgent(AgentInterface):
                     actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                     source=source_of(activity),
                 ))
-                logger.info("Acceptance turn completed: %s", marker)
+                if marker:
+                    logger.info("Acceptance turn completed: %s", marker)
                 logger.info(
                     "Feedback intake evidence: marker=%s outcome=%s error=%s",
-                    marker, "verified" if success else "blocked", error_code,
+                    marker or "(normal)", "verified" if success else "blocked", error_code,
                 )
                 _BACKGROUND.add(task)
                 task.add_done_callback(_BACKGROUND.discard)
@@ -893,7 +898,8 @@ class TeammateAgent(AgentInterface):
                 return await own_token(FOUNDRY_SCOPE)
 
             tools += build_work_iq_tools(
-                context=context, owner=os.getenv("TEAMMATE_OWNER_ID", ""), zone=user_clock(context)[0],
+                context=context, owner=os.getenv("TEAMMATE_OWNER_ID", ""),
+                agent=os.getenv("AGENTIC_USER_ID", ""), zone=user_clock(context)[0],
                 endpoint=runtime_toolbox_url(self._project_endpoint, os.environ["FOUNDRY_AGENT_NAME"], version),
                 graph_token=graph_token, foundry_token=work_iq_token,
             )

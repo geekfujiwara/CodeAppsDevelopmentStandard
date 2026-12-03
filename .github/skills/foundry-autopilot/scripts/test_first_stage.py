@@ -33,7 +33,7 @@ ARM = "https://management.azure.com"
 LOGS = "https://api.loganalytics.io"
 CALENDAR_CASE = "agent-calendar-availability"
 REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
-                  CALENDAR_CASE, "presentation-history", "code-execution", "skill-recommendation",
+                  CALENDAR_CASE, "workiq-people", "presentation-history", "code-execution", "skill-recommendation",
                   "feedback-intake", "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
                   "routine", "dataverse"}
 OPTIONAL_CASES = {"workiq-ask"}
@@ -122,6 +122,14 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
     if case["id"] == "workiq-calendar":
         require(len(re.findall(r"\d{1,2}:\d{2}", response)) >= 2, "No two concrete meeting times.")
         require(bool(re.search(r"JST|日本時間|UTC\+0?9|Asia/Tokyo", response)), "No meeting timezone.")
+    if case["id"] == "workiq-people":
+        successful = [call for call in calls if call.get("success") is True]
+        forbidden = ("list_agents", "dataverse", "graph")
+        require(not any(
+            any(value in f"{call.get('server') or ''} {call.get('name') or ''}".casefold()
+                for value in forbidden)
+            for call in successful
+        ), "Employee search used a non-Work-IQ directory substitute.")
     if case["id"] == "code-execution":
         require(marker in response and re.search(r"(?<!\d)25(?!\d)", response),
                 "The managed Foundry code execution did not return the expected count.")
@@ -250,6 +258,7 @@ class Acceptance:
         self.use_work_iq = env.get("WORK_IQ_ACCEPTANCE", "false").strip().lower() == "true"
         self._work_iq = None
         self.last_image_sha256 = ""
+        self.people_expected_name = ""
 
     def request(self, session, method: str, url: str, **kwargs):
         response = session.request(method, url, timeout=60, **kwargs)
@@ -655,6 +664,105 @@ class Acceptance:
                 time.sleep(self.poll)
         raise TimeoutError("No version-bound App Insights evidence of Work IQ Ask returning the exact fixture.")
 
+    def people_fixture(self) -> tuple[str, str]:
+        query = self.env.get("WORK_IQ_PEOPLE_TEST_QUERY", "").strip()
+        expected = self.env.get("WORK_IQ_PEOPLE_TEST_DISPLAY_NAME", "").strip()
+        if not query or not expected:
+            owner = self.request(
+                self.graph, "GET", f"{GRAPH}/me",
+                params={"$select": "displayName"},
+            )
+            expected = str(owner.get("displayName") or "").strip()
+            require(bool(expected), "The owner has no directory display name.")
+            terms = [
+                term for term in re.split(r"\s+", expected)
+                if len(term) >= 2
+            ]
+            query = terms[0] if terms else expected
+        path = "/users?" + urlencode({
+            "$search": f'"displayName:{query}"',
+            "$filter": "accountEnabled eq true and userType eq 'Member'",
+            "$select": (
+                "id,displayName,mail,userPrincipalName,jobTitle,department,"
+                "officeLocation,accountEnabled,userType"
+            ),
+            "$top": "10",
+        })
+        from configure_work_iq import FOUNDRY_SCOPE
+
+        with self.auth.get_session(FOUNDRY_SCOPE) as ai:
+            pilot, _ = self.work_iq(ai)
+            result, = pilot.fetch(ai, [path])
+        rows = result.get("value") if isinstance(result, dict) else None
+        require(isinstance(rows, list), "Work IQ people fixture returned no directory list.")
+        exact = [
+            row for row in rows
+            if str(row.get("displayName") or "").casefold() == expected.casefold()
+            and row.get("accountEnabled") is True
+        ]
+        require(len(exact) == 1, "Work IQ did not resolve one exact employee for the acceptance query.")
+        return query, str(exact[0]["displayName"])
+
+    def work_iq_people_evidence(self, marker: str) -> dict:
+        require(
+            re.fullmatch(r"accept-[a-f0-9]{32}-workiq-people", marker) is not None,
+            "Invalid Work IQ people test marker.",
+        )
+        require(
+            re.fullmatch(r"[1-9][0-9]*", self.runtime_version) is not None,
+            "Expected runtime version is missing.",
+        )
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        prefix = f"Work IQ people evidence: {marker} "
+        query = (
+            f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+            f"and TimeGenerated >= datetime({since}) "
+            f"| where Message startswith {json.dumps(prefix)} "
+            "| project Message | take 20"
+        )
+        deadline = time.monotonic() + self.timeout
+        with self.auth.get_session(f"{LOGS}/.default") as logs:
+            while time.monotonic() < deadline:
+                body = self.request(
+                    logs, "GET",
+                    f"{LOGS}/v1/workspaces/{workspace_guid}/query",
+                    params={"query": query},
+                )
+                require(not body.get("error"), "Application Insights returned a partial Work IQ people query.")
+                messages = [row[0] for row in body["tables"][0]["rows"]]
+                verified = [
+                    message for message in messages
+                    if message.startswith(
+                        f"{prefix}version={self.runtime_version} "
+                        "route=workiq "
+                    )
+                    and re.search(r"\scount=([1-9][0-9]*)\s+outcome=verified$", message)
+                ]
+                if verified:
+                    require(
+                        len(verified) == 1,
+                        "Multiple Work IQ people searches matched the same acceptance marker.",
+                    )
+                    count = int(re.search(r"\scount=([1-9][0-9]*)\s", verified[0]).group(1))
+                    return {
+                        "runtimeVersion": self.runtime_version,
+                        "route": "workiq",
+                        "count": count,
+                    }
+                failed = [
+                    message for message in messages
+                    if message.startswith(
+                        f"{prefix}version={self.runtime_version} outcome="
+                    )
+                ]
+                if failed:
+                    raise ValueError(failed[-1].removeprefix(prefix))
+                time.sleep(self.poll)
+        raise TimeoutError(
+            "No version-bound App Insights evidence of the hired agent's Work IQ people search."
+        )
+
     def skill_evidence(self, marker: str, expected: str) -> dict:
         require(re.fullmatch(r"[a-z][a-z0-9-]{0,60}", expected) is not None,
                 "Expected Agent Skill name is invalid.")
@@ -791,11 +899,25 @@ class Acceptance:
                         f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
                         f"and TimeGenerated >= datetime({since}) "
                         f"| where Message == {json.dumps('Acceptance turn completed: ' + marker)} "
-                        "| where isnotempty(OperationId) | distinct OperationId"
+                        "| where isnotempty(OperationId) "
+                        "| extend TraceIdentity=tostring(Properties['microsoft.gen_ai.main_agent.id']) "
+                        "| distinct OperationId, TraceIdentity"
                     )},
                 )
-                operation_ids = [row[0] for row in operations["tables"][0]["rows"]]
+                rows = operations["tables"][0]["rows"]
+                operation_ids = [row[0] for row in rows]
                 require(len(operation_ids) <= 1, "Multiple runtime operations completed the same acceptance marker.")
+                trace_versions = {
+                    match.group(1)
+                    for row in rows
+                    if len(row) > 1 and isinstance(row[1], str)
+                    and (match := re.search(r":([1-9][0-9]*)$", row[1]))
+                }
+                if trace_versions:
+                    require(trace_versions <= {self.runtime_version},
+                            f"Teams turn ran on an unexpected container version: {sorted(trace_versions)}")
+                    if trace_versions == {self.runtime_version}:
+                        return {"runtimeVersion": self.runtime_version}
                 if operation_ids:
                     versions = self.request(
                         logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query",
@@ -938,6 +1060,9 @@ class Acceptance:
                       .replace("{calendarBusyEnd}", expected_slots[1][1])
                       .replace("{calendarStart}", start.isoformat())
                       .replace("{calendarEnd}", end.isoformat()))
+        elif case["id"] == "workiq-people":
+            query, self.people_expected_name = self.people_fixture()
+            prompt = prompt.replace("{peopleQuery}", query)
         elif case["id"] in {"mail-retrieve", "workiq-ask"}:
             prompt = prompt.replace("{mailSubject}", self.run_id + "-internal-mail")
         elif case["id"] == "routine":
@@ -966,6 +1091,11 @@ class Acceptance:
         print(f"Sent {case['id']} ({sent['id']}); waiting for the correlated Teams reply and Hub turn.", flush=True)
         turn = self.wait_turn(marker)
         ask_evidence = self.work_iq_ask_evidence(marker) if case["id"] == "workiq-ask" else None
+        people_evidence = (
+            self.work_iq_people_evidence(marker)
+            if case["id"] == "workiq-people"
+            else None
+        )
         availability = self.calendar_evidence(marker) if case["id"] == CALENDAR_CASE else None
         skill = self.skill_evidence(marker, case["skill"]) if case.get("skill") else None
         assert_case(case, turn, self.prefix, marker)
@@ -981,6 +1111,11 @@ class Acceptance:
         elif case["id"] in {"mail-retrieve", "workiq-ask"}:
             require(self.mail_canary in plain(turn[f"{self.prefix}_response"]),
                     "The reply does not contain the value read from the exact test email.")
+        elif case["id"] == "workiq-people":
+            require(
+                plain(self.people_expected_name) in plain(turn[f"{self.prefix}_response"]),
+                "The reply does not contain the employee resolved independently through Work IQ.",
+            )
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
         delivered_presentation = self.presentation(marker, sent["createdDateTime"], reply) if case.get("presentation") else None
         delivered_image = self.image(sent["createdDateTime"], reply) if case.get("image") else None
@@ -1002,6 +1137,8 @@ class Acceptance:
             result["skillEvidence"] = skill
         if ask_evidence:
             result["workIqAsk"] = ask_evidence
+        if people_evidence:
+            result["workIqPeople"] = people_evidence
         if delivered_image:
             result["image"] = delivered_image
         if delivered_document:

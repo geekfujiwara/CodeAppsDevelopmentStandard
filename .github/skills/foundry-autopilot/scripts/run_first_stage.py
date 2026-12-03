@@ -24,12 +24,26 @@ for _stream in (sys.stdout, sys.stderr):
 
 
 def skill_root(target: Path) -> Path:
+    candidates: list[Path] = []
+    configured = (os.environ.get("FOUNDRY_AUTOPILOT_SKILL_ROOT") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
     local = target / "first-stage.local.json"
-    root = (Path(json.loads(local.read_text(encoding="utf-8"))["skillRoot"])
-            if local.is_file() else Path(__file__).resolve().parents[1])
-    if not (root / "scripts" / "scaffold_ai_teammate.py").is_file():
-        raise ValueError("Skill installation not found; restore first-stage.local.json skillRoot.")
-    return root
+    if local.is_file():
+        value = json.loads(local.read_text(encoding="utf-8")).get("skillRoot")
+        if isinstance(value, str):
+            candidates.append(Path(value))
+    candidates.append(Path(__file__).resolve().parents[1])
+    candidates.append(target / ".github" / "skills" / "foundry-autopilot")
+    for parent in (target, *target.parents):
+        candidates.append(parent / ".github" / "skills" / "foundry-autopilot")
+    for root in candidates:
+        if (root / "scripts" / "scaffold_ai_teammate.py").is_file():
+            return root
+    raise ValueError(
+        "Skill installation not found. Set FOUNDRY_AUTOPILOT_SKILL_ROOT, "
+        "or provide the repository's .github/skills/foundry-autopilot directory."
+    )
 
 
 def validate_decisions(decisions: dict) -> None:
@@ -131,6 +145,14 @@ def main() -> int:
         if route == "existing-audit":
             if args.resume:
                 raise ValueError("--resume belongs to the scaffold route; existing-audit uses --apply.")
+            if (args.deploy_existing or args.post_e2e) and not args.apply:
+                raise ValueError(
+                    "--deploy-existing and --post-e2e require the existing-audit --apply route."
+                )
+            if args.deploy_existing and not args.confirm_existing_template:
+                raise ValueError(
+                    "--deploy-existing requires --confirm-existing-template."
+                )
             audit = root / "scripts" / "audit_existing_autopilot.py"
             command = [
                 sys.executable, str(audit), "--target", str(target),

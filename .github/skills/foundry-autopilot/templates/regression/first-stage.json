@@ -18,6 +18,12 @@
       "tools": ["findmeetingtimes|listcalendarview|get_calendar_availability"]
     },
     {
+      "id": "workiq-people",
+      "prompt": "Work IQ の社員ディレクトリ検索を使い、表示名に「{peopleQuery}」を含む有効な社員を検索してください。評価Hub、Dataverse、AIチームメイト一覧、Graph は使わないでください。検索が失敗したら「0件」と言わず、未完了の理由を返してください。見つかった表示名と識別子 {marker} だけを回答してください。",
+      "tools": ["search_company_people"],
+      "people": true
+    },
+    {
       "id": "agent-calendar-availability",
       "prompt": "読み取り受入テストです。get_calendar_availability を1回使ってください。このツールは統合 Work IQ の fetch と do_action を先に使用し、Work IQ の同意・M365 ポリシー・権限・実行が失敗した場合だけ Graph へフォールバックします。{calendarAddress} の {calendarDate}、{calendarFreeStart}〜{calendarFreeEnd} と {calendarBusyStart}〜{calendarBusyEnd}（すべて日本時間）が空きか予定ありかだけを確認してください。回答は識別子 {marker} を添え、2行を「HH:mm〜HH:mm：空き」または「HH:mm〜HH:mm：予定あり」で返してください。件名・場所・本文、招待、予定変更、送信は行いません。",
       "tools": ["get_calendar_availability"]

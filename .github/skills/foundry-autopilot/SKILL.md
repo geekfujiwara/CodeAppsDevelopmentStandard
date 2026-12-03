@@ -844,8 +844,12 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
 - [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
-- [ ] 既存対象は `existing-audit` で baseline E2E と全17ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
+- [ ] 既存対象は `existing-audit` で baseline E2E と全18ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
 - [ ] 既存のcustom差分は無断上書きせず、`--allow-managed-overwrite` の明示と `regression/existing-autopilot-backups/` を残した
+- [ ] 既存auditはoverlay全file、ToolingManifestのcustom MCP merge、Skill hash/state、managed prompt section、package pin、relative deploy scriptを照合した
+- [ ] 通常のFeedbackはE2E markerなしでも実行でき、決定論的row IDのread-back・再試行再利用・失敗rollbackを検証した
+- [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
+- [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
 - [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
 - [ ] `record_feedback` は承認済みの1件を作成・read-backし、受入E2Eが同じ行をcleanupした

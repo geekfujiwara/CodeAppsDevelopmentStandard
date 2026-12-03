@@ -929,14 +929,26 @@ if ($ContainerOnly -and $Publish) {{ throw "-ContainerOnly and -Publish cannot b
 if ($ContainerOnly -ne $ConfirmExistingTemplate) {{ throw "-ContainerOnly requires -ConfirmExistingTemplate after verifying the existing M365 Agent template" }}
 $envFile = Join-Path $PSScriptRoot ".env"
 $env:PYTHONIOENCODING = "utf-8"
+$skillRoot = $env:FOUNDRY_AUTOPILOT_SKILL_ROOT
+$local = Join-Path $PSScriptRoot "first-stage.local.json"
+if (-not $skillRoot -and (Test-Path $local)) {{
+    $skillRoot = (Get-Content $local -Raw | ConvertFrom-Json).skillRoot
+}}
+if (-not $skillRoot -or -not (Test-Path (Join-Path $skillRoot "scripts"))) {{
+    throw "Foundry Autopilot skill root is not available. Set FOUNDRY_AUTOPILOT_SKILL_ROOT or refresh first-stage.local.json."
+}}
+$provisionScript = Join-Path $skillRoot "scripts/provision_foundry.py"
+$publishScript = Join-Path $skillRoot "scripts/publish_foundry_autopilot.py"
+$buildScript = Join-Path $skillRoot "scripts/build_autopilot_image.py"
+$scriptsDir = Join-Path $skillRoot "scripts"
 $ReuseExistingFoundry = {reuse_existing_foundry}
 if (-not $ContainerOnly -and -not $ReuseExistingFoundry) {{
-    python "{provision}" --env $envFile --template (Join-Path $PSScriptRoot "infra/foundry-public.json") --execute
+    python $provisionScript --env $envFile --template (Join-Path $PSScriptRoot "infra/foundry-public.json") --execute
     if ($LASTEXITCODE -ne 0) {{ throw "New public Foundry infrastructure failed; existing security settings were not changed" }}
 }}
-python "{publish}" --check --env $envFile
+python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed before image build" }}
-$settings = python -c "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from prepare_first_stage import read_env; values = read_env(Path(sys.argv[2])); print(json.dumps({{key: values.get(key, '') for key in ('ACR_LOGIN_SERVER', 'AGENT_IMAGE_NAME')}}))" "{scripts}" $envFile
+$settings = python -c "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from prepare_first_stage import read_env; values = read_env(Path(sys.argv[2])); print(json.dumps({{key: values.get(key, '') for key in ('ACR_LOGIN_SERVER', 'AGENT_IMAGE_NAME')}}))" $scriptsDir $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "Reading verified build settings failed" }}
 $values = $settings | ConvertFrom-Json
 $tag = Get-Date -Format "yyyyMMddHHmmss"
@@ -949,7 +961,7 @@ try {{
         az acr build --registry $registry --image "${{image}}:$tag" --file foundry-infra/Dockerfile . | Out-Null
         if ($LASTEXITCODE -ne 0) {{ throw "az acr build failed" }}
     }} else {{
-        python "{build}" --env $envFile --source $package --tag $tag
+        python $buildScript --env $envFile --source $package --tag $tag
         if ($LASTEXITCODE -ne 0) {{ throw "ACR shared-auth build failed" }}
     }}
 }} finally {{
@@ -957,29 +969,33 @@ try {{
 }}
 $env:AGENT_IMAGE_TAG = $tag
 $env:PYTHONIOENCODING = "utf-8"
-python "{publish}" --check --env $envFile
+python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed" }}
 $mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template", "--recycle-sessions") }} else {{ @("--execute", "--bump-version") }}
-python "{publish}" @mode --env $envFile
+python $publishScript @mode --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "publish failed" }}
 Write-Output "Submitted tag $tag. Verify Type=Agent template in M365 and hiring in Teams before reporting completion."
 '''
 
 
+def deploy_script_content(
+    package_dir: Path, *, reuse_existing_foundry: bool = False
+) -> str:
+    return DEPLOY_SCRIPT.format(
+        package=package_dir.name,
+        reuse_existing_foundry="$true" if reuse_existing_foundry else "$false",
+    )
+
+
 def write_deploy_script(
     target: Path, package_dir: Path, *, reuse_existing_foundry: bool = False
 ) -> None:
-    publish = Path(__file__).resolve().parent / "publish_foundry_autopilot.py"
-    build = Path(__file__).resolve().parent / "build_autopilot_image.py"
-    provision = Path(__file__).resolve().parent / "provision_foundry.py"
     infrastructure = target / "infra" / "foundry-public.json"
     infrastructure.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(Path(__file__).resolve().parents[1] / "templates/foundry-public/azuredeploy.json",
                  infrastructure)
-    content = DEPLOY_SCRIPT.format(
-        package=package_dir.name, publish=publish, build=build, provision=provision,
-        scripts=provision.parent,
-        reuse_existing_foundry="$true" if reuse_existing_foundry else "$false",
+    content = deploy_script_content(
+        package_dir, reuse_existing_foundry=reuse_existing_foundry
     )
     (target / "deploy.ps1").write_text(content, encoding="utf-8", newline="\n")
 
@@ -1271,6 +1287,9 @@ def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
     ]
     paths.extend(plan.target / "scripts" / str(name)
                  for name in manifest.get("managedTargetScripts", []))
+    paths.append(package_dir / "requirements.txt")
+    paths.append(package_dir / "prompts" / "system.md")
+    paths.append(plan.target / "deploy.ps1")
     paths.append(plan.target / "regression" / "first-stage.json")
     paths.append(plan.target / "regression" / "foundry-autopilot-capability-manifest.json")
     return paths

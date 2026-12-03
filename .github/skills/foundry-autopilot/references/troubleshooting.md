@@ -2715,7 +2715,7 @@ base64 を履歴 JSON や最終応答へ展開しない。
 read-back は `str(value or "")` で扱い、requester email / name / choice / status / row 数を検証する。
 作成だけで成功にせず、同じ E2E 直後に開発者クライアントで row を削除して `removed=true` を確認する。
 
-## 117. 17ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
+## 117. 18ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
 
 **症状**: 個別ケースは全部通るが、長時間 full E2E の Application Insights resource lookup だけ
 `401 Unauthorized` になる。
@@ -2750,7 +2750,47 @@ E2E は tool call の有無だけでなく、Application Insights の Skill exec
 新規は `scaffold` で空または新規 target を生成し、
 `.scaffold-managed-files.json` に管理対象ファイルの正規化 hash を保存する。
 既存は `audit_existing_autopilot.py` を使い、baseline Teams E2E と
-Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 17 cases / prompt marker を先に診断する。
+Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 18 cases / prompt marker を先に診断する。
 更新は planHash が一致したときだけ行い、管理対象の旧 hash と現行 hash が一致しないファイルは
 conflict として停止する。レビュー済みカスタム置換は `--allow-managed-overwrite` を明示し、
 `regression/existing-autopilot-backups/` へバックアップする。
+`capability-manifest.json` は overlay の全 package file を列挙し、`ToolingManifest.json` は
+custom MCP server を保持しながら管理対象 server をmergeする。存在するが `SKILL.md` を欠くdirectoryや
+hash drift のあるSkillは「未導入」と扱って削除せず、明示承認後に丸ごとbackupしてからinstallerを呼ぶ。
+`--only` の部分installも既存 `.installed.json` の一覧を縮小しない。
+
+## 120. Feedback の通常利用に E2E test marker が必要になり、POST 後の read-back 失敗で孤児行が残る
+
+**症状**: `record_feedback` は `accept-...-feedback-intake` が無いと検証エラーになる。
+通常の承認済み依頼でも登録できない。また Dataverse POST は成功したが、作成IDが取れず
+同じ依頼の再試行で2件になる。
+
+**対処（恒久対策済み）**: marker は任意metadataにし、通常利用ではタイトル・概要・要件・承認・
+認証済みrequesterだけで処理する。row ID は requesterと承認内容のhashから決定論的UUIDとして
+primary key に設定し、作成後はそのIDでread-backする。POSTの結果が不明なら同じIDを読んで
+完全一致するrowだけ成功として再利用し、read-back不一致時は作成したIDをrollbackする。
+
+## 121. 社員検索が評価Hubや `list_agents` に流れ、Work IQ でも「委任アクセスなし」「0件」となる
+
+**症状**: 「他の担当者はいる?」「MODという社員はいる?」に対し、AIチームメイト一覧や評価Hubだけを検索し、
+実社員のディレクトリを調べない。Application Insights に
+`MCP server workiq omitted because no delegated token is available` が出る。
+
+**原因**:
+
+1. 発行時の `optionalPermissionScopes` に Agent 365 MCP だけが入り、
+   Work IQ resource app の `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` が無かった。
+2. アプリのtool説明が `list_agents` と人の検索を区別しておらず、自然語依頼が社内agent一覧へ流れた。
+3. tool欠落を「該当0件」と同じ扱いにし、検索未完了を表現しなかった。
+
+**対処（恒久対策済み）**:
+
+- `publish_foundry_autopilot.py` は Work IQ resource app と3 delegated scopesを必須として発行する。
+  resource app がテナントに無い場合はpreflightで停止する。
+- `setup_autopilot_instance.py` は Work IQ agent-user-only consentを必須工程にし、失敗をcalendar fallbackへ黙って落とさない。
+- `search_company_people` が Work IQ の `/me?$select=id` で採用済みagent identityを照合してから、
+  active Member の `/users?$search="displayName:<query>"` を1回だけ読む。
+- tool failureを「社員が存在しない」と言い換えず、未完了として返す。社員検索に `list_agents` /
+  Dataverse / 評価Hub / Graph fallbackを使わない。
+- 必須E2E `workiq-people` は、独立したWork IQ fixtureで解決した1人とTeams応答、
+  `search_company_people` success、runtime version、Application Insights route/countを照合する。

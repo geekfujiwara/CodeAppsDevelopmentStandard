@@ -13,6 +13,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import sys
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 PACKAGE = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 overlay = ModuleType("native_tool_overlay")
@@ -28,14 +30,43 @@ from native_tool_overlay import calendar_writes  # noqa: E402
 from native_tool_overlay.conversation_assets import ConversationAssets  # noqa: E402
 from native_tool_overlay.incoming_files import IncomingFile  # noqa: E402
 from native_tool_overlay import feedback_intake as feedback  # noqa: E402
+from native_tool_overlay.dataverse import Dataverse  # noqa: E402
 from native_tool_overlay.copilot_brain import (  # noqa: E402
     mcp_servers_from_responses_tools, responses_mcp_tool, work_iq_ask_verified,
     work_iq_fallback_guidance,
 )
 from native_tool_overlay import work_iq_tools as work_iq  # noqa: E402
 
+TEST_ID = str(UUID(int=1))
+
 
 class NativeToolEvidenceTests(unittest.TestCase):
+    def test_dataverse_create_returns_the_actual_row_identifier(self):
+        response = Mock()
+        response.headers = {
+            "OData-EntityId": (
+                "https://example.crm.dynamics.com/api/data/v9.2/"
+                f"pfx_aiteammatefeedbacks({TEST_ID})"
+            )
+        }
+        response.raise_for_status.return_value = None
+        delete_response = Mock(status_code=204)
+        delete_response.raise_for_status.return_value = None
+        client = Mock(
+            post=AsyncMock(return_value=response),
+            delete=AsyncMock(return_value=delete_response),
+        )
+        data = Dataverse("https://example.crm.dynamics.com")
+        with (
+            patch.object(data, "_http", new=AsyncMock(return_value=client)),
+            patch.object(data, "_headers", new=AsyncMock(return_value={})),
+        ):
+            row_id = asyncio.run(data.post_created("pfx_aiteammatefeedbacks", {"a": 1}))
+            asyncio.run(data.delete("pfx_aiteammatefeedbacks", row_id))
+        self.assertEqual(row_id, TEST_ID)
+        client.post.assert_awaited_once()
+        client.delete.assert_awaited_once()
+
     def test_feedback_request_is_parsed_only_after_explicit_approval(self):
         marker = "accept-12345678901234567890123456789012-feedback-intake"
         request = (
@@ -48,8 +79,15 @@ class NativeToolEvidenceTests(unittest.TestCase):
         self.assertEqual(parsed.marker, marker)
         self.assertEqual(parsed.title, f"受入 {marker}")
         self.assertIsNone(feedback.parse_feedback(request.replace("承認済み", "未確認")))
+        normal = feedback.parse_feedback(
+            request.replace(f"受入 {marker}", "チャット通知を改善して")
+            .replace(f"Teams E2E {marker}", "通知が複数行で崩れる")
+            .replace(marker, "")
+        )
+        self.assertIsNotNone(normal)
+        self.assertEqual(normal.marker, "")
 
-    def test_feedback_create_is_read_back_once_before_success(self):
+    def test_feedback_create_uses_created_id_and_rolls_back_a_failed_readback(self):
         marker = "accept-12345678901234567890123456789012-feedback-intake"
         params = feedback.FeedbackParams(
             marker=marker,
@@ -58,30 +96,128 @@ class NativeToolEvidenceTests(unittest.TestCase):
             requirements="Work IQ と fallback を追跡",
         )
         client = Mock()
+        row_id = feedback.feedback_row_id(params, "owner@example.com")
         client.post = AsyncMock()
+        client.delete = AsyncMock()
         client.close = AsyncMock()
-        client.get = AsyncMock(return_value={"value": [{
-            "pfx_aiteammatefeedbackid": "row-id",
+        row = {
+            "pfx_aiteammatefeedbackid": row_id,
             "pfx_name": params.title,
             "pfx_summary": params.summary,
+            "pfx_requirements": params.requirements,
+            "pfx_purpose": 2,
+            "pfx_category": 3,
+            "pfx_status": 1,
+            "pfx_requestedbyname": "Owner",
             "pfx_requestedbyemail": "owner@example.com",
-        }]})
+        }
+        client.get = AsyncMock(side_effect=[{"value": []}, row])
         with patch.object(feedback, "Dataverse", return_value=client):
             result = asyncio.run(feedback.record_feedback(
                 params, url="https://example.crm.dynamics.com",
                 prefix="pfx", requester_name="Owner", requester_email="owner@example.com",
             ))
-        self.assertEqual(result, {"id": "row-id", "title": params.title})
+        self.assertEqual(result, {
+            "id": row_id,
+            "title": params.title, "reused": False,
+        })
         client.post.assert_awaited_once()
-        client.get.assert_awaited_once()
+        self.assertIn(
+            row_id,
+            client.get.await_args_list[-1].args[0],
+        )
+        self.assertEqual(client.get.await_count, 2)
+        client.delete.assert_not_awaited()
         client.close.assert_awaited_once()
-        client.get.return_value["value"][0]["pfx_requestedbyemail"] = None
-        with patch.object(feedback, "Dataverse", return_value=client):
-            with self.assertRaisesRegex(ValueError, "read back exactly one"):
+
+        failed_readback = {**row, "pfx_requestedbyemail": None}
+        failed_readback["pfx_aiteammatefeedbackid"] = row_id
+        rollback_client = Mock()
+        rollback_client.get = AsyncMock(side_effect=[{"value": []}, failed_readback])
+        rollback_client.post = AsyncMock()
+        rollback_client.delete = AsyncMock()
+        rollback_client.close = AsyncMock()
+        with patch.object(feedback, "Dataverse", return_value=rollback_client):
+            with self.assertRaisesRegex(ValueError, "exact created feedback"):
                 asyncio.run(feedback.record_feedback(
                     params, url="https://example.crm.dynamics.com",
-                    prefix="pfx", requester_name="Owner", requester_email="owner@example.com",
+                    prefix="pfx", requester_name="Owner",
+                    requester_email="owner@example.com",
                 ))
+        rollback_client.delete.assert_awaited_once_with(
+            "pfx_aiteammatefeedbacks",
+            row_id,
+            ignore_missing=True,
+        )
+
+    def test_feedback_retry_reuses_one_exact_existing_row(self):
+        marker = "accept-12345678901234567890123456789012-feedback-intake"
+        params = feedback.FeedbackParams(
+            marker=marker, title=f"受入 {marker}",
+            summary=f"概要 {marker}", requirements="再試行しても一件だけ",
+        )
+        row = {
+            "pfx_aiteammatefeedbackid": "row-id",
+            "pfx_name": params.title,
+            "pfx_summary": params.summary,
+            "pfx_requirements": params.requirements,
+            "pfx_purpose": 2,
+            "pfx_category": 3,
+            "pfx_status": 1,
+            "pfx_requestedbyname": "Owner",
+            "pfx_requestedbyemail": "owner@example.com",
+        }
+        client = Mock()
+        client.get = AsyncMock(return_value={"value": [row]})
+        client.post = AsyncMock()
+        client.delete = AsyncMock()
+        client.close = AsyncMock()
+        with patch.object(feedback, "Dataverse", return_value=client):
+            result = asyncio.run(feedback.record_feedback(
+                params, url="https://example.crm.dynamics.com",
+                prefix="pfx", requester_name="Owner",
+                requester_email="owner@example.com",
+            ))
+        self.assertEqual(result, {
+            "id": "row-id", "title": params.title, "reused": True,
+        })
+        client.post.assert_not_awaited()
+        client.delete.assert_not_awaited()
+
+    def test_feedback_ambiguous_post_result_reuses_verified_same_id_without_deleting_it(self):
+        params = feedback.FeedbackParams(
+            title="通知を改善", summary="複数行が崩れる",
+            requirements="再試行しても一件だけ",
+        )
+        row_id = feedback.feedback_row_id(params, "owner@example.com")
+        row = {
+            "pfx_aiteammatefeedbackid": row_id,
+            "pfx_name": params.title,
+            "pfx_summary": params.summary,
+            "pfx_requirements": params.requirements,
+            "pfx_purpose": 2,
+            "pfx_category": 3,
+            "pfx_status": 1,
+            "pfx_requestedbyname": "Owner",
+            "pfx_requestedbyemail": "owner@example.com",
+        }
+        client = Mock()
+        client.get = AsyncMock(side_effect=[{"value": []}, row])
+        client.post = AsyncMock()
+        client.delete = AsyncMock()
+        client.close = AsyncMock()
+        # The agent catches only transport-specific failures, so model a real httpx failure.
+        import httpx
+        client.post.side_effect = httpx.TransportError("outcome unknown")
+        with patch.object(feedback, "Dataverse", return_value=client):
+            result = asyncio.run(feedback.record_feedback(
+                params, url="https://example.crm.dynamics.com",
+                prefix="pfx", requester_name="Owner",
+                requester_email="owner@example.com",
+            ))
+        self.assertEqual(result["id"], row_id)
+        self.assertTrue(result["reused"])
+        client.delete.assert_not_awaited()
 
     def test_policy_denied_work_iq_calendar_write_guides_the_same_turn_fallback(self):
         for tool_name in ("workiq-create_entity", "create_entity"):
@@ -404,14 +540,96 @@ class NativeToolEvidenceTests(unittest.TestCase):
         graph, token = AsyncMock(), AsyncMock()
         with patch.object(work_iq, "define_tool", side_effect=lambda name, **kwargs: kwargs["handler"]):
             with work_iq.work_iq_gateway_call(None):
-                ask, _ = work_iq.build_work_iq_tools(
+                ask, _read, _people = work_iq.build_work_iq_tools(
                     context=context, endpoint="endpoint", owner="owner", zone="Asia/Tokyo",
+                    agent=TEST_ID,
                     graph_token=graph, foundry_token=token,
                 )
             result = asyncio.run(ask(work_iq.AskParams(), None))
         self.assertEqual(result.error, "no-caller-context")
         graph.assert_not_awaited()
         token.assert_not_awaited()
+
+    def test_work_iq_people_path_uses_active_member_directory_search(self):
+        path = work_iq.people_search_path("MOD", 10)
+        query = parse_qs(urlsplit(path).query)
+        self.assertTrue(path.startswith("/users?"))
+        self.assertEqual(query["$search"], ['"displayName:MOD"'])
+        self.assertEqual(
+            query["$filter"], ["accountEnabled eq true and userType eq 'Member'"]
+        )
+        self.assertIn("displayName", query["$select"][0])
+        self.assertEqual(query["$top"], ["10"])
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            work_iq.people_search_path('MOD" OR 1', 10)
+
+    def test_work_iq_people_result_returns_only_verified_directory_rows(self):
+        result = SimpleNamespace(
+            is_error=False,
+            structured_content={"results": [{
+                "statusCode": 200,
+                "data": {"value": [
+                    {
+                        "id": "person-id",
+                        "displayName": "MOD Administrator",
+                        "mail": "mod@example.com",
+                        "userPrincipalName": "mod@example.com",
+                        "jobTitle": "Administrator",
+                        "department": "IT",
+                        "officeLocation": "Tokyo",
+                        "accountEnabled": True,
+                        "userType": "Member",
+                    },
+                    {
+                        "id": "disabled",
+                        "displayName": "Old MOD",
+                        "accountEnabled": False,
+                    },
+                ]},
+            }]},
+        )
+        self.assertEqual(work_iq.people_result(result), [{
+            "id": "person-id",
+            "displayName": "MOD Administrator",
+            "mail": "mod@example.com",
+            "userPrincipalName": "mod@example.com",
+            "jobTitle": "Administrator",
+            "department": "IT",
+            "officeLocation": "Tokyo",
+        }])
+
+    def test_work_iq_people_tool_does_not_report_absent_when_delegation_is_missing(self):
+        context = SimpleNamespace(activity=SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"),
+            conversation=SimpleNamespace(id="chat"),
+            type="message",
+            channel_id="msteams",
+            id="message",
+            text="社員を検索してください",
+        ))
+
+        async def graph_token(scope):
+            return "graph-token" if scope == work_iq.GRAPH_SCOPE else None
+
+        with (
+            patch.object(work_iq, "define_tool", side_effect=lambda name, **kwargs: kwargs["handler"]),
+            patch.object(work_iq, "verify_private_agent_chat", new=AsyncMock()),
+        ):
+            _ask, _read, search = work_iq.build_work_iq_tools(
+                context=context,
+                endpoint="endpoint",
+                owner="owner",
+                agent=TEST_ID,
+                zone="Asia/Tokyo",
+                graph_token=graph_token,
+                foundry_token=AsyncMock(return_value="foundry-token"),
+            )
+            result = asyncio.run(
+                search(work_iq.PeopleSearchParams(query="MOD"), None)
+            )
+        self.assertTrue(result.result_type == "failure")
+        self.assertEqual(result.error, "workiq-token-unavailable")
+        self.assertIn("Do not claim that the employee is absent", result.text_result_for_llm)
 
     def test_work_iq_pins_the_toolbox_to_the_same_https_project(self):
         project = "https://example.services.ai.azure.com/api/projects/example"

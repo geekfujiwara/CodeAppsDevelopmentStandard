@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -61,6 +62,29 @@ class Dataverse:
     async def post(self, entity_set: str, record: dict[str, Any]) -> None:
         client = await self._http()
         response = await client.post(f"/{entity_set}", headers=await self._headers(), json=record)
+        response.raise_for_status()
+
+    async def post_created(self, entity_set: str, record: dict[str, Any]) -> str:
+        client = await self._http()
+        response = await client.post(f"/{entity_set}", headers=await self._headers(), json=record)
+        response.raise_for_status()
+        entity_uri = response.headers.get("OData-EntityId", "")
+        match = re.search(r"\(([0-9a-fA-F-]{36})\)(?:\?.*)?$", entity_uri)
+        if match is None:
+            raise ValueError("Dataverse create did not return the created row identifier.")
+        return match.group(1)
+
+    async def delete(
+        self, entity_set: str, row_id: str, *, ignore_missing: bool = False
+    ) -> None:
+        if re.fullmatch(r"[0-9a-fA-F-]{36}", row_id) is None:
+            raise ValueError("Dataverse row identifier is invalid.")
+        client = await self._http()
+        response = await client.delete(
+            f"/{entity_set}({row_id})", headers=await self._headers()
+        )
+        if ignore_missing and response.status_code == 404:
+            return
         response.raise_for_status()
 
     async def patch(self, entity_set: str, row_id: str, record: dict[str, Any]) -> None:
