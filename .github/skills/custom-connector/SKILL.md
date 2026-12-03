@@ -41,6 +41,11 @@ Entra API アプリ（スコープ公開 + Graph User.Read + シークレット 
 
 リファレンス: [観測 contract](references/connection-api-contract.md) / [異常系・ブラウザで作る方法](references/troubleshooting.md) / [公開サイト（認証なし）](references/public-site.md) / [パラメータ](references/.env.example)
 
+**新規の Code Apps × Foundry** は下記の同一アプリ・OBO 用手順ではなく、
+[専用クライアントによる初回接続](../azure-infra/references/foundry-agent-code-apps.md)を使う。
+`--delegated-oauth` で専用スコープとコールバックを確認してから、本人同意と接続参照を依頼する。
+以下の OBO 手順は、すでに検証済みの既存構成と OBO を明示的に選択した場合に適用する。
+
 ## Step 0: 依存関係と承認境界を自動解決する
 
 [standard の E2E デリバリー契約](../standard/references/end-to-end-delivery.md)に従い、以下の値は質問する前に
@@ -112,9 +117,8 @@ python .github/skills/custom-connector/scripts/deploy_connector.py --connector-d
 3. ランタイム側（PowerApps RP）に認証方式、クライアント、リソース URI、テナント、スコープ、リダイレクト、on-behalf-of が反映されたことを読み戻す（`[sync] ランタイム側に反映済み`）
 4. コネクタ固有のリダイレクト URI を Entra アプリへ登録する
 
-API とクライアントを分ける場合は、クライアント ID とリソース URI を別に渡し、`--skip-redirect` を指定する
-（既定の自動登録は Step 1 の同一アプリ方式用）。既存コネクタでは読み戻したコールバックを更新前に、
-新規コネクタでは作成後に、**クライアント側**へ登録して確認してから接続を作る。
+`--delegated-oauth` 経路は、API と分離したクライアントの設定を受け取り、**クライアント側**にコネクタ固有の
+コールバックを登録・検証する。`--skip-redirect` は使わない。既存の OBO 構成を移行するコマンドではない。
 
 最後に表示される `connector: shared_…` を以降で使う。
 

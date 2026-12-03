@@ -17,6 +17,7 @@
 OAuth 設定ファイルは mcp-server の configure_connector_oauth.py が出力する JSON
 （clientId / clientSecret / scope / resourceUri）。テンプレートで使える値:
   API_APP_ID（clientId）、API_SCOPE（scope）、TENANT_ID（--tenant-id）と --var で渡した値
+新規の専用 API 連携は --delegated-oauth で Entra v2 の本人個別同意を使う。
 
 使い方:
   python deploy_connector.py --connector-dir <dir> --secret-file .secrets/<name>.json --tenant-id <tenant> \
@@ -26,6 +27,7 @@ OAuth 設定ファイルは mcp-server の configure_connector_oauth.py が出�
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib.util
 import json
 import os
@@ -35,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parents[2]
@@ -110,15 +113,62 @@ def validate_definition(definition: dict, properties: dict) -> bool:
     return True
 
 
-def inject_secret(properties: dict, credential: dict) -> dict:
+def inject_secret(properties: dict, credential: dict, *, delegated: bool = False) -> dict:
     try:
         settings = properties["properties"]["connectionParameters"]["token"]["oAuthSettings"]
     except (KeyError, TypeError) as exc:
         raise SystemExit("apiProperties.json に connectionParameters.token.oAuthSettings がありません") from exc
-    if settings.get("identityProvider") != "aad":
-        raise SystemExit("このスクリプトは identityProvider=aad（Entra ID）のコネクタ専用です")
+    if settings.get("identityProvider") != ("oauth2" if delegated else "aad"):
+        raise SystemExit("OAuth プロファイルと identityProvider が一致しません。")
     settings["clientSecret"] = credential["clientSecret"]
     return properties
+
+
+def configure_delegated_oauth(definition: dict, properties: dict, credential: dict, tenant_id: str) -> tuple[str, str, str]:
+    sys.path.insert(0, str(SKILLS / "mcp-server" / "scripts"))
+    from configure_connector_oauth import delegated_app_ids
+
+    try:
+        tenant = str(uuid.UUID(tenant_id))
+    except ValueError as exc:
+        raise SystemExit("--delegated-oauth には単一テナントの --tenant-id (GUID) が必要です。") from exc
+    resource = credential.get("resourceUri") or ""
+    scope = credential.get("scope") or ""
+    scope_name = scope.removeprefix(f"{resource}/")
+    if (scope == scope_name or credential.get("tenantId", "").lower() != tenant
+            or not credential.get("clientSecret")):
+        raise SystemExit("対象テナントの専用 OAuth クライアント用設定ファイルが必要です。")
+    _, client = delegated_app_ids(resource, scope_name, credential.get("clientId") or "")
+    body = properties["properties"]
+    params = body.get("connectionParameters") or {}
+    if set(params) != {"token"} or params["token"].get("type") != "oauthSetting" or body.get("connectionParameterSets"):
+        raise SystemExit("--delegated-oauth は oauth-api テンプレートの単一 OAuth 設定で使用してください。")
+    definitions = definition.get("securityDefinitions") or {}
+    if len(definitions) != 1:
+        raise SystemExit("--delegated-oauth は OpenAPI に OAuth の securityDefinitions が 1 件必要です。")
+    name, spec = next(iter(definitions.items()))
+    if spec.get("type") != "oauth2" or spec.get("flow") != "accessCode":
+        raise SystemExit("--delegated-oauth には OAuth の認可コードフローが必要です。")
+    origin = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0"
+    endpoints = {"authorizationUrl": f"{origin}/authorize", "tokenUrl": f"{origin}/token"}
+    security = [{name: [scope]}]
+    if any(isinstance(op, dict) and "security" in op and op["security"] != security
+           for path in definition["paths"].values() for op in path.values()):
+        raise SystemExit("操作別の security が専用委任スコープと異なります。")
+    spec.update(endpoints, scopes={scope: scope})
+    definition["security"] = security
+    params["token"]["oAuthSettings"] = {
+        "identityProvider": "oauth2",
+        "clientId": client,
+        "scopes": [scope, "offline_access"],
+        "redirectMode": "GlobalPerConnector",
+        "redirectUrl": "https://global.consent.azure-apim.net/redirect",
+        "properties": {"IsFirstParty": "False", "IsOnbehalfofLoginSupported": False},
+        "customParameters": {key: {"value": value} for key, value in {
+            **endpoints, "refreshUrl": endpoints["tokenUrl"],
+        }.items()},
+    }
+    return resource, scope_name, client
 
 
 def obo_settings(properties: dict) -> tuple[bool, str | None]:
@@ -187,7 +237,7 @@ def _runtime_mismatches(expected: dict, published: dict, internal_id: str) -> li
         differences.append("resourceUri")
     wanted_custom = wanted.get("customParameters") or {}
     actual_custom = actual.get("customParameters") or {}
-    for key in ("tenantId", "loginUri"):
+    for key in ("tenantId", "loginUri", "authorizationUrl", "tokenUrl", "refreshUrl"):
         if key in wanted_custom and wanted_custom[key].get("value") != (actual_custom.get(key) or {}).get("value"):
             differences.append(key)
     if "scopes" in wanted and set(wanted["scopes"] or []) != set(actual.get("scopes") or []):
@@ -198,16 +248,17 @@ def _runtime_mismatches(expected: dict, published: dict, internal_id: str) -> li
     return differences
 
 
-def _verify_runtime_sync(environment: str, internal_id: str, expected: dict, timeout: int = 90) -> None:
+def _verify_runtime_sync(environment: str, internal_id: str, expected: dict, timeout: int = 90) -> dict:
     """コネクタの実行側設定を読み戻し、不一致の値や資格情報は表示しない。"""
     from create_connection import connector_properties
 
     deadline = time.monotonic() + timeout
     while True:
-        differences = _runtime_mismatches(expected, connector_properties(environment, internal_id), internal_id)
+        published = connector_properties(environment, internal_id)
+        differences = _runtime_mismatches(expected, published, internal_id)
         if not differences:
             print("[sync] ランタイム側に反映済み（公開認証設定が一致）")
-            return
+            return published
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise SystemExit(
@@ -217,9 +268,11 @@ def _verify_runtime_sync(environment: str, internal_id: str, expected: dict, tim
         time.sleep(min(10, remaining))
 
 
-def _run(command: list[str]) -> str:
+def _run(command: list[str], secret: str = "") -> str:
     res = subprocess.run(command, check=False, text=True, capture_output=True, encoding="utf-8", errors="replace")
     output = (res.stdout or "") + (res.stderr or "")
+    if secret:
+        output = output.replace(secret, "[redacted]")
     if res.returncode:
         raise SystemExit(output.strip() or "pac connector コマンドが失敗しました")
     return output
@@ -232,12 +285,43 @@ def _connector_row(connector_id: str) -> dict:
     return api_get(f"connectors({connector_id})?$select=name,displayname,connectorinternalid")
 
 
-def _add_redirect(audience: str, uri: str) -> bool:
+def _add_redirect(audience: str, uri: str, *, client_id: str = "") -> bool:
     spec = importlib.util.spec_from_file_location("add_redirect", SKILLS / "mcp-server" / "scripts" / "add_connector_redirect_uri.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)  # type: ignore[union-attr]
     module.validate_redirect_uri(uri)
-    return module.add_redirect_uri(audience, uri)
+    return module.add_client_redirect_uri(client_id, uri) if client_id else module.add_redirect_uri(audience, uri)
+
+
+def _delegated_target(args: argparse.Namespace, title: str) -> str:
+    sys.path.insert(0, str(SKILLS / "standard" / "scripts"))
+    from auth_helper import TENANT_ID, api_get
+
+    if (os.getenv("ENV_ID", "").casefold() != args.environment.casefold()
+            or TENANT_ID.casefold() != args.tenant_id.casefold()):
+        raise SystemExit("--environment / --tenant-id をプロジェクトの ENV_ID / TENANT_ID と一致させてください。")
+    if not args.solution or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.solution):
+        raise SystemExit("--delegated-oauth には対象ソリューションの一意名（--solution）が必要です。")
+    organization = api_get("RetrieveCurrentOrganization(AccessType=Microsoft.Dynamics.CRM.EndpointAccessType'Default')")
+    if str(organization.get("Detail", {}).get("EnvironmentId") or "").casefold() != args.environment.casefold():
+        raise SystemExit("DATAVERSE_URL の実環境が --environment と異なります。コネクタは変更しません。")
+    solutions = api_get(f"solutions?$select=solutionid&$filter=uniquename eq '{args.solution}'&$top=2")["value"]
+    if len(solutions) != 1:
+        raise SystemExit("対象ソリューションを一意に確認できません。")
+    if not args.connector_id:
+        matches = api_get(f"connectors?$select=connectorid&$filter=displayname eq '{title}'&$top=1")["value"]
+        if matches:
+            raise SystemExit("同名コネクタが存在します。再作成せず、対象 ID を確認して --connector-id で続行してください。")
+    return str(uuid.UUID(solutions[0]["solutionid"]))
+
+
+def _require_solution_connector(solution_id: str, connector_id: str) -> None:
+    from auth_helper import api_get
+
+    components = api_get("solutioncomponents?$select=objectid"
+                         f"&$filter=_solutionid_value eq {solution_id} and objectid eq {connector_id}&$top=1")["value"]
+    if not components:
+        raise SystemExit("コネクタのソリューション所属を確認できません。接続・接続参照の作成前に修正してください。")
 
 
 def main() -> int:
@@ -252,12 +336,20 @@ def main() -> int:
     parser.add_argument("--tenant-id", default=os.getenv("TENANT_ID"))
     parser.add_argument("--solution", default=os.getenv("SOLUTION_NAME"), help="作成時に追加するソリューションの一意名")
     parser.add_argument("--var", action="append", default=[], help="テンプレートの値 NAME=VALUE（複数可）")
-    parser.add_argument("--connector-id", help="Dataverse の connectorid（GUID）。指定すると更新")
+    parser.add_argument("--connector-id", help="Dataverse の connectorid（GUID）。--delegated-oauth では既存の公開設定を検証して再開するだけ")
+    parser.add_argument("--delegated-oauth", action="store_true", help="専用 OAuth クライアントと Entra v2 の本人個別同意を使う（OBO なし）")
     parser.add_argument("--skip-redirect", action="store_true", help="リダイレクト URI の登録を省く")
     args = parser.parse_args()
 
     if not args.environment or not args.tenant_id:
         raise SystemExit("--environment と --tenant-id（または .env の ENV_ID / TENANT_ID）が必要です")
+    if args.connector_id:
+        try:
+            args.connector_id = str(uuid.UUID(args.connector_id))
+        except ValueError:
+            parser.error("--connector-id must be the Dataverse connector GUID")
+    if args.delegated_oauth and (not args.secret_file or args.skip_redirect):
+        parser.error("--delegated-oauth requires --secret-file and does not allow --skip-redirect")
     credential = json.loads(args.secret_file.read_text(encoding="utf-8")) if args.secret_file else None
     values = {
         **({"API_APP_ID": credential["clientId"], "API_SCOPE": credential.get("scope") or f"api://{credential['clientId']}/.default"} if credential else {}),
@@ -269,25 +361,30 @@ def main() -> int:
             raise SystemExit(f"{name} にはホスト名だけを指定してください（例: <app>.azurewebsites.net）")
 
     pac = shutil.which("pac")
-    if not pac:
+    if not pac and not (args.delegated_oauth and args.connector_id):
         raise SystemExit("pac コマンドが見つかりません")
 
+    solution_id = ""
+    client = ""
+    output = ""
     with tempfile.TemporaryDirectory(prefix="custom-connector-") as temporary:
         root = Path(temporary)
         definition = root / "apiDefinition.swagger.json"
         definition_text = render((args.connector_dir / "apiDefinition.swagger.json").read_text(encoding="utf-8-sig"), values)
-        json.loads(definition_text)
-        definition.write_text(definition_text, encoding="utf-8")
+        swagger = json.loads(definition_text)
         properties = json.loads(render((args.connector_dir / "apiProperties.json").read_text(encoding="utf-8-sig"), values))
-        no_auth = validate_definition(json.loads(definition_text), properties)
+        no_auth = validate_definition(swagger, properties)
+        if args.delegated_oauth:
+            resource_uri, scope_name, client = configure_delegated_oauth(swagger, properties, credential, args.tenant_id)
+            solution_id = _delegated_target(args, swagger["info"]["title"])
+            from configure_connector_oauth import delegated_client
+            delegated_client(resource_uri, scope_name, client)
+            definition_text = json.dumps(swagger, ensure_ascii=False, indent=2)
         if not no_auth:
             if not credential:
                 raise SystemExit("OAuth のコネクタには --secret-file（configure_connector_oauth.py の出力）が必要です")
-            properties = inject_secret(properties, credential)
         elif credential:
             raise SystemExit("認証なしのコネクタに --secret-file は使いません（シークレットを渡さない）")
-        properties_file = root / "apiProperties.json"
-        properties_file.write_text(json.dumps(properties, ensure_ascii=False, indent=2), encoding="utf-8")
         expected_obo, resource = obo_settings(properties)
         if expected_obo and resource:
             conflicts = _obo_conflicts(resource, args.connector_id)
@@ -298,28 +395,43 @@ def main() -> int:
                     + "\n不要なら削除し、必要ならそちらを使う（references/troubleshooting.md）"
                 )
 
-        command = [pac, "connector"]
-        if args.connector_id:
-            command += ["update", "--connector-id", args.connector_id]
-        else:
-            command += ["create"]
-            if args.solution:
-                command += ["--solution-unique-name", args.solution]
-        command += ["--environment", args.environment, "--api-definition-file", str(definition), "--api-properties-file", str(properties_file)]
-        output = _run(command)
+        if not (args.delegated_oauth and args.connector_id):
+            definition.write_text(definition_text, encoding="utf-8")
+            properties_file = root / "apiProperties.json"
+            if credential:
+                # Keep the read-back expectation free of the secret.
+                body = copy.deepcopy(properties)
+                inject_secret(body, credential, delegated=args.delegated_oauth)
+            else:
+                body = properties
+            properties_file.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+            command = [pac, "connector"]
+            if args.connector_id:
+                command += ["update", "--connector-id", args.connector_id]
+            else:
+                command += ["create"]
+                if args.solution:
+                    command += ["--solution-unique-name", args.solution]
+            command += ["--environment", args.environment, "--api-definition-file", str(definition), "--api-properties-file", str(properties_file)]
+            output = _run(command, credential["clientSecret"] if credential else "")
 
     connector_id = args.connector_id or (CREATED.search(output).group(1) if CREATED.search(output) else None)
     if not connector_id:
         raise SystemExit(f"コネクタ ID を出力から読めませんでした:\n{output.strip()}")
     row = _connector_row(connector_id)
+    if solution_id:
+        _require_solution_connector(solution_id, connector_id)
+        if row.get("displayname") != swagger["info"]["title"]:
+            raise SystemExit("コネクタの表示名が定義と異なります。コールバックは登録しません。")
     internal_id = row["connectorinternalid"]
-    print(f"[connector] {'更新' if args.connector_id else '作成'}: {row.get('displayname')} / connectorid={connector_id} / {internal_id}（clientSecret は表示しません）")
-    _verify_runtime_sync(args.environment, internal_id, properties)
+    operation = "再開" if args.delegated_oauth and args.connector_id else "更新" if args.connector_id else "作成"
+    print(f"[connector] {operation}: {row.get('displayname')} / connectorid={connector_id} / {internal_id}（clientSecret は表示しません）")
+    published = _verify_runtime_sync(args.environment, internal_id, properties)
 
     if not args.skip_redirect and credential:
         audience = credential.get("resourceUri") or f"api://{credential['clientId']}"
-        uri = redirect_uri_for(internal_id)
-        changed = _add_redirect(audience, uri)
+        uri = published["connectionParameters"]["token"]["oAuthSettings"]["redirectUrl"] if client else redirect_uri_for(internal_id)
+        changed = _add_redirect(audience, uri, client_id=client)
         print(f"[redirect] {'追加' if changed else '登録済み'}: {uri}")
     print(f"\nconnector: {internal_id}")
     return 0

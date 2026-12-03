@@ -11,6 +11,9 @@
 オンボーディングウィザードが生成するパス付き Redirect URI は、コネクタ作成後に
 ``add_connector_redirect_uri.py`` で追加する。
 
+``--connector-client-id`` で専用の単一テナント クライアントを指定すると、
+API とは別の登録に必要な委任権限だけを設定する。Graph 権限や OBO の事前承認は追加しない。
+
 シークレットは **標準出力に出さず**、``--secret-out`` のファイルにだけ書き出す。
 ファイルは必ず .gitignore の対象に置くこと。既存ファイルは既定で上書きせず、
 意図的な更新時だけ ``--rotate-secret`` を指定する。
@@ -24,15 +27,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
 
 from azure_helper import graph_get, graph_patch, graph_post  # noqa: E402
+from auth_helper import TENANT_ID  # noqa: E402
 
 CONNECTOR_REDIRECT_URI = "https://global.consent.azure-apim.net/redirect"
 
@@ -81,6 +87,48 @@ def find_application(audience: str) -> dict:
     if not apps:
         raise SystemExit(f"identifierUris に {audience} を持つアプリ登録が見つかりません")
     return apps[0]
+
+
+def delegated_app_ids(audience: str, scope_name: str, client_id: str) -> tuple[str, str]:
+    try:
+        api_id = str(uuid.UUID(audience.removeprefix("api://")))
+        client = str(uuid.UUID(client_id))
+    except ValueError as exc:
+        raise SystemExit("API とコネクタ クライアントのアプリケーション ID は GUID を指定してください。") from exc
+    if audience != f"api://{api_id}" or client == api_id or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", scope_name):
+        raise SystemExit("別々の API / OAuth クライアント、API の Application ID URI、明示的な委任スコープが必要です。")
+    return api_id, client
+
+
+def delegated_client(audience: str, scope_name: str, client_id: str, *, configure: bool = False) -> dict:
+    api_id, client_id = delegated_app_ids(audience, scope_name, client_id)
+    if not TENANT_ID:
+        raise SystemExit("専用 OAuth クライアントを設定するには .env の TENANT_ID が必要です。")
+    api = graph_get(f"/applications(appId='{api_id}')?$select=appId,api,identifierUris,signInAudience")
+    definition = api.get("api") or {}
+    scopes = [scope["id"] for scope in definition.get("oauth2PermissionScopes") or []
+              if scope.get("value") == scope_name and scope.get("isEnabled") is True]
+    if (api.get("appId") != api_id or audience not in (api.get("identifierUris") or [])
+            or api.get("signInAudience") != "AzureADMyOrg" or definition.get("requestedAccessTokenVersion") != 2 or len(scopes) != 1):
+        raise SystemExit("対象 API は単一テナント・v2 アクセス トークン・有効な専用委任スコープを設定してください。")
+    path = (f"/applications(appId='{client_id}')?$select=id,appId,signInAudience,requiredResourceAccess,"
+            "isFallbackPublicClient,publicClient,spa")
+    client = graph_get(path)
+    if (client.get("appId") != client_id or client.get("signInAudience") != "AzureADMyOrg"
+            or client.get("isFallbackPublicClient") is True
+            or any((client.get(kind) or {}).get("redirectUris") for kind in ("publicClient", "spa"))):
+        raise SystemExit("単一テナントのコネクタ専用 confidential client を指定してください。")
+    permission = [{"resourceAppId": api_id, "resourceAccess": [{"id": scopes[0], "type": "Scope"}]}]
+    current = client.get("requiredResourceAccess") or []
+    if current == permission:
+        return client
+    if configure and not current:
+        graph_patch(f"/applications/{client['id']}", {"requiredResourceAccess": permission})
+        verified = graph_get(path)
+        if verified.get("requiredResourceAccess") == permission:
+            return verified
+        raise SystemExit("専用委任権限の読み戻しが一致しません。シークレットは発行しません。")
+    raise SystemExit("コネクタ クライアントは対象 API の専用委任権限だけが必要です。既存の権限は変更しません。")
 
 
 def ensure_redirect_uri(app: dict) -> None:
@@ -201,6 +249,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--audience", default=os.getenv("MCP_API_AUDIENCE"), help="api://<app-id>")
     parser.add_argument("--scope", default=os.getenv("MCP_API_SCOPE_VALUE", "MCP.Access"))
+    parser.add_argument("--connector-client-id", help="API と分離した単一テナント OAuth クライアント（本人同意、OBO なし）")
     parser.add_argument("--secret-out", default=".secrets/connector-oauth.json")
     parser.add_argument("--secret-name", default="power-platform-custom-connector")
     parser.add_argument("--rotate-secret", action="store_true", help="既存ファイルを置換して新しい secret を発行する")
@@ -214,12 +263,17 @@ def main() -> int:
     old_key_id = preflight_secret_output(out, args.rotate_secret)
     if args.rotate_secret and out.exists() and not old_key_id:
         print("[warning] 既存ファイルに keyId がないため、以前の credential は Entra で手動削除してください")
-    app = find_application(args.audience)
-    ensure_redirect_uri(app)
-    ensure_self_permission(app, args.scope)
-    ensure_graph_user_read(app)
-    if not args.no_obo:
-        ensure_obo_preauthorization(find_application(args.audience), args.scope)
+    if args.connector_client_id:
+        app = delegated_client(args.audience, args.scope, args.connector_client_id, configure=True)
+        metadata = {"tenantId": TENANT_ID}
+    else:
+        app = find_application(args.audience)
+        ensure_redirect_uri(app)
+        ensure_self_permission(app, args.scope)
+        ensure_graph_user_read(app)
+        if not args.no_obo:
+            ensure_obo_preauthorization(find_application(args.audience), args.scope)
+        metadata = {"redirectUri": CONNECTOR_REDIRECT_URI}
     secret = create_secret(app, args.secret_name)
 
     try:
@@ -232,7 +286,7 @@ def main() -> int:
                 "secretExpiresOn": secret["endDateTime"],
                 "resourceUri": args.audience,
                 "scope": f"{args.audience}/{args.scope}",
-                "redirectUri": CONNECTOR_REDIRECT_URI,
+                **metadata,
             },
         )
     except OSError as exc:

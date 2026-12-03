@@ -12,6 +12,8 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -194,6 +196,111 @@ class RuntimeSyncTest(unittest.TestCase):
         with patch.object(cc, "connector_properties", return_value=self.published):
             with self.assertRaisesRegex(SystemExit, "connectionParameters"):
                 dc._verify_runtime_sync(ENV, self.connector, {"properties": {}}, timeout=0)
+
+
+class DelegatedOauthTest(unittest.TestCase):
+    CLIENT = "-".join(["a" * 8, "b" * 4, "c" * 4, "d" * 4, "e" * 12])
+    TEMPLATE = SKILL / "templates" / "oauth-api" / "connector"
+
+    def setUp(self):
+        sys.path.insert(0, str(SKILL.parent / "mcp-server" / "scripts"))
+        import configure_connector_oauth
+
+        self.entra = configure_connector_oauth
+        self.credential = {
+            "tenantId": ENV, "clientId": self.CLIENT, "resourceUri": f"api://{ENV}",
+            "scope": f"api://{ENV}/Example.Access", "clientSecret": "test-not-a-real-secret",
+        }
+
+    def run_deploy(self, connector_id=""):
+        with TemporaryDirectory() as work:
+            secret = Path(work) / "oauth.json"
+            secret.write_text(json.dumps(self.credential), encoding="utf-8")
+            args = ["deploy", "--delegated-oauth", "--connector-dir", str(self.TEMPLATE),
+                    "--secret-file", str(secret), "--environment", ENV, "--tenant-id", ENV,
+                    "--solution", "ExampleSolution", "--var", "API_HOST=broker.example.invalid",
+                    "--var", "CONNECTOR_TITLE=ExampleConnector", "--var", "PUBLISHER=Example"]
+            if connector_id:
+                args += ["--connector-id", connector_id]
+            with patch("sys.argv", args), redirect_stdout(io.StringIO()):
+                return dc.main()
+
+    def test_create_publishes_final_oauth_then_registers_redirect_on_client(self):
+        def create(command, secret):
+            self.assertIn("create", command)
+            self.assertEqual(command[command.index("--solution-unique-name") + 1], "ExampleSolution")
+            definition = json.loads(Path(command[command.index("--api-definition-file") + 1]).read_text(encoding="utf-8"))
+            properties = json.loads(Path(command[command.index("--api-properties-file") + 1]).read_text(encoding="utf-8"))
+            settings = properties["properties"]["connectionParameters"]["token"]["oAuthSettings"]
+            scope = self.credential["scope"]
+            self.assertEqual(settings["identityProvider"], "oauth2")
+            self.assertEqual(settings["clientId"], self.CLIENT)
+            self.assertEqual(settings["scopes"], [scope, "offline_access"])
+            self.assertEqual(settings.pop("clientSecret"), secret)
+            self.assertFalse(cc.supports_obo(properties["properties"]))
+            token = f"https://login.microsoftonline.com/{ENV}/oauth2/v2.0/token"
+            self.assertEqual(settings["customParameters"]["refreshUrl"]["value"], token)
+            self.assertEqual(definition["securityDefinitions"]["oauth2-auth"]["tokenUrl"], token)
+            self.assertEqual(definition["security"], [{"oauth2-auth": [scope]}])
+            self.assertNotIn(secret, json.dumps(definition))
+            settings["redirectUrl"] = dc.redirect_uri_for(PLAN["connector"])
+            published.update(properties["properties"])
+            return f"Connector created with ID {self.CLIENT}"
+
+        published = {}
+        with (
+            patch.object(dc.shutil, "which", return_value="pac"),
+            patch.object(dc, "_delegated_target", return_value=ENV),
+            patch.object(self.entra, "delegated_client") as preflight,
+            patch.object(dc, "_run", side_effect=create) as run,
+            patch.object(dc, "_connector_row", return_value={"connectorinternalid": PLAN["connector"], "displayname": "ExampleConnector"}),
+            patch.object(dc, "_require_solution_connector") as require_membership,
+            patch.object(cc, "connector_properties", side_effect=lambda *_: published),
+            patch.object(dc, "_add_redirect") as register,
+        ):
+            self.assertEqual(self.run_deploy(), 0)
+        run.assert_called_once()
+        preflight.assert_called_once_with(f"api://{ENV}", "Example.Access", self.CLIENT)
+        require_membership.assert_called_once_with(ENV, self.CLIENT)
+        register.assert_called_once_with(f"api://{ENV}", dc.redirect_uri_for(PLAN["connector"]), client_id=self.CLIENT)
+
+    def test_wrong_tenant_or_self_client_stops_before_pac(self):
+        original = self.credential.copy()
+        for field in ("clientId", "tenantId", "scope"):
+            self.credential = {**original, field: ENV if field == "clientId" else self.CLIENT}
+            with self.subTest(field=field), patch.object(dc.shutil, "which", return_value="pac"), \
+                    patch.object(dc, "_run") as run, self.assertRaises(SystemExit):
+                self.run_deploy()
+            run.assert_not_called()
+
+    def test_resume_never_republishes_existing_connector(self):
+        with (
+            patch.object(dc.shutil, "which", return_value=None),
+            patch.object(dc, "_delegated_target", return_value=ENV),
+            patch.object(self.entra, "delegated_client"),
+            patch.object(dc, "_connector_row", return_value={"connectorinternalid": PLAN["connector"], "displayname": "ExampleConnector"}),
+            patch.object(dc, "_require_solution_connector"),
+            patch.object(dc, "_verify_runtime_sync", side_effect=SystemExit("published OAuth does not match")),
+            patch.object(dc, "_run") as run,
+            patch.object(dc, "_add_redirect") as register,
+        ):
+            with self.assertRaisesRegex(SystemExit, "published OAuth does not match"):
+                self.run_deploy(connector_id=self.CLIENT)
+        run.assert_not_called()
+        register.assert_not_called()
+
+    def test_environment_mismatch_stops_before_solving_or_writing(self):
+        import auth_helper
+
+        args = SimpleNamespace(tenant_id=ENV, environment=ENV, solution="ExampleSolution", connector_id="")
+        with (
+            patch.dict("os.environ", {"ENV_ID": ENV}),
+            patch.object(auth_helper, "TENANT_ID", ENV),
+            patch.object(auth_helper, "api_get", return_value={"Detail": {"EnvironmentId": self.CLIENT}}) as get,
+            self.assertRaisesRegex(SystemExit, "DATAVERSE_URL"),
+        ):
+            dc._delegated_target(args, "ExampleConnector")
+        get.assert_called_once()
 
 
 class OboTest(unittest.TestCase):

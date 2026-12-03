@@ -9,6 +9,7 @@ import argparse
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -47,7 +48,18 @@ def find_application(audience: str) -> dict:
 
 
 def add_redirect_uri(audience: str, redirect_uri: str) -> bool:
-    app = find_application(audience)
+    return _register_redirect(find_application(audience), redirect_uri)
+
+
+def add_client_redirect_uri(client_id: str, redirect_uri: str) -> bool:
+    app_id = str(uuid.UUID(client_id))
+    app = graph_get(f"/applications(appId='{app_id}')?$select=id,appId,web,signInAudience")
+    if app.get("appId") != app_id or app.get("signInAudience") != "AzureADMyOrg":
+        raise SystemExit("対象の単一テナント OAuth クライアントを確認できません。")
+    return _register_redirect(app, redirect_uri)
+
+
+def _register_redirect(app: dict, redirect_uri: str) -> bool:
     web = app.get("web") or {}
     redirect_uris = web.get("redirectUris") or []
     if redirect_uri in redirect_uris:

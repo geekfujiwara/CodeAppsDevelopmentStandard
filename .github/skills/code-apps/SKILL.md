@@ -143,6 +143,8 @@ DLP / ACP・Code Apps 許可・マネージド環境・MCP の診断を開始条
 障害時だけ [admin の権限確認付き復旧](../admin/references/development-recovery.md) を使用する。
 開発・デプロイ・AI / custom connector 連携まで依頼された場合は、[standard の E2E デリバリー契約](../standard/references/end-to-end-delivery.md)に従い、
 ローカル build のみで止めず、承認済み開発環境で画面から実データ／接続／Foundry 応答まで通して検証する。
+新規の Foundry 連携は[初回接続の標準手順](../azure-infra/references/foundry-agent-code-apps.md)で、
+初めから専用 OAuth クライアントで公開し、本人の Test 成功後に専用接続参照を受け取る。
 
 > [!NOTE]
 > **サブエージェント並行実行パターン**: `architecture` スキルで Code Apps が確定し、`dataverse` スキルで
