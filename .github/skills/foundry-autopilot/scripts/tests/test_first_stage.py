@@ -17,6 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import scaffold_ai_teammate as scaffold
 import run_first_stage as runner
+import configure_work_iq as work_iq
 
 spec = importlib.util.spec_from_file_location("first_stage_acceptance", SCRIPTS / "test_first_stage.py")
 acceptance = importlib.util.module_from_spec(spec)
@@ -260,6 +261,40 @@ class ApprovalTests(unittest.TestCase):
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_resume_checks_hired_blueprint_and_probes_before_running_full_acceptance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / "first-stage.decisions.json").write_text(json.dumps(answers()), encoding="utf-8")
+            ApprovalTests().evidence(target)
+            auth = Mock()
+            graph = auth.get_session.return_value
+            user = Mock()
+            user.json.return_value = {"userPrincipalName": "agent@example.com", "identityParentId": "parent"}
+            parent = Mock()
+            parent.json.return_value = {"agentIdentityBlueprintId": "blueprint"}
+            args = ["run_first_stage.py", "--target", str(target), "--resume"]
+            with (
+                patch.object(sys, "argv", args),
+                patch.dict(runner.os.environ),
+                patch.object(runner.importlib, "import_module",
+                             side_effect=lambda name: scaffold if name == "scaffold_ai_teammate" else auth),
+                patch.object(runner, "approval", return_value={"hiredUserId": "user", "blueprintClientId": "blueprint"}),
+                patch.object(scaffold, "load_dotenv", return_value={"WORK_IQ_ACCEPTANCE": "true"}),
+                patch.object(runner.subprocess, "run", return_value=Mock(returncode=0)) as run,
+            ):
+                graph.get.side_effect = [user, parent]
+                self.assertEqual(runner.main(), 0)
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertIn("configure_work_iq.py", Path(commands[1][1]).name)
+                self.assertIn("--diagnose", commands[2])
+                self.assertNotIn("--diagnose", commands[4])
+                self.assertIn("--mode", commands[-1])
+                run.reset_mock()
+                parent.json.return_value["agentIdentityBlueprintId"] = "different"
+                graph.get.side_effect = [user, parent]
+                self.assertEqual(runner.main(), 2)
+                run.assert_not_called()
+
     def test_hub_warms_cli_auth_before_environment_schema_or_init(self):
         deploy = Mock()
         deploy.run.return_value = (True, "[]")
@@ -292,10 +327,25 @@ class ExecutionTests(unittest.TestCase):
                    {"name": "another", "properties": {"displayName": "Other App"}}]
         self.assertEqual(runner.select_hub(payload, "AI Hub", ""), "existing")
         self.assertEqual(runner.select_hub({"value": payload}, "Unused", "existing"), "existing")
+        self.assertEqual(
+            runner.select_hub({"success": True, "items": payload}, "AI Hub", ""),
+            "existing",
+        )
+        self.assertEqual(
+            runner.select_hub(
+                {"success": True, "items": [{"appId": "app-current", "name": "AI Hub"}]},
+                "AI Hub",
+                "",
+            ),
+            "app-current",
+        )
         self.assertEqual(runner.select_hub([], "AI Hub", ""), "")
-        for invalid in ({}, [{"name": "missing display name"}], payload + payload):
+        for invalid in ({}, [{"name": "missing display name"}], [{"appId": "missing-name"}],
+                        payload + payload):
             with self.assertRaises(ValueError):
                 runner.select_hub(invalid, "AI Hub", "")
+        with self.assertRaisesRegex(ValueError, "reported failure"):
+            runner.select_hub({"success": False, "errorMessage": "denied"}, "AI Hub", "")
 
     def test_default_runs_through_publish_then_stops_for_real_approval(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -317,6 +367,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertIn("--execute", commands[0])
             self.assertTrue(commands[1][1].endswith("prepare_first_stage.py"))
             self.assertIn("--check", commands[2])
+            self.assertNotIn("-ExecutionPolicy", commands[3])
             self.assertIn("-File", commands[3])
             self.assertIn("--new-foundation", commands[1])
             self.assertNotIn("-ReuseFoundry", commands[3])
@@ -424,6 +475,86 @@ class ExecutionTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_graph_201_and_progress_do_not_hide_a_processing_failure(self):
+        test = acceptance.Acceptance({"AGENTIC_USER_ID": "agent"}, Mock(), diagnostic=True, poll=0)
+        marker = test.run_id + "-probe"
+        test.graph.post.return_value = Mock(status_code=201)
+        test.graph.post.return_value.json.return_value = {"id": "request", "createdDateTime": "2026-10-25T01:00:00Z"}
+        test.trace_phases = Mock(side_effect=[{}, {marker: {"received": 1, "processing_failed": 1}}])
+        test.collection = Mock(return_value=[
+            {"id": "ack", "from": {"user": {"id": "agent"}}, "createdDateTime": "2026-10-25T01:00:01Z",
+             "body": {"content": "Working on it"}},
+        ])
+        evidence = {}
+        with self.assertRaisesRegex(ValueError, "turn-processing-failed"):
+            test.probe(evidence)
+        self.assertEqual(evidence["graphPostStatus"], 201)
+        self.assertEqual(evidence["tracePhases"], {"received": 1, "processing_failed": 1})
+        self.assertNotIn("replyId", evidence)
+        self.assertIsNone(test.dv)
+
+    def test_probe_needs_both_completed_trace_and_current_reply(self):
+        self.assertEqual(acceptance.diagnosis(True, False, {"reply_submitted": 1}),
+                         "final-teams-reply-not-verified")
+        self.assertEqual(acceptance.diagnosis(True, True, {}), "telemetry-not-correlated")
+        self.assertEqual(acceptance.diagnosis(True, True, {"completed": 1}), "verified")
+
+    def test_diagnostic_signals_are_from_only_the_exact_turn_and_not_raw_logs(self):
+        from datetime import datetime, timezone
+        from autopilot_monitoring import Destination
+
+        dest = Destination("/subscriptions/test/resourceGroups/rg/providers/Microsoft.Insights/components/sample",
+                           "workspace")
+        logs = Mock()
+        logs.get.return_value.json.return_value = {"tables": [{"rows": [["delegated-consent-required", 1]]}]}
+        marker = "accept-" + "0" * 32 + "-probe"
+        signals = dest.fault_signals(logs, marker=marker, since=datetime.now(timezone.utc))
+        query = logs.get.call_args.kwargs["params"]["query"]
+        self.assertIn(f'"Acceptance processing_failed: {marker}"', query)
+        self.assertIn("OperationId in (syntheticOperations)", query)
+        self.assertEqual(signals, {"delegated-consent-required": 1})
+
+    def test_delegated_teams_client_does_not_need_directory_permissions(self):
+        auth = Mock()
+        auth.get_token.return_value = "test-token"
+        env = {
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+            "AGENT_OWNER_ID": "owner", "AGENT_INSTANCE_APP_ID": "instance",
+            "TEAMS_E2E_GRAPH_CLIENT_ID": "00000000-0000-0000-0000-000000000001",
+        }
+        test = acceptance.Acceptance(env, auth)
+        test.request = Mock(side_effect=[
+            {"id": "owner"}, {"identityParentId": "instance"}, {"id": "chat"},
+        ])
+        test.collection = Mock(return_value=[])
+        test.hub = Mock(side_effect=[[{"id": "master"}], [{"id": "skill"}]])
+
+        test.connect()
+
+        auth.get_token.assert_called_once_with(acceptance.GRAPH_SCOPE, client_id=env["TEAMS_E2E_GRAPH_CLIENT_ID"])
+        self.assertEqual(test.graph.headers["Authorization"], "Bearer test-token")
+        me, agent, chat = test.request.call_args_list
+        self.assertIs(me.args[0], test.graph)
+        self.assertIs(agent.args[0], auth.get_session.return_value)
+        self.assertEqual(chat.args, (test.graph, "POST", f"{acceptance.GRAPH}/chats"))
+
+    def test_existing_personal_chat_is_reused_without_triggering_onboarding(self):
+        test = acceptance.Acceptance({
+            "DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+            "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",
+            "AGENT_OWNER_ID": "owner", "AGENT_INSTANCE_APP_ID": "instance",
+        }, Mock())
+        test.request = Mock(side_effect=[{"id": "owner"}, {"identityParentId": "instance"}])
+        test.collection = Mock(return_value=[
+            {"id": "other", "chatType": "oneOnOne", "members": [{"userId": "owner"}, {"userId": "other"}]},
+            {"id": "verified", "chatType": "oneOnOne", "members": [{"userId": "owner"}, {"userId": "agent"}]},
+        ])
+        test.hub = Mock(side_effect=[[{"id": "master"}], [{"id": "skill"}]])
+        test.connect()
+        self.assertEqual(test.chat, "verified")
+        self.assertEqual(test.request.call_count, 2)
+
     def test_does_not_accept_a_progress_message_as_final_answer(self):
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
                "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}
@@ -438,15 +569,180 @@ class AcceptanceTests(unittest.TestCase):
         ])
         self.assertEqual(test.wait_reply({"sample_response": "The **final** answer"}, "2026-10-25")["id"], "final")
 
+    def test_inline_teams_markup_does_not_change_japanese_reply_text(self):
+        body = "<p>こんにちは（識別子：<code>run-123</code>）。</p><p>次の段落です。</p>"
+        self.assertEqual(acceptance.plain(body), "こんにちは（識別子：run-123）。 次の段落です。")
+
+    def test_explicit_chat_delivery_must_not_be_the_normal_reply_or_an_old_post(self):
+        test = acceptance.Acceptance(
+            {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+             "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}, Mock(),
+            timeout=0.01, poll=0,
+        )
+        post = {"id": "posted", "createdDateTime": "2026-10-25T01:00:01Z",
+                "from": {"user": {"id": "agent"}}, "body": {"content": "<p>通知 run-123</p>"}}
+        ordinary = {**post, "id": "reply"}
+        old = {**post, "id": "old", "createdDateTime": "2026-10-25T00:59:59Z"}
+        test.collection = Mock(return_value=[ordinary, old, post])
+        self.assertEqual(test.wait_agent_message("2026-10-25T01:00:00Z", "通知 run-123",
+                                                 exclude_id="reply")["id"], "posted")
+        test.collection.return_value = [ordinary, old]
+        with self.assertRaises(TimeoutError):
+            test.wait_agent_message("2026-10-25T01:00:00Z", "通知 run-123", exclude_id="reply")
+
+    def test_skill_suggestion_fails_if_it_sends_anything(self):
+        turn = {
+            "sample_query": "run",
+            "sample_response": "決定事項と対応の担当・期限をまとめましょうか？",
+            "sample_toolcalls": '[{"name":"skill","success":true}]',
+        }
+        case = {"id": "skill-recommendation", "tools": ["skill"]}
+        acceptance.assert_case(case, turn, "sample", "run")
+        turn["sample_toolcalls"] = '[{"name":"skill","success":true},{"name":"SendEmail","success":true}]'
+        with self.assertRaisesRegex(ValueError, "must not execute a business tool"):
+            acceptance.assert_case(case, turn, "sample", "run")
+
+    def test_work_iq_connection_rejects_app_only_or_wrong_audience(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        arm = Mock()
+        arm.get.return_value.json.return_value = {"properties": pilot.properties}
+        pilot.check_connection(arm)
+        for invalid in ({"authType": "ProjectManagedIdentity"}, {"isSharedToAll": True}, {"audience": "another-app"}):
+            arm.get.return_value.json.return_value = {"properties": {**pilot.properties, **invalid}}
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                pilot.check_connection(arm)
+
+    def test_existing_work_iq_toolbox_without_connection_is_not_ready(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        arm, ai = Mock(), Mock()
+        arm.get.return_value.json.return_value = {"value": []}
+        ai.get.return_value.status_code = 200
+        with self.assertRaisesRegex(ValueError, "connection is missing"):
+            pilot.configure(arm, ai, apply=False, expected_hash=None)
+        arm.put.assert_not_called()
+        ai.post.assert_not_called()
+
+    def test_work_iq_document_requires_the_same_link_and_read_only_file_bytes(self):
+        data = b"actual HTML"
+        env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+               "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance(env, auth)
+        pilot = Mock()
+        item = {"file": {"mimeType": "text/html"}, "name": "marker.html", "size": len(data),
+                "shared": {"scope": "users"}}
+        sharing = {"permission": {"link": {"scope": "users", "type": "view"}, "roles": ["read"]}}
+        pilot.fetch.return_value = [item, sharing]
+        pilot.call.return_value = {"statusCode": 200, "sizeBytes": len(data),
+                                    "base64Content": base64.b64encode(data).decode("ascii")}
+        test._work_iq = (pilot, "1")
+        self.assertEqual(test.work_iq_document("opaque", "marker", "users"), data)
+        self.assertEqual(pilot.call.call_args.args[2], {"path": "/shares/opaque/driveItem/content"})
+        sharing["permission"]["link"]["scope"] = "anonymous"
+        with self.assertRaisesRegex(ValueError, "view-only, non-anonymous"):
+            test.work_iq_document("opaque", "marker", "users")
+        sharing["permission"]["link"]["scope"] = "users"
+        pilot.call.return_value["sizeBytes"] += 1
+        with self.assertRaisesRegex(ValueError, "disagree on size"):
+            test.work_iq_document("opaque", "marker", "users")
+
+    def test_ordered_list_rendering_does_not_drop_the_meeting_times(self):
+        markdown = "候補:\n1. 09:00 JST\n2. 10:30 JST"
+        teams = "<p>候補:</p><ol><li>09:00 JST</li><li>10:30 JST</li></ol>"
+        self.assertEqual(acceptance.plain(markdown), acceptance.plain(teams))
+        self.assertNotEqual(acceptance.plain(markdown), acceptance.plain(teams.replace("10:30", "11:30")))
+
+    def test_markdown_and_html_tables_preserve_the_same_source_labels(self):
+        markdown = "| Date | Source |\n|---|---|\n| Dec 1 | [News](https://example.com/news) |"
+        teams = '<table><tr><th>Date</th><th>Source</th></tr><tr><td>Dec 1</td><td><a href="https://example.com/news">News</a></td></tr></table>'
+        self.assertEqual(acceptance.plain(markdown), acceptance.plain(teams))
+        self.assertNotEqual(acceptance.plain(markdown), acceptance.plain(teams.replace("Dec 1", "Dec 2")))
+
     def test_tools_and_this_runs_query_are_required(self):
         turn = {"sample_response": "Completed", "sample_query": "run-123",
-                "sample_toolcalls": '[{"name":"skill"},{"name":"deliver_file"}]'}
+                "sample_toolcalls": '[{"name":"skill","success":true},{"name":"deliver_file","success":true}]'}
         case = {"id": "document", "tools": ["skill", "deliver_file|upload"]}
         acceptance.assert_case(case, turn, "sample", "run-123")
         with self.assertRaises(ValueError):
             acceptance.assert_case(case, turn, "sample", "old-run")
-        with self.assertRaises(ValueError):
-            acceptance.assert_case(case, {**turn, "sample_toolcalls": "[]"}, "sample", "run-123")
+        for invalid in (
+            "[]",
+            '[{"name":"skill","success":true},{"name":"deliver_file","success":false}]',
+            '[{"name":"skill","success":true},{"name":"deliver_file"}]',
+            '[{"name":"skill","success":true},{"name":"other","description":"deliver_file","success":true}]',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "no verified successful completion"):
+                acceptance.assert_case(case, {**turn, "sample_toolcalls": invalid}, "sample", "run-123")
+
+    def test_image_requires_decodable_bytes_from_this_turn(self):
+        import base64
+        import io
+        from PIL import Image
+
+        test = acceptance.Acceptance(
+            {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+             "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}, Mock(),
+        )
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 6), color="blue").save(buffer, "PNG")
+        content = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+        message = {"id": "image", "from": {"user": {"id": "agent"}},
+                   "createdDateTime": "2026-10-25T01:00:00.500Z",
+                   "attachments": [{"contentType": "image/png", "contentUrl": content}]}
+        sent_at = "2026-10-25T01:00:00Z"
+        reply = {"createdDateTime": "2026-10-25T01:00:01Z"}
+        test.collection = Mock(return_value=[message])
+        self.assertEqual(test.image(sent_at, reply), {"format": "PNG", "width": 4, "height": 6, "messageId": "image"})
+        test.collection.return_value = [{**message, "createdDateTime": "2026-10-25T01:00:02Z"}]
+        with self.assertRaisesRegex(ValueError, "No decodable Teams image"):
+            test.image(sent_at, reply)
+
+    def test_document_uses_the_link_from_the_agent_during_the_current_turn(self):
+        import base64
+
+        test = acceptance.Acceptance(
+            {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+             "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}, Mock(),
+        )
+        test.chat = "qa-chat"
+        origin = "https://example-my.sharepoint.com"
+        delivery = {
+            "id": "delivery", "from": {"user": {"id": "agent"}},
+            "createdDateTime": "2026-10-25T01:00:00.500Z",
+            "body": {"contentType": "html",
+                     "content": f'<a href="{origin}/New_ID?x=A&amp;y=B">run-123.html</a>'},
+        }
+        earlier = {**delivery, "createdDateTime": "2026-10-25T00:59:59Z"}
+        other_user = {**delivery, "from": {"user": {"id": "human"}}}
+        reply = {"id": "reply", "createdDateTime": "2026-10-25T01:00:01Z",
+                 "body": {"contentType": "html", "content": '<p>Sent the requested file.</p>'}}
+        test.collection = Mock(side_effect=[
+            [earlier, other_user, delivery],
+            [{"link": {"scope": "users"}}],
+        ])
+        item = Mock(ok=True)
+        item.json.return_value = {"id": "new-item", "parentReference": {"driveId": "drive"},
+                                  "file": {"mimeType": "text/html"}, "name": "run-123.html"}
+        file = Mock(content=b'<html><head><meta name="viewport"><style></style></head>'
+                            b'<body><h1>run-123</h1><table></table><a href="https://example.com">S</a></body></html>')
+        test.graph.get.side_effect = [item, file]
+
+        result = test.document("run-123", "2026-10-25T01:00:00Z", reply)
+
+        url = f"{origin}/New_ID?x=A&y=B"
+        token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+        self.assertEqual(test.graph.get.call_args_list[0].args[0], f"{acceptance.GRAPH}/shares/{token}/driveItem")
+        self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "users"})
 
     def test_html_is_an_actual_marked_artifact_not_a_link_or_plain_text(self):
         content = ('<html><head><meta name="viewport" content="width=device-width"><style>'
@@ -469,7 +765,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_meeting_refusal_with_a_tool_call_is_not_success(self):
         turn = {"sample_query": "run", "sample_response": "予定表を参照できません",
-                "sample_toolcalls": '[{"name":"Calendar"}]'}
+                "sample_toolcalls": '[{"name":"Calendar","success":true}]'}
         with self.assertRaises(ValueError):
             acceptance.assert_case({"id": "workiq-calendar", "tools": ["Calendar"]}, turn, "sample", "run")
 
@@ -506,6 +802,37 @@ class AcceptanceTests(unittest.TestCase):
             report = json.loads((root / "regression" / "first-stage-results.json").read_text())
             self.assertEqual(report["status"], "unmeasured")
             self.assertIn("error", report)
+
+    def test_single_case_cannot_overwrite_full_acceptance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "regression").mkdir()
+            source = SCRIPTS.parent / "templates" / "regression" / "first-stage.json"
+            (root / "regression" / "first-stage.json").write_bytes(source.read_bytes())
+            (root / "first-stage.local.json").write_text(json.dumps({"skillRoot": str(SCRIPTS.parent)}))
+            full = root / "regression" / "first-stage-results.json"
+            full.write_text("full report", encoding="utf-8")
+            with patch.object(sys, "argv", ["test_first_stage.py", "--target", str(root),
+                                            "--execute", "--case", "image"]):
+                self.assertEqual(acceptance.main(), 2)
+            result = root / "regression" / "first-stage-cases" / "image.json"
+            self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["scope"], "image")
+            self.assertEqual(full.read_text(encoding="utf-8"), "full report")
+
+
+class PostHireRoleTests(unittest.TestCase):
+    def test_basic_user_resolves_by_template_not_by_localized_name(self):
+        from connect_agent_dataverse import roles_to_assign
+
+        dataverse = Mock()
+        dataverse.get_all.side_effect = lambda query: (
+            [{"roleid": "basic", "name": "Basic ユーザー"}]
+            if "_roletemplateid_value eq 236750cd-45ae-4939-ab12-b24b920ced93" in query
+            else [{"roleid": "tools", "name": "Agent 365 Tools Role"}]
+            if "Agent 365 Tools Role" in query else [{"roleid": "reader", "name": "Reader"}]
+        )
+        self.assertEqual([row["roleid"] for row in roles_to_assign(dataverse, "root-bu", "Reader")],
+                         ["basic", "tools", "reader"])
 
 
 class PresenceTests(unittest.TestCase):

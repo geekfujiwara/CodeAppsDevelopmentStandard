@@ -43,6 +43,11 @@ class VersionBodyTests(unittest.TestCase):
 
         self.assertEqual(env_vars["IMAGE_MODEL_DEPLOYMENT"], "gpt-image-2")
 
+    def test_owner_uses_non_reserved_hosted_agent_environment_name(self) -> None:
+        env_vars = self.env_vars({"AGENT_OWNER_ID": "sample-owner"})
+        self.assertEqual(env_vars["TEAMMATE_OWNER_ID"], "sample-owner")
+        self.assertFalse(any(key.startswith(("AGENT_", "FOUNDRY_")) for key in env_vars))
+
     def test_image_deployment_is_omitted_when_unset(self) -> None:
         env_vars = self.env_vars({})
 
@@ -156,7 +161,7 @@ class FoundryRequestTests(unittest.TestCase):
             body = publish.build_publish_body("Teammate", [], "1.0.0", blueprint)
         response = Mock(ok=True, content=b"{}", status_code=200)
         response.json.return_value = {"teamsAppId": "app", "titleId": "title"}
-        with patch.object(publish.auth_helper, "get_token", return_value="test-token"):
+        with patch.object(publish.authentication(), "get_token", return_value="test-token"):
             with patch.object(publish.requests, "request", return_value=response) as request:
                 publish.foundry_request("POST", "https://example.com/agents/teammate/microsoft365/publish", body)
         self.assertEqual(request.call_args.kwargs["headers"]["Foundry-Features"], "DigitalWorker=V1Preview")
@@ -164,7 +169,7 @@ class FoundryRequestTests(unittest.TestCase):
 
     def test_request_errors_preserve_status_for_fail_closed_lookup(self) -> None:
         response = Mock(ok=False, status_code=403, text="denied")
-        with patch.object(publish.auth_helper, "get_token", return_value="test-token"):
+        with patch.object(publish.authentication(), "get_token", return_value="test-token"):
             with patch.object(publish.requests, "request", return_value=response):
                 with self.assertRaises(publish.FoundryRequestError) as caught:
                     publish.foundry_request("GET", "https://example.com/agents/teammate/versions")
@@ -186,8 +191,16 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         ))
         self.stack.enter_context(patch.object(publish, "load_env"))
         self.preflight = self.stack.enter_context(patch.object(publish, "preflight", return_value=[]))
+        auth = Mock()
+        self.stack.enter_context(patch.object(publish, "authentication", return_value=auth))
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        self.stack.enter_context(patch.object(publish, "monitoring_plan"))
         self.stack.enter_context(patch.object(publish, "enable_instance_identity"))
         self.roles = self.stack.enter_context(patch.object(publish, "grant_instance_roles"))
+        self.project_access = self.stack.enter_context(
+            patch.object(publish, "ensure_hosted_agent_project_access")
+        )
         self.evaluation = self.stack.enter_context(patch.object(publish, "configure_foundry_evaluation"))
         self.persist = self.stack.enter_context(patch.object(publish, "write_env_value"))
         self.stack.enter_context(patch.object(publish, "recycle_stale_sessions"))
@@ -224,11 +237,26 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
     def writes(self) -> list:
         return [call for call in self.request.call_args_list if call.args[0] != "GET"]
 
+    def test_monitor_only_repairs_telemetry_without_build_or_republication(self) -> None:
+        graph = publish.authentication().get_session.return_value
+        graph.get.return_value.json.return_value = {"id": "developer"}
+        with (
+            patch.dict(publish.os.environ, {"AGENT_OWNER_ID": "developer"}),
+            patch.object(publish, "project_managed_identity_principal_id", return_value="project-mi"),
+            patch.object(publish, "ensure_app_insights_connection") as repair,
+        ):
+            self.assertEqual(self.run_main("--monitor-only", "--execute"), 0)
+        repair.assert_called_once_with("project-mi", "", execute=True)
+        self.request.assert_not_called()
+        self.preflight.assert_not_called()
+        self.evaluation.assert_not_called()
+
     def test_normal_execution_always_creates_and_publishes_autopilot(self) -> None:
         self.assertEqual(self.run_main("--execute"), 0)
         receipt = json.loads((self.env_path.parent / "autopilot-publication.json").read_text(encoding="utf-8"))
         self.assertEqual(receipt["version"], "2")
         self.assertEqual(receipt["blueprintClientId"], self.BLUEPRINT)
+        self.project_access.assert_called_once_with()
         version_call, publish_call = self.writes()
         publish.assert_autopilot_version_body(version_call.args[2])
         publish.assert_autopilot_body(publish_call.args[2], self.BLUEPRINT)
@@ -293,6 +321,12 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
     def test_check_and_dry_run_never_write(self) -> None:
         self.assertEqual(self.run_main("--check"), 0)
         self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_check_requires_publish_metadata_before_build(self) -> None:
+        with patch.dict(publish.os.environ, {"DEVELOPER_NAME": ""}):
+            self.assertEqual(self.run_main("--check"), 1)
+
         self.assertEqual(self.writes(), [])
 
     def test_lookup_permission_failure_is_not_treated_as_first_deployment(self) -> None:
@@ -418,7 +452,7 @@ class PreflightLicenseTests(unittest.TestCase):
         response.text = ""
         response.json.return_value = payload or {}
         with patch.dict(publish.os.environ, {**BASE_ENV, "IMAGE_MODEL_DEPLOYMENT": "gpt-image-2"}, clear=True):
-            with patch.object(publish.auth_helper, "get_token", return_value="token"):
+            with patch.object(publish.authentication(), "get_token", return_value="token"):
                 with patch.object(publish.requests, "get", return_value=response):
                     publish.assert_image_deployment_exists()
 
@@ -462,9 +496,9 @@ class PreflightLicenseTests(unittest.TestCase):
         }
         with (
             patch.dict(publish.os.environ, env, clear=True),
-            patch.object(publish.auth_helper, "get_token", return_value="token"),
+            patch.object(publish.authentication(), "get_token", return_value="token"),
             patch.object(publish.requests, "get", return_value=arm_response),
-            patch.object(publish.auth_helper, "get_session", return_value=session),
+            patch.object(publish.authentication(), "get_session", return_value=session),
         ):
             publish.assert_model_deployment_exists(
                 "gpt-chat-existing",
@@ -477,6 +511,43 @@ class PreflightLicenseTests(unittest.TestCase):
         session.get.assert_called_once_with(
             "https://example.services.ai.azure.com/openai/v1/models", timeout=60
         )
+
+    def test_account_level_model_catalog_retries_transient_unauthorized(self) -> None:
+        arm_response = Mock(status_code=404, ok=False, text="")
+        denied = Mock(status_code=401, ok=False, text="transient")
+        accepted = Mock(status_code=200, ok=True, text="")
+        accepted.json.return_value = {
+            "data": [{
+                "id": "gpt-chat-existing",
+                "status": "succeeded",
+                "capabilities": {"inference": True, "chat_completion": True},
+            }]
+        }
+        session = Mock()
+        session.get.side_effect = [denied, accepted]
+        env = {
+            **BASE_ENV,
+            "FOUNDRY_PROJECT_ENDPOINT": (
+                "https://example.services.ai.azure.com/api/projects/project"
+            ),
+        }
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish.authentication(), "get_token", return_value="token"),
+            patch.object(publish.requests, "get", return_value=arm_response),
+            patch.object(publish.authentication(), "get_session", return_value=session),
+            patch.object(publish.time, "sleep") as sleep,
+        ):
+            publish.assert_model_deployment_exists(
+                "gpt-chat-existing",
+                label="Azure 主モデル",
+                expected_format="OpenAI",
+                guidance="existing deployment or model alias required",
+                allow_model_alias=True,
+            )
+
+        self.assertEqual(session.get.call_count, 2)
+        sleep.assert_called_once_with(5)
 
     def test_unset_deployment_skips_the_call(self) -> None:
         with patch.dict(publish.os.environ, BASE_ENV, clear=True):
@@ -522,7 +593,7 @@ class InstanceRoleTests(unittest.TestCase):
         )
         with (
             patch.dict(publish.os.environ, BASE_ENV, clear=True),
-            patch.object(publish.auth_helper, "get_token", return_value="token"),
+            patch.object(publish.authentication(), "get_token", return_value="token"),
             patch.object(publish.requests, "get", side_effect=definitions) as get,
             patch.object(publish.requests, "put", return_value=response) as put,
         ):
@@ -533,6 +604,87 @@ class InstanceRoleTests(unittest.TestCase):
         self.assertIn("roleName eq 'Azure AI User'", get.call_args_list[1].args[0])
         role_id = put.call_args.kwargs["json"]["properties"]["roleDefinitionId"]
         self.assertTrue(role_id.endswith("/roleDefinitions/legacy-user"))
+
+
+class ProjectRuntimeAccessTests(unittest.TestCase):
+    def test_project_identity_gets_platform_roles_before_hosted_agent_creation(self) -> None:
+        registry = "/subscriptions/test/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/acr"
+        with (
+            patch.dict(publish.os.environ, BASE_ENV, clear=True),
+            patch.object(publish, "project_managed_identity_principal_id", return_value="project-mi"),
+            patch.object(publish, "configured_registry_scope", return_value=registry),
+            patch.object(publish, "grant_role") as grant,
+            patch.object(publish, "ensure_app_insights_connection") as monitor,
+        ):
+            account = publish.account_scope()
+            self.assertEqual(publish.ensure_hosted_agent_project_access(), "project-mi")
+
+        grant.assert_any_call("project-mi", "Foundry User", account)
+        grant.assert_any_call("project-mi", "AcrPull", registry)
+        monitor.assert_called_once_with("project-mi", "")
+
+    def test_existing_api_key_telemetry_connection_is_converted_to_managed_identity(self) -> None:
+        project = "/subscriptions/test/providers/Microsoft.CognitiveServices/accounts/a/projects/p"
+        connection = {
+            "id": f"{project}/connections/telemetry",
+            "properties": {
+                "category": "AppInsights",
+                "authType": "ApiKey",
+                "isSharedToAll": False,
+                "isDefault": True,
+                "target": "/subscriptions/test/resourceGroups/rg/providers/Microsoft.Insights/components/insights",
+                "metadata": {"displayName": "telemetry"},
+            },
+        }
+        updated = {**connection, "properties": {**connection["properties"], "authType": "ProjectManagedIdentity"}}
+        arm = Mock()
+        arm.__enter__ = Mock(return_value=arm)
+        arm.__exit__ = Mock(return_value=False)
+        with (
+            patch.object(publish, "project_scope", return_value=project),
+            patch.object(publish, "select_connection", side_effect=[connection, updated]),
+            patch.object(publish.authentication(), "get_session", return_value=arm),
+            patch.object(publish.Destination, "from_component", return_value=(None, {"ConnectionString": "sample"})),
+            patch.object(publish.Destination, "from_project",
+                         return_value=Mock(component_id=connection["properties"]["target"])),
+            patch.object(publish, "grant_role") as grant,
+        ):
+            publish.ensure_app_insights_connection("project-mi")
+
+        body = arm.put.call_args.kwargs["json"]
+        self.assertEqual(body["properties"]["authType"], "ProjectManagedIdentity")
+        self.assertEqual(body["properties"]["target"], connection["properties"]["target"])
+        self.assertTrue(body["properties"]["isDefault"])
+        self.assertEqual(
+            [call.args for call in grant.call_args_list],
+            [
+                ("project-mi", role, connection["properties"]["target"])
+                for role in publish.FOUNDRY_MONITORING_ROLES
+            ],
+        )
+
+    def test_monitoring_create_requires_an_explicit_workspace_based_target_and_does_not_replace_other_connections(self):
+        project = "/subscriptions/test/providers/Microsoft.CognitiveServices/accounts/a/projects/p"
+        component = "/subscriptions/test/resourceGroups/rg/providers/Microsoft.Insights/components/sample"
+        arm = Mock()
+        with (
+            patch.object(publish, "select_connection", return_value=None),
+            patch.object(publish.Destination, "from_component",
+                         return_value=(None, {"ConnectionString": "sample"})) as resolve,
+        ):
+            with self.assertRaisesRegex(publish.PreflightError, "未接続"):
+                publish.monitoring_plan(arm, project, "")
+            arm.get.return_value.status_code = 200
+            with self.assertRaisesRegex(publish.PreflightError, "上書きしません"):
+                publish.monitoring_plan(arm, project, component)
+            arm.get.return_value.status_code = 404
+            action, resource, properties = publish.monitoring_plan(arm, project, component)
+        self.assertEqual(action, "create")
+        self.assertEqual(resource, f"{project}/connections/telemetry")
+        self.assertEqual(properties["target"], component)
+        self.assertFalse(properties["isSharedToAll"])
+        resolve.assert_called_once_with(arm, component)
+        arm.put.assert_not_called()
 
 
 class FoundryEvaluationAutoconfigurationTests(unittest.TestCase):
@@ -553,6 +705,22 @@ class FoundryEvaluationAutoconfigurationTests(unittest.TestCase):
         with patch.object(publish.subprocess, "run", return_value=Mock(returncode=1)):
             with self.assertRaises(publish.PreflightError):
                 publish.configure_foundry_evaluation(Path("publish.env"))
+
+    def test_evaluation_retries_only_project_identity_propagation(self) -> None:
+        transient = Mock(
+            returncode=1,
+            stdout="",
+            stderr="The project managed identity could not access the project: retry later",
+        )
+        succeeded = Mock(returncode=0, stdout="ok\n", stderr="")
+        with (
+            patch.object(publish.subprocess, "run", side_effect=[transient, succeeded]) as run,
+            patch.object(publish.time, "sleep") as sleep,
+        ):
+            publish.configure_foundry_evaluation(Path("publish.env"))
+
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(30)
 
 
 if __name__ == "__main__":

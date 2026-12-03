@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scaffold_ai_teammate.py"
 SKILL_ROOT = SCRIPT_PATH.parent.parent
@@ -206,6 +209,65 @@ class AcknowledgementPatchTests(unittest.TestCase):
     def test_a_changed_upstream_reports_failure_instead_of_silently_passing(self) -> None:
         applied, _ = self.patch("async def on_message(context):\n    return None\n")
         self.assertFalse(applied)
+
+
+class WelcomePatchTests(unittest.IsolatedAsyncioTestCase):
+    UPSTREAM = '''class Host:
+    def setup(self):
+        handler_config = {}
+
+        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            await context.send_activity("👋 **Hi there!** I'm **TeammateAgent**")
+
+        self.agent_app.conversation_update("membersAdded", **handler_config)(help_handler)
+        self.agent_app.message("/help", **handler_config)(help_handler)
+
+        @self.agent_app.activity("installationUpdate")
+        async def on_installation_update(context: TurnContext, _: TurnState) -> None:
+            action = context.activity.action
+            if action == "add":
+                await context.send_activity(
+                    "Thank you for hiring me! Looking forward to assisting you in "
+                    "your professional journey!"
+                )
+'''
+
+    async def test_hire_member_add_and_help_share_the_configured_greeting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            host.write_text(self.UPSTREAM, encoding="utf-8")
+            self.assertTrue(scaffold_ai_teammate.patch_welcome(host))
+            code = host.read_text(encoding="utf-8")
+            self.assertTrue(scaffold_ai_teammate.patch_welcome(host))
+            self.assertEqual(host.read_text(encoding="utf-8"), code)
+        handlers = {}
+
+        def capture(route, **_kwargs):
+            def register(handler):
+                handlers[route] = handler
+                return handler
+            return register
+
+        namespace = {"os": os, "TurnContext": object, "TurnState": object}
+        exec(compile(code, "host_agent_server.py", "exec"), namespace)
+        instance = namespace["Host"]()
+        instance.agent_app = SimpleNamespace(conversation_update=capture, message=capture, activity=capture)
+        instance.setup()
+        ctx = SimpleNamespace(activity=SimpleNamespace(action="add"), send_activity=AsyncMock())
+        with patch.dict(os.environ, {"TEAMMATE_WELCOME_MESSAGE": "こんにちは、サンプルです ✨"}):
+            for route in ("installationUpdate", "membersAdded", "/help"):
+                with self.subTest(route=route):
+                    ctx.send_activity.reset_mock()
+                    await handlers[route](ctx, None)
+                    ctx.send_activity.assert_awaited_once_with("こんにちは、サンプルです ✨")
+
+    def test_upstream_drift_is_not_patched_partially(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            source = self.UPSTREAM.replace("Thank you for hiring me!", "Welcome to the team.")
+            host.write_text(source, encoding="utf-8")
+            self.assertFalse(scaffold_ai_teammate.patch_welcome(host))
+            self.assertEqual(host.read_text(encoding="utf-8"), source)
 
 
 class ResolveBlocksTests(unittest.TestCase):

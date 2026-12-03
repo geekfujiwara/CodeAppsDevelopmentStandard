@@ -25,6 +25,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
+
+
 DEFAULT_EVALUATORS = (
     # Did the agent actually do what it was asked, using the tools correctly, without
     # inventing facts or producing harmful content?
@@ -76,6 +79,13 @@ def rule_id(agent_name: str) -> str:
     return f"{agent_name}-continuous-eval"
 
 
+def project_client(endpoint: str):
+    from azure.ai.projects import AIProjectClient
+    from auth_helper import get_credential
+
+    return AIProjectClient(endpoint=endpoint, credential=get_credential())
+
+
 def testing_criteria(evaluators: list[str], judge_deployment: str) -> list[dict[str, object]]:
     criteria: list[dict[str, object]] = []
     for name in evaluators:
@@ -91,11 +101,13 @@ def testing_criteria(evaluators: list[str], judge_deployment: str) -> list[dict[
 
 
 def run_check(
-    endpoint: str, agent_name: str, evaluators: list[str], max_hourly_runs: int, judge: str
+    endpoint: str, agent_name: str, evaluators: list[str], max_hourly_runs: int, judge: str, mode: str
 ) -> int:
-    from azure.ai.projects import AIProjectClient
-    from azure.identity import DefaultAzureCredential
-
+    if mode == "scheduled":
+        with project_client(endpoint) as foundry:
+            check_trace_schedule(foundry, agent_name)
+        print("  OK 対象エージェントの Foundry 日次トレース評価が有効です（スコアは未検証）。")
+        return 0
     print("== Foundry 継続評価の事前チェック ==")
     print(f"  プロジェクト : {endpoint}")
     print(f"  エージェント : {agent_name}")
@@ -104,11 +116,9 @@ def run_check(
     print(f"  判定モデル   : {judge}")
     print(f"  上限         : {max_hourly_runs} 実行/時")
 
-    with DefaultAzureCredential() as credential, AIProjectClient(
-        endpoint=endpoint, credential=credential
-    ) as project_client:
+    with project_client(endpoint) as foundry:
         try:
-            versions = list(project_client.agents.list_versions(agent_name=agent_name))
+            versions = list(foundry.agents.list_versions(agent_name=agent_name))
         except Exception as error:  # noqa: BLE001 - reported, not raised
             print(f"  NG エージェント定義を読めません: {error}", file=sys.stderr)
             return 2
@@ -119,7 +129,7 @@ def run_check(
 
         existing = None
         try:
-            existing = project_client.evaluation_rules.get(rule_id(agent_name))
+            existing = foundry.evaluation_rules.get(rule_id(agent_name))
         except Exception:  # noqa: BLE001 - absence is the normal first-run case
             pass
         print(
@@ -222,6 +232,16 @@ def create_trace_schedule(
     )
 
 
+def check_trace_schedule(foundry, agent_name: str) -> None:
+    schedule = foundry.beta.schedules.get(f"{agent_name}-trace-eval")
+    settings = schedule.as_dict()
+    trace = ((settings.get("task") or {}).get("evalRun") or {}).get("data_source") or {}
+    if (settings.get("enabled") is not True
+            or trace.get("type") != "azure_ai_trace_data_source_preview"
+            or (trace.get("trace_source") or {}).get("agent_name") != agent_name):
+        raise ValueError("The Foundry trace evaluation schedule is disabled or not bound to the selected agent.")
+
+
 def run_execute(
     endpoint: str,
     agent_name: str,
@@ -233,21 +253,14 @@ def run_execute(
     max_traces: int,
     window_days: int,
 ) -> int:
-    from azure.ai.projects import AIProjectClient
-    from azure.identity import DefaultAzureCredential
-
     print("== Foundry 評価を設定します ==")
-    with DefaultAzureCredential() as credential, AIProjectClient(
-        endpoint=endpoint, credential=credential
-    ) as project_client, project_client.get_openai_client() as openai_client:
+    with project_client(endpoint) as foundry, foundry.get_openai_client() as openai_client:
         eval_id = ensure_eval(openai_client, agent_name, evaluators, judge)
 
         used = mode
         if mode in ("auto", "continuous"):
             try:
-                rule = create_continuous_rule(
-                    project_client, agent_name, eval_id, max_hourly_runs
-                )
+                rule = create_continuous_rule(foundry, agent_name, eval_id, max_hourly_runs)
                 print(f"  継続評価ルール: {rule.id}")
                 used = "continuous"
             except Exception as error:  # noqa: BLE001 - inspected, then handled or re-raised
@@ -259,9 +272,8 @@ def run_execute(
                 used = "scheduled"
 
         if used == "scheduled":
-            schedule = create_trace_schedule(
-                project_client, agent_name, eval_id, hour, max_traces, window_days
-            )
+            schedule = create_trace_schedule(foundry, agent_name, eval_id, hour, max_traces, window_days)
+            check_trace_schedule(foundry, agent_name)
             schedule_id = getattr(schedule, "schedule_id", None) or getattr(schedule, "id", "")
             print(f"  トレース評価スケジュール: {schedule_id}（毎日 {hour}:00 UTC）")
 
@@ -323,6 +335,7 @@ def main() -> int:
 
     target = args.target.resolve()
     env = {**load_dotenv(args.env or (target / ".env")), **os.environ}
+    os.environ.update(env)
     endpoint = resolve(env, "FOUNDRY_PROJECT_ENDPOINT", "AZURE_AI_PROJECT_ENDPOINT")
     agent_name = args.agent_name.strip() or resolve(env, "AGENT_NAME")
     if not endpoint or not agent_name:
@@ -350,7 +363,7 @@ def main() -> int:
 
     try:
         if args.check:
-            return run_check(endpoint, agent_name, evaluators, args.max_hourly_runs, judge)
+            return run_check(endpoint, agent_name, evaluators, args.max_hourly_runs, judge, args.mode)
         return run_execute(
             endpoint,
             agent_name,

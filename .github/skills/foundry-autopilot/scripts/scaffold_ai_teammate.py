@@ -613,6 +613,48 @@ def patch_acknowledgement(path: Path) -> bool:
     return True
 
 
+WELCOME_HANDLERS = '''        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            name = os.getenv("TEAMMATE_DISPLAY_NAME", "").strip() or "AI チームメイト"
+            welcome = os.getenv("TEAMMATE_WELCOME_MESSAGE", "").strip() or (
+                f"こんにちは、{name}です。予定の調整、メール、資料作りをお手伝いします。"
+                "今日片づけたいことをひとつ教えてください。"
+            )
+            await context.send_activity(welcome)
+
+        self.agent_app.conversation_update("membersAdded", **handler_config)(help_handler)
+        self.agent_app.message("/help", **handler_config)(help_handler)
+'''
+WELCOME_ANCHOR = re.compile(
+    r"(?ms)^        async def help_handler\(context: TurnContext, _: TurnState\) -> None:\n"
+    r"(?:(?!^        self\.agent_app)[\s\S])*?Hi there!(?:(?!^        self\.agent_app)[\s\S])*?"
+    r'^        self\.agent_app\.conversation_update\("membersAdded", \*\*handler_config\)\(help_handler\)\n'
+    r'^        self\.agent_app\.message\("/help", \*\*handler_config\)\(help_handler\)\n'
+)
+HIRE_WELCOME_ANCHOR = re.compile(
+    r'(?m)^            if action == "add":\n'
+    r'                await context\.send_activity\(\n'
+    r'                    "Thank you for hiring me!.*\n'
+    r'                    "your professional journey!"\n'
+    r'                \)\n'
+)
+
+
+def patch_welcome(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    content = path.read_text(encoding="utf-8")
+    if "TEAMMATE_WELCOME_MESSAGE" in content and "await help_handler(context, _)" in content:
+        return True
+    patched, help_count = WELCOME_ANCHOR.subn(lambda _match: WELCOME_HANDLERS, content, count=1)
+    patched, hire_count = HIRE_WELCOME_ANCHOR.subn(
+        '            if action == "add":\n                await help_handler(context, _)\n', patched, count=1,
+    )
+    if not help_count or not hire_count:
+        return False
+    path.write_text(patched, encoding="utf-8", newline="\n")
+    return True
+
+
 # Upstream drops a turn whose text is empty, which is exactly what a file sent without a caption
 # looks like (B16), and pastes the raw exception into the chat, where the model later reads it
 # back as proof that a feature is broken (troubleshooting #80).
@@ -678,6 +720,40 @@ def patch_turn_handling(path: Path) -> bool:
         1,
     )
     path.write_text(patched, encoding="utf-8", newline="\n")
+    return True
+
+
+def patch_acceptance_trace(path: Path) -> bool:
+    content = path.read_text(encoding="utf-8")
+    if "Acceptance reply_submitted:" in content:
+        return True
+    edits = {
+        "from .incoming_files import has_files\n":
+            "from .incoming_files import has_files\nfrom .eval_turns import acceptance_marker\n",
+        "        async def on_message(context: TurnContext, _: TurnState) -> None:\n":
+            "        async def on_message(context: TurnContext, _: TurnState) -> None:\n"
+            "            marker = (acceptance_marker(context.activity.text or '')\n"
+            "                      if str(context.activity.channel_id).startswith('msteams') else None)\n"
+            "            failure_phase = 'processing_failed'\n"
+            "            if marker:\n"
+            '                logger.info("Acceptance received: %s", marker)\n',
+        '                logger.info("📨 %s", user_message)\n':
+            '                logger.debug("Activity message received")\n',
+        "                    await context.send_activity(_create_message_activity(response))\n":
+            "                    failure_phase = 'reply_failed'\n"
+            "                    await context.send_activity(_create_message_activity(response))\n"
+            "                    if marker:\n"
+            '                        logger.info("Acceptance reply_submitted: %s", marker)\n',
+        '                logger.exception("Error processing message")\n':
+            "                if marker:\n"
+            '                    logger.warning("Acceptance %s: %s", failure_phase, marker)\n'
+            '                logger.exception("Error processing message")\n',
+    }
+    if any(content.count(old) != 1 for old in edits):
+        return False
+    for old, new in edits.items():
+        content = content.replace(old, new, 1)
+    path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
 
@@ -923,7 +999,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     ignore_file = plan.target / ".gitignore"
     content = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
     entries = (".env", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
-               "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json")
+               "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
+               "regression/first-stage-cases/", "regression/first-stage-diagnostic.json")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
@@ -1007,11 +1084,15 @@ def scaffold_foundry_autopilot(
             '上流が変わった可能性があります。"Working on your request..." を手で '
             "acknowledge() 呼び出しに置き換えてください（→ references/progress-updates.md §7）。"
         )
+    if not patch_welcome(package_dir / "host_agent_server.py"):
+        raise ValueError("The upstream hire and /help greeting handlers changed; update their patch before deployment.")
     if not patch_turn_handling(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py の空メッセージ判定・例外表示を差し替えられませんでした。"
             "添付だけの発言が無視され、例外の中身がチャットに出ます（→ troubleshooting.md #84）。"
         )
+    if not patch_acceptance_trace(package_dir / "host_agent_server.py"):
+        raise ValueError("The upstream Teams message handler changed; update the acceptance trace patch.")
     if not patch_schedule_routes(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py に定期実行の受け口を足せませんでした。"

@@ -34,6 +34,7 @@ from microsoft_agents.hosting.core import Authorization, TurnContext
 from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools
 from .incoming_files import IncomingFiles, describe as describe_files
+from .model_provider import azure_account_origin
 from .usage import build_usage_tool, record_turn
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,8 @@ class TeammateAgent(AgentInterface):
             raise ValueError("COPILOT_MODEL_PROVIDER must be azure or anthropic")
         if self._model_provider == "anthropic" and not self._model_endpoint:
             raise ValueError("COPILOT_MODEL_ENDPOINT is required for the Anthropic provider")
+        self._native_endpoint = (azure_account_origin(self._project_endpoint, self._model_endpoint)
+                                 if self._model_provider == "azure" else "")
 
         self._instance_client_id = os.getenv("FOUNDRY_AGENT_DEFAULT_INSTANCE_CLIENT_ID")
         self._credential = (
@@ -315,6 +318,9 @@ class TeammateAgent(AgentInterface):
             message = f"{describe_files(files)}\n\n{message}"
         # A scheduled run arrives as an event; nobody is watching it happen.
         scheduled = getattr(activity, "type", "") == "event"
+        turn_tools = self._build_custom_tools(context, auth, auth_handler_name, scheduled=scheduled)
+        # A separate post's handler captures the exact content authorized in this activity.
+        revision = (activity.id or "") if any(t.name == "post_requester_notice" for t in turn_tools) else ""
         started = time.monotonic()
         answer = await self._brain.ask(
             conversation_id=conversation_id,
@@ -322,7 +328,8 @@ class TeammateAgent(AgentInterface):
             message=message,
             bearer_token=provider_token.token,
             mcp_servers=mcp_servers_from_responses_tools(tools),
-            tools=self._build_custom_tools(context, auth, auth_handler_name, scheduled=scheduled),
+            tools=turn_tools,
+            tool_revision=revision,
             on_progress=None if scheduled else (lambda text: context.send_activity(text)),
             channel=getattr(activity, "channel_id", "") or "",
             attachments=[item for f in files for item in f.sdk_attachments()],
@@ -337,15 +344,18 @@ class TeammateAgent(AgentInterface):
             tool_calls=self._brain.last_tool_calls,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
+        from .eval_turns import acceptance_marker, source_of
+
+        if marker := acceptance_marker(message):
+            logger.info("Acceptance turn completed: %s", marker)
         mirror = getattr(self, "_turn_mirror", None)
         if mirror is not None and mirror.enabled:
-            from .eval_turns import source_of
-
             # The hub row must not delay the answer; cleanup() waits for pending writes.
             task = asyncio.create_task(mirror.record(
                 query=message,
                 response=answer,
                 tool_calls=list(self._brain.last_tool_calls),
+                tool_success=list(self._brain.last_tool_success),
                 actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                 source=source_of(activity),
             ))
@@ -584,6 +594,16 @@ class TeammateAgent(AgentInterface):
         tools: list[Any] = [build_delivery_tool(graph_token=graph_token)]
         from . import reactions
 
+        if not scheduled and auth is not None and auth_handler_name:
+            from .teams_notice import build_requester_notice
+
+            notice = build_requester_notice(
+                context=context, graph_token=graph_token, owner=os.getenv("TEAMMATE_OWNER_ID", ""),
+                agent=os.getenv("AGENTIC_USER_ID", ""),
+            )
+            if notice is not None:
+                tools.append(notice)
+
         if reactions.enabled() and not scheduled:
             reaction_tool = reactions.build_reaction_tool(activity=context.activity, graph_token=graph_token)
             if reaction_tool is not None:
@@ -610,6 +630,22 @@ class TeammateAgent(AgentInterface):
             return (await self._credential.get_token(scope)).token
 
         caller_id = getattr(getattr(context.activity, "from_property", None), "aad_object_id", "") or ""
+        if self._native_endpoint:
+            from .native_foundry_tools import build_native_tools
+
+            async def model_token() -> str:
+                return await own_token(FOUNDRY_SCOPE)
+
+            async def send_document(filename: str, url: str) -> None:
+                await context.send_activity(Activity(type="message", text=f"[{filename}]({url})",
+                                                     text_format="markdown"))
+
+            requester = caller_id if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID") else ""
+            use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
+            tools += build_native_tools(endpoint=self._native_endpoint, model=self._deployment,
+                                        model_token=model_token, graph_token=graph_token, requester=requester,
+                                        on_document=send_document if use_chat else None)
+
         admins = {s.strip() for s in (os.getenv("USAGE_ADMIN_IDS") or "").split(",") if s.strip()}
         usage_tool = build_usage_tool(
             token_provider=own_token,

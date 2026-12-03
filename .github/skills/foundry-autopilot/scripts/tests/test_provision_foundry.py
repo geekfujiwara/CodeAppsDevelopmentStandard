@@ -119,8 +119,11 @@ class ProvisionFoundryTests(unittest.TestCase):
         roles = [item for item in template["resources"]
                  if item["type"] == "Microsoft.Authorization/roleAssignments"]
         self.assertEqual(len(roles), 4)
-        self.assertEqual(len(template["variables"]["monitoringRoles"]), 3)
-        self.assertIn("a97b65f3-24c7-4388-baec-2e87135dc908", json.dumps(roles))
+        self.assertEqual(len(template["variables"]["monitoringRoles"]), 4)
+        self.assertIn("acdd72a7-3385-48ef-bd42-f606fba81ae7",
+                      template["variables"]["monitoringRoles"])
+        self.assertIn("[parameters('ownerRoleDefinitionId')]", json.dumps(roles))
+        self.assertNotIn("a97b65f3-24c7-4388-baec-2e87135dc908", json.dumps(roles))
         self.assertNotIn("listKeys", json.dumps(template))
 
     def test_owned_foundation_can_be_redeployed_without_new_names(self):

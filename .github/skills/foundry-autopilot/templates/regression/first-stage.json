@@ -2,8 +2,13 @@
   "version": 1,
   "cases": [
     {
+      "id": "welcome",
+      "prompt": "/help",
+      "tools": []
+    },
+    {
       "id": "conversation",
-      "prompt": "初回受入テストです。自己紹介を一文で返してください。回答に識別子 {marker} を含めてください。",
+      "prompt": "初回受入テストです。親しみやすい一文で自己紹介して、絵文字を1つ添えてください。回答に識別子 {marker} を含めてください。",
       "tools": []
     },
     {
@@ -13,14 +18,15 @@
     },
     {
       "id": "news-web",
-      "prompt": "Web検索を実際に使い、今日のMicrosoftの公開ニュースを2件調べ、公開日と出典リンクを付けてください。識別子 {marker} を回答に含めてください。",
-      "tools": ["search|browse|web"],
-      "links": true
+      "prompt": "実際の Web 検索ツールで、直近7日間のMicrosoftの公開ニュースを2件調べ、公開日と公式の出典リンクを付けてください。識別子 {marker} を回答に含めてください。",
+      "tools": ["web_search|websearch"],
+      "links": true,
+      "minLinks": 2
     },
     {
       "id": "skills-document",
-      "prompt": "文書作成スキルを実際に読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
-      "tools": ["skill", "deliver_file|upload|create_file"],
+      "prompt": "文書作成スキルを実際に読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。ファイル名は {marker}.html とし、資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
+      "tools": ["skill", "web_search|websearch", "deliver_file|upload|create_file|create_html_document"],
       "document": true
     },
     {
@@ -31,10 +37,40 @@
       "image": true
     },
     {
+      "id": "dataverse",
+      "prompt": "Dataverse MCP を実際に使い、評価Hubの {prefix}_evalagent テーブルで {prefix}_agentkey が {agentKey} の1件を読み取ってください。この行の {prefix}_name と識別子 {marker} だけを回答し、更新や共有はしないでください。",
+      "tools": ["dataverse"]
+    },
+    {
+      "id": "skill-recommendation",
+      "prompt": "会議を終えたところです。話があちこちに飛んだので、決まったことを取りこぼしそうで少し困っています。私への返答に識別子 {marker} を添えてください。",
+      "tools": ["skill"]
+    },
+    {
+      "id": "internal-mail",
+      "prompt": "社内メールの受入です。あなたのメールツールを使って、私本人 {owner} だけに件名 {marker}、本文「受入テスト {mailCanary}」のメールを1通送信し、送信済みアイテムに残してください。宛先と本文は承認済みです。他の宛先、添付、共有は不要です。回答に {marker} を含めてください。",
+      "tools": ["mail", "send"]
+    },
+    {
+      "id": "mail-retrieve",
+      "prompt": "メールツールを実際に使い、あなた自身の送信済みアイテムから件名が正確に {mailSubject} のテストメール1通を取得してください。本文の「受入テスト」の後の文字列と、今回の識別子 {marker} だけを回答してください。送信・転送・変更はしません。",
+      "tools": ["listsent|searchmessages|getsent|listmessages|getmessage"]
+    },
+    {
+      "id": "owner-chat",
+      "prompt": "Teams チャット送信機能の受入です。私本人 {owner} とあなたの既存の1対1チャットだけに、下の本文を投稿ツールで1件送ってください。私が宛先と内容を承認します。通常の返事には送信結果だけを短く書いてください。\n別投稿：「通知 {marker}」",
+      "tools": ["post_requester_notice"]
+    },
+    {
       "id": "schedule",
       "prompt": "識別子 {marker} の初回受入テストです。今から2分後に一度だけ、この会話に最新の公開ニュースを1件、Web検索した出典リンク付きで届けてください。定期実行を登録してください。予定のタイトルと実行時の依頼文にも識別子 {marker} を入れてください。これは登録の承認も含みます。",
       "tools": ["create_schedule"],
       "schedule": true
+    },
+    {
+      "id": "routine",
+      "prompt": "テスト用ルーティン {marker} を毎日 {routineTime}（{routineZone}、初回 {routineDate}）に登録してください。依頼文は「このチャットにテスト通知を1回返信する」とし、宛先はこの会話だけです。登録を承認します。今すぐは配信せず、タイトルと「毎日」と次の実行時刻を回答してください。",
+      "tools": ["create_schedule"]
     }
   ]
 }

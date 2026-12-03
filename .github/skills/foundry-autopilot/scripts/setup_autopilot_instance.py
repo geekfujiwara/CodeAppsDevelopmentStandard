@@ -111,8 +111,9 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     role = (["--existing-role", env["DATAVERSE_EXISTING_ROLE"]] if env.get("DATAVERSE_EXISTING_ROLE") else
             ["--role-name", f"{display} Reader", "--read-prefix", env.get("DATAVERSE_READ_PREFIX") or prefix])
     steps = [
-        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
-        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--instance-id", instance_app_id,
+        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
+         "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
+        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path), "--instance-id", instance_app_id,
          "--resource-app-id", DATAVERSE_APP_ID, "--scopes", DATAVERSE_SCOPES],
         [py, str(SCRIPTS / "connect_agent_dataverse.py"), "--env-id", env_id, "--agent-user-id", user["id"],
          "--instance-app-id", instance_app_id, "--client-name", user.get("displayName") or display,
@@ -122,7 +123,8 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     ]
     photo = env_path.parent / "assets" / "profile.png"
     if photo.is_file():
-        steps.append([py, str(SCRIPTS / "set_agent_user_photo.py"), "--upn", user["userPrincipalName"], "--icon", str(photo)])
+        steps.append([py, str(SCRIPTS / "set_agent_user_photo.py"), "--env", str(env_path),
+                      "--upn", user["userPrincipalName"], "--icon", str(photo)])
     return steps
 
 
@@ -161,7 +163,7 @@ def main() -> int:
     for step in steps:
         print(f"\n== {Path(step[1]).name}")
         result = subprocess.run(step, cwd=str(SCRIPTS.parents[3]))
-        if result.returncode not in (0, 3):
+        if result.returncode != 0:
             print(f"FAILED ({result.returncode}). Fix the error above and re-run; every step is idempotent.", file=sys.stderr)
             return result.returncode
     print("\nDone. Next: send the teammate one Teams message, then run_regression_tests.py --check --execute")

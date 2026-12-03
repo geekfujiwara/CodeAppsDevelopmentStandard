@@ -2553,3 +2553,86 @@ runtime instance には project と画像 API の account の両 scope へ `Foun
 **対処（恒久対策済み）**: Autopilot は `skill` と `task_complete` の安全な
 built-in、全 MCP、turn ごとの custom tools だけを `available_tools` に列挙する。
 shell / edit / write の wildcard は使わず、system message は `customize` で SDK の既定ガードを保持する。
+
+## 105. 発行と採用は成功したが、Foundry のトレース評価が表示されない
+
+Application Insights の接続、ワークスペースへの取り込み、日次評価の設定、実際の評価スコアを分ける。
+`--monitor-only` で対象 project の `AppInsights` 接続先を確認し、`setup_foundry_evaluation.py --check --mode scheduled`
+で対象 agent の日次評価を読み戻す。スコアは実トラフィックと次回の実行が必要。
+`Workspace not found` なら別の CLI ログインを試す前に SDK が共通 `auth_helper` の資格情報を使っているか確認する。
+ACR からの pull は agent user ではなく project MI。ACI/ACR/監視の 403 は対象リソースごとに切り分ける。
+発行スクリプトは project MI に実際の ACR と Application Insights のスコープだけで必要なロールを付与する。
+
+## 106. ローカライズ済み Dataverse で `Basic User` が見つからない
+
+表示名で検索せず、[環境間で一定のロールテンプレート ID](https://learn.microsoft.com/power-apps/developer/data-platform/security-roles)
+を使う。`connect_agent_dataverse.py` は systemuser の所属 BU 内でテンプレートを解決する。
+インスタンスの委任同意、systemuser、許可 MCP クライアント、Reader ロール、Hub の書き込み用 MI を区別する。
+
+## 107. Graph は受付するが、モデルが `reasoning.effort` を拒否する
+
+ARM モデル配備一覧だけでなく、対象 account の `/openai/v1/models` に固定名が表示されるか、
+同じモデル・Copilot SDK のプロバイダーで実推論できるかを確認する。アカウントレベルのエイリアスは
+ARM deployment ではない場合がある。対応するアカウント経由で実推論が通ったときだけ
+`COPILOT_MODEL_ENDPOINT` に HTTPS account origin を指定する。モデルを黙って変更しない。
+Web 検索・隔離コード実行にも同じ区別を適用し、MCP 一覧だけで「利用可」と判定しない。
+
+## 108. 画像や表の装飾で、Teams と Hub の照合がずれる
+
+HTML タグと Markdown の装飾を正規化するが、候補時刻、出典、文中の値は落とさない。
+画像を生成したという返答ではなく、同じ発信者・同じターンの画像バイトをデコードする。
+ケース単体の成功は全体 E2E を上書きしない。
+
+## 109. 組織内リンクを発行できても、受取人が OneDrive の成果物を開けない
+
+本人には `createLink(scope=users)` と `/shares/{token}/permission/grant` でリンク自体への read を与え、
+permission を読み戻す。リンクはモデルに書き直させず、Teams へ原文のまま投稿する。
+受取側 Graph が `403` のときは匿名リンクや権限の拡大をしない。承認済みの統合 Work IQ が使える場合は、
+受取人の委任かつ同じ Teams リンクで `fetch` の共有範囲、`fetch_blob` の HTML 実バイトを照合する。
+Graph 直接読み取り、Work IQ の読み取り、Teams UI での手動確認は別の実測として記録する。
+
+## 110. 既存 Teams チャットで受入テスト時だけ挨拶が二重に届く
+
+`POST /chats` を毎回実行するとメンバー追加イベントと `/help` の応答が重なる場合がある。
+`Acceptance.connect` で参加者2人を照合し、既存の 1 対 1 を再利用する。合格条件を「どちらか1件」に緩めない。
+
+## 111. Teams と Application Insights で拾う識別子が一致しない
+
+会議の取消やメール取得は今回の印と過去に作った対象の印を同じ依頼に含める。
+`Acceptance.case` は今回の印を最初に置く。過去の印で Hub や App Insights を代用しない。
+
+## 112. 既存 Autopilot の監視と実 Teams による復旧
+
+1. 動かない対象で `.env` の project／開発者／採用ユーザーを固定する。
+   同じ承認済みの認証キャッシュを使い、別アカウントや全テナントの権限追加で回避しない。
+2. 監視を計画し、必要なら対象 project の接続だけを修復する。未接続なら承認済みの
+   workspace ベース Application Insights を `--insights-resource-id` で指定する。
+   候補が無い場合は [Foundry のトレース設定](https://learn.microsoft.com/azure/foundry/observability/how-to/trace-agent-setup)
+   に従って対象リソースを用意する。既存の他接続・ネットワーク・M365 公開状態は変更しない。
+
+   ```powershell
+   $skill = '.\.github\skills\foundry-autopilot\scripts'
+   python "$skill\publish_foundry_autopilot.py" --env .env --monitor-only
+   # 接続先確認と変更承認の後だけ。未接続なら上と同じ --insights-resource-id を付ける。
+   python "$skill\publish_foundry_autopilot.py" --env .env --monitor-only --execute
+   python "$skill\test_first_stage.py" --target . --env .env --diagnose --execute --timeout 180
+   ```
+
+3. `regression/first-stage-diagnostic.json` の同一識別子で境界を判断する。診断は Hub が止まっていても
+   実行できる。Graph 受付は副作用のないテスト文1件だけ。保存するのは状態・識別子・件数で、トークンや本文は残さない。
+   同じ `OperationId` まで取得できた場合は、既知のモデルパラメーター拒否、委任同意、タイムアウト等の分類を
+   `failureSignals` に残す。該当分類がないときは推測せず、承認済みの Foundry Traces で調べる。
+
+   | 診断 | 次に確認する箇所 |
+   |---|---|
+   | `graph-post-not-verified` | `/me`、対象の1対1、Graph 委任。403 は [M365 の境界](../../admin/references/m365-tenant-api.md#autopilot-の-teams-受入と-work-iq)を確認 |
+   | `no-correlated-runtime-evidence` / `telemetry-not-correlated` | 接続、Log Analytics 読み取り権、取り込み遅延、採用とインスタンス同意、チャネルと Activity Protocol。旧コンテナーに相関ログが無いこともある。「届かなかった」と断定しない |
+   | `runtime-received-without-completion` / `turn-processing-failed` | 同一ターンの Foundry Traces でモデル経路・トークン交換・ツールエラーを切り分ける |
+   | `reply-submission-failed` / `final-teams-reply-not-verified` | 接続／Bot Service の認可、返信 ID、送信者とチャットを分けて確認 |
+   | `verified` | 疎通のみ。成果物・ツール・ルーティンの合格ではない |
+
+4. 原因に必要な設定またはコードだけを修正する。検証済み Agent template のコード更新には
+   `--check` → `--execute --container-only --confirm-existing-template` を使い、初回発行・通常 Registry 行の修復には使わない。
+   新版を作っても会話は旧版に固定されることがある。セッション版・時刻・同じ1対1と合成識別子を照合し、
+   実業務チャットやスケジュールのセッションは一括削除しない。
+   診断 → `--case <ID>` → 全受入の順で再検証し、診断や個別ケースだけで全体を合格にしない。

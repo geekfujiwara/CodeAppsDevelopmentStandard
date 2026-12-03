@@ -49,6 +49,18 @@ python .github/skills/admin/scripts/manage_m365_users.py account `
 新規ユーザーの一時パスワードは引数やファイルへ書かず、実行プロセスの
 `M365_NEW_USER_PASSWORD` 環境変数からだけ渡す。出力・plan 表示では必ず伏せる。
 
+## Autopilot の Teams 受入と Work IQ
+
+- Agent template の承認・採用、対象 agent user の親 Blueprint とライセンス、実行インスタンスの同意を別々に確認する。
+  Registry の通常行を無応答対策で削除または Block しない。
+- [Teams Graph の投稿](https://learn.microsoft.com/graph/api/chat-post-messages?view=graph-rest-1.0)は認証済み開発者本人の委任だけを使い、
+  採用済みエージェントとの1対1に限定する。テスト用クライアントを追加する場合は本人のみに割り当て、
+  読み取りと送信に必要なスコープだけを承認する。Graph 201 はエージェントの処理成功ではない。
+- Work IQ 第一者サービスプリンシパルの有効化、Foundry の委任接続、実ツール出力は別の証拠。
+  [Agents → Tools → Work IQ MCP → Policy](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)
+  はテナント全体への設定。読取受入のために mutations を有効化せず、画面や権限が無い場合は未確認で記録する。
+  推測した private API は使わない。技術的な切り分けは [Autopilot の復旧手順](../../foundry-autopilot/references/troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使う。
+
 ## M365 Agents 管理センターの観測結果
 
 2026-09-11、`https://admin.cloud.microsoft/?#/agents/`、admin-main build `2026.9.3.7` で

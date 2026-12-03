@@ -92,6 +92,7 @@ class CopilotBrain:
         # which would otherwise deadlock waiting for idle.
         self._lock = asyncio.Lock()
         self.last_tool_calls: list[str] = []
+        self.last_tool_success: list[bool | None] = []
         # Summed per turn from assistant.usage; one turn makes several model calls.
         self.last_usage: dict[str, Any] = {}
         # Read by the hooks at call time, so a new fence per turn needs no new session.
@@ -125,6 +126,7 @@ class CopilotBrain:
         channel: str = "",
         attachments: list[dict[str, Any]] | None = None,
         external: Sequence[tuple[str, str]] = (),
+        tool_revision: str = "",
     ) -> str:
         async with self._lock:
             self._fence = UntrustedContent()
@@ -135,8 +137,10 @@ class CopilotBrain:
                 bearer_token=bearer_token,
                 mcp_servers=mcp_servers,
                 tools=tools,
+                tool_revision=tool_revision,
             )
             self.last_tool_calls = []
+            self.last_tool_success = []
             self.last_usage = {}
             prompt = self._fence.frame(message)
             # Text from outside (a mail body) goes after the request, inside this turn's fence.
@@ -168,6 +172,7 @@ class CopilotBrain:
         bearer_token: str,
         mcp_servers: dict[str, dict[str, Any]],
         tools: Sequence[Any] = (),
+        tool_revision: str = "",
     ):
         if self._client is None:
             self._client = CopilotClient()
@@ -210,6 +215,7 @@ class CopilotBrain:
             instructions,
             mcp_servers,
             [getattr(tool, "name", "") for tool in custom_tools],
+            tool_revision,
         )
         cached = self._sessions.get(conversation_id)
         if cached is not None and cached[1] == fingerprint:
@@ -270,6 +276,7 @@ class CopilotBrain:
 
         unsubscribe = session.on(_on_event)
         answer = ""
+        pending_tools: dict[str, int] = {}
         try:
             await session.send(message, attachments=attachments or None)
             while True:
@@ -281,9 +288,15 @@ class CopilotBrain:
                     await reporter.send(getattr(event.data, "intent", "") or "")
                 elif event.type == SessionEventType.TOOL_EXECUTION_START:
                     name = getattr(event.data, "tool_name", "") or "(unknown)"
+                    pending_tools[event.data.tool_call_id] = len(self.last_tool_calls)
                     self.last_tool_calls.append(name)
+                    self.last_tool_success.append(None)
                     logger.info("Copilot SDK tool: %s", name)
                     await reporter.send(_describe_tool_call(event.data))
+                elif event.type == SessionEventType.TOOL_EXECUTION_COMPLETE:
+                    index = pending_tools.pop(event.data.tool_call_id, None)
+                    if index is not None:
+                        self.last_tool_success[index] = event.data.success
                 elif event.type == SessionEventType.ASSISTANT_USAGE:
                     _add_usage(self.last_usage, event.data)
                 elif event.type in (SessionEventType.SESSION_IDLE, SessionEventType.ASSISTANT_IDLE):
@@ -425,8 +438,9 @@ def _fingerprint(
     instructions: str,
     mcp_servers: dict[str, dict[str, Any]],
     tool_names: list[str],
+    tool_revision: str = "",
 ) -> str:
     payload = json.dumps(
-        [bearer_token, instructions, mcp_servers, sorted(tool_names)], sort_keys=True, default=str
+        [bearer_token, instructions, mcp_servers, sorted(tool_names), tool_revision], sort_keys=True, default=str
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

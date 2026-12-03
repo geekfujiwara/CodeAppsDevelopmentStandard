@@ -20,6 +20,12 @@ Foundry モデルを Code Apps の機能として構築する場合は、[E2E �
 デプロイ済み Code Apps の操作から実推論・応答表示まで確認する。DLP は接続拒否が発生した場合だけ診断し、
 分類変更は必要な管理者承認を得た範囲に限る。
 
+Autopilot の場合、[Foundry のサーバー側トレース](https://learn.microsoft.com/azure/foundry/observability/how-to/trace-agent-setup)は
+project に workspace ベース Application Insights を接続して有効化する。
+project MI の取り込み権限、実行者の Log Analytics 読み取り権限、日次評価の有効化を分ける。
+既存 project では [監視のみの計画・修復と相関テスト](../../foundry-autopilot/references/troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使い、
+監視接続の作成成功だけで Teams が動いたとしない。
+
 ## 1. Foundry Agent Service の全体像
 
 エージェント = **モデル + 指示(instructions) + ツール(tools)**。Foundry Agent Service はマネージド基盤。

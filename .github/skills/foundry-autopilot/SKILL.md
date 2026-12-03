@@ -165,7 +165,9 @@ triggers:
 
 回答を [設定例](references/scaffold-decisions.example.json) の JSON にエージェントが保存し、
 [run_first_stage.py](scripts/run_first_stage.py) から開始する。通常実行はデプロイまで進み、
-`--plan` だけが変更なし。承認・採用後は `--resume` で続ける。
+`--plan` だけが変更なし。初回から Application Insights を接続し、承認・採用後は `--resume` で
+Graph の Teams 疎通・同一ターンのログ照合から全受入に進む。
+既存 Autopilot が応答しない場合は [監視と実 Teams の復旧手順](references/troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使う。
 新規公開基盤は [provision_foundry.py](scripts/provision_foundry.py) と同梱 ARM テンプレートで準備し、
 VNet・Firewall・Private DNS の構築を初回の前提にしない。既存基盤の暗黙的な流用はせず、
 上記 `foundryProject` の明示指定がある場合だけ API read-back 付きで再利用する。
@@ -307,7 +309,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [provision_foundry.py](scripts/provision_foundry.py) | 新規公開・Entra 認証の Foundry / project / ACR / 監視・RBAC を同梱 ARM テンプレートから作成。所有タグ・設定を再確認し、実応答の endpoint を保存。`--execute` なしは読み取りのみ | 0〜3 |
 | [prepare_first_stage.py](scripts/prepare_first_stage.py) | 共通認証と環境のメタデータ探索。新規基盤では `--new-foundation`、既存 Foundry project の明示選択では対象 account だけを探索して既存 model deployment を検証する | 0〜3 |
 | [build_autopilot_image.py](scripts/build_autopilot_image.py) | 共通認証の ACR Tasks ビルド。別の Azure CLI ログインを増やさず、指定タグの digest を確認する | 6 |
-| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
+| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・実成果物・Logic App・Hub・App Insights を照合する。`--diagnose` は Hub 不要の 1 ターン疎通、`--case` は個別受入 | 13 |
+| [configure_work_iq.py](scripts/configure_work_iq.py) | 必要な案件のみ、統合 Work IQ の Foundry 委任接続と読み取り専用 toolbox を照合する。テナント ポリシーは変更しない | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の 9 テーブル（`evalagent`/`evalturn`/`evalrule`/`evalresult`/`evaljob`/`evaltestrun`/`evaltestresult`/`skill`/`aiteammatefeedback`）を `PUBLISHER_PREFIX` で冪等作成・列補完し、自分のチームメイト行を登録する。`--check` は作成せず不足だけ列挙する | 3・6 |
@@ -327,11 +330,12 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [connect_agent_dataverse.py](scripts/connect_agent_dataverse.py) | エージェンティック ユーザーを Dataverse 環境に追加し、許可 MCP クライアントに登録し、**読み取り専用ロール**（検索＋指定接頭辞のテーブルの Read）を作って割り当てる。`--check` あり（troubleshooting.md #85） | 11 |
 | [set_agent_user_photo.py](scripts/set_agent_user_photo.py) | エージェンティック ユーザーにプロフィール写真を設定 | 12 |
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
-| [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
+| [query_agent_logs.py](scripts/query_agent_logs.py) | 自己ホストの既存ログを絞り込む補助。Autopilot は `test_first_stage.py --diagnose` で共通認証による相関クエリを実行する | 全般 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。`SCHEDULE_ENABLED=true` なら Invocations を公開する（troubleshooting.md #89） | 6・10 |
+| `publish_foundry_autopilot.py --monitor-only` | 既存 project の Application Insights 接続と workspace を確認。承認済みの接続先だけ `--execute` で修復し、コンテナー・M365・セッションは変更しない | 13 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
 | [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（委任スコープ〔リアクションの `ChatMessage.Send` 含む〕・Dataverse 接続・評価ハブのアプリケーション ユーザーとマスター行・顔写真）。既定は計画表示、`--execute` で適用（foundry-autopilot.md §6） | 11 |
 | [generate_profile_image.py](scripts/generate_profile_image.py) | AskUserQuestion で「説明から生成」を選んだプロフィール画像を、テナントの画像モデルで描いて `assets/profile.png` に書く | 12 |

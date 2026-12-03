@@ -61,11 +61,14 @@ python .github\skills\foundry-autopilot\scripts\run_first_stage.py `
    `power.config.json` を持ち込んだ場合も対象環境を照合する。
 5. 画像生成を許可した場合は画像モデルを準備する。発行前チェック後にコンテナーをビルドし、
    `publish_foundry_autopilot.py` で `digital_worker_type=m365` の hosted agent を発行する。
+   発行前に Application Insights の接続先とワークスペースを確認し、接続の認証と project MI の RBAC を整える。
+   日次トレース評価とアプリの相関ログは別工程として読み戻す。
    通常 Agent・共有 bot・自己ホストへのフォールバックは禁止。
 
-既存 Azure 基盤の流用オプションは設けない。同じ bootstrap が今回作成した資産だけは、
-中断からの再実行・コード更新の対象にでき、他の既存資産を取り込まない。
-既存 RG を選択してもその中の既存資産は再利用しない。新規 RG と同名の他者所有 RG は拒否する。
+新規基盤では同じ bootstrap が今回作成した資産だけを再実行・コード更新の対象にする。
+既存 RG を選択してもその中の未承認資産は再利用しない。新規 RG と同名の他者所有 RG は拒否する。
+明示的に既存 project を選んだ場合は、既存の監視接続を再利用する。未接続の場合は承認済みの
+workspace ベース Application Insights を `FOUNDRY_INSIGHTS_RESOURCE_ID` で指定する。
 同じ所有タグでも非公開化・キー認証有効化などの設定変更は上書きせず停止する。
 作成・読戻しに失敗したらエラーと対象工程を報告し、Policy の緩和、別ログイン、別 hosting は試さない。
 新規リソース作成と RBAC 割当には対象スコープの権限が必要。Contributor 単独ではロール割当できない。
@@ -104,6 +107,8 @@ Foundry アカウント／プロジェクト／ACR は作成しない。
 VS Code 統合ブラウザで、M365 Requests の対象行の **Type = Agent template**、
 Publish、Teams **Agents for your team** の採用を確認する。
 採用された agent user に **Microsoft 365 Frontier for Autopilot** を割り当てる。
+採用時に付与済みなら重複付与しない。対象ユーザーの割り当て状態を確認し、
+`identityParentId` の agent identity が発行記録の `blueprintClientId` と一致することを Graph で読み戻す。
 通常 Registry 行や HTTP 200 からこれらを推測しない。private API の二重 hash 承認も維持する。
 
 観測結果を Git 除外の `autopilot-approval.json` に記録する。
@@ -131,26 +136,50 @@ Publish、Teams **Agents for your team** の採用を確認する。
 python C:\work\teammate\scripts\run_first_stage.py --target C:\work\teammate --resume
 ```
 
-`--resume` は公開済みのテンプレートを再発行しない。
-採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Logic App を設定し、
-次のケースを **Teams Graph API** で実施する。Bot endpoint への偽 Activity、
-Foundry への直接ターン、評価キューだけの実行で代替しない。
+`--resume` は公開済みのテンプレートを再発行しない。採用後の委任スコープ、Dataverse、Hub、写真を設定し、
+まず `--diagnose` で Graph から 1 ターン実送信し、同じ返信と Application Insights を照合する。
+疎通後に Logic App を設定し、**Teams Graph API** で全ケースを実行する。
+Bot endpoint への偽 Activity、Foundry への直接ターン、評価キューだけの実行で代替しない。
+
+挨拶は `TEAMMATE_WELCOME_MESSAGE` で設定し、採用・メンバー追加・`/help` で同じ文を使う。
+既存チャットの `/help` と新規採用イベントは別々の観測。採用済みインスタンスを作り直さない。
+既存の 1 対 1 チャットは参加者2人を照合して再利用する。毎回 `POST /chats` を呼ぶと、
+メンバー追加の挨拶と `/help` が同時に届くことがある。
+
+障害時は [復旧手順](troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使う。
+`--case <ID>` で失敗したケースだけを再実行し、最後に `--case` なしで全ケースを通す。
 
 | ケース | 合格根拠 |
 |---|---|
+| 挨拶（`welcome`） | `/help` に対し、同じ認証済みチャットに設定済みの挨拶が1件届く |
 | 通常会話 | owner と採用済み agent user の1対1チャットに送信し、その agent user から最終返信が届く |
-| Work IQ・会議調整 | Calendar で候補を検索し、owner だけを招待するテスト会議を作成。owner の予定表で件名・主催者・開始終了を照合し、会話で取り消した結果まで確認 |
+| 会議調整（`workiq-calendar`） | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。実際の予定で件名・主催者・30分・参加者を照合し、取り消しまで確認 |
 | ニュース・Web 検索 | 実際の検索ツール呼び出しと出典リンク |
-| スキル・資料・OneDrive | スキルと作成／配信ツールの呼び出し、共有先が実ファイル、組織内で匿名リンクなし、取得した HTML の今回の識別子・見出し・比較表・CSS・viewport・出典リンク |
-| 画像（許可時のみ） | 実際の画像ツール呼び出しと Teams への画像到着 |
+| スキル・資料・OneDrive（`skills-document`） | スキルと作成・配信ツールの成功。実 Teams で届いたリンクを受取人として開き、共有範囲と実 HTML の識別子・見出し・比較表・CSS・viewport・出典を照合 |
+| スキル提案（`skill-recommendation`） | 困りごとに合う提案、依頼前は読み取り・提案に留める。同じスキルの Hub 同期を確認 |
+| 画像（許可時のみ） | 成功した画像ツールに対応する Teams 画像のバイトを実際にデコードする |
+| Dataverse | 成功した MCP と、別に読んだ Hub マスター行の名前が一致する |
+| メール送信・取得（`internal-mail` / `mail-retrieve`） | 開発者の受信箱で差出人、件名、宛先を照合。エージェントの送信済みアイテムからその一通をツールで取得し、本文の照合値を確認 |
+| Teams 別投稿（`owner-chat`） | 既存の同じ2人のチャットに、本人が指定した本文の独立投稿が1件届く。通常の返事は代用しない |
 | 定期実行 | 1回だけの予定を会話で登録し、Logic App 自身の trigger を実行。成功した run と同じ識別子の schedule ログ・Teams 返信を確認 |
+| 日次ルーティン（`routine`） | 初回時刻まで余裕のあるテスト用日次登録を一覧で確認し、固有名を指定して削除。一覧から消えたことまで確認 |
 | プレゼンス | agent user の Graph presence が Available / Busy / DoNotDisturb |
 | Hub 接続 | 同じ agentkey のマスター行・スキル同期と、**今回の識別子を含む query・response・toolcalls** を照合 |
 
+ツールの開始でなく成功イベントを取り、Graph の受付・コンテナー到達・ツール完了・Teams 最終返信を分ける。
 進捗通知、空の最終返信、過去の会話ログ、Logic App の HTTP 202 だけでは合格にしない。
 Graph チャットは通常の委任アクセスを使い、移行専用アプリ権限を流用しない。
-必要な Graph 権限がクライアントに無ければ同意／対応する認証クライアントの準備待ちとして止める。
+共通認証クライアントに必要な Graph 権限がないときは、開発者本人に割り当てた承認済み単一テナント アプリを
+`TEAMS_E2E_GRAPH_CLIENT_ID` で指定し、本人のブラウザー認証を完了する。
+疎通は `User.Read`、`Chat.Read`、`ChatMessage.Send`（初回チャット作成のみ `Chat.Create`）。
+全受入では `Calendars.ReadBasic`、`Mail.ReadBasic`、`Presence.Read.All` と、Graph で共有リンクを検証する場合の
+`Files.ReadWrite` を使う。ディレクトリ照合は既存の共通クライアントのため、テスト用アプリに管理権限を加えない。
 API による agent user 宛てのメッセージが当該テナントで実際の応答を起動しない場合も未測定で止める。
+
+統合 Work IQ を求められた場合は `.env` に `WORK_IQ_ACCEPTANCE=true` を設定し、
+[統合 Work IQ の接続](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を先に確認する。
+受取人本人の委任で `fetch` のメールと `fetch_blob` の OneDrive 実バイトを検証する。
+これは統合 Work IQ の読み取りの証跡であり、M365 管理ポリシーの変更や書き込みの成功を示さない。
 
 HTML の自動検査は構造・スタイルの存在を確認するもので、ブラウザ表示の美観の実測ではない。
 外部参加者との日程交渉や、第三者の承認まではこのテストで代行しない。
@@ -158,6 +187,7 @@ HTML の見た目や外部との交渉を試したと報告するには別途そ
 Foundry の日次評価の構成確認と、将来の実スコア到着も別の事実として扱う。
 
 結果は Git 除外の `regression/first-stage-results.json` に残す。
+個別結果は `regression/first-stage-cases/`、疎通とログの分類は `regression/first-stage-diagnostic.json` に分かれ、全体結果を上書きしない。
 全必須ケース成功後、不変条件チェックと Foundry 評価の設定チェックが成功して初めて
 `first-stage-state.json` が `passed` になる。終了コード2は未測定／未完了で green ではない。
 テストで作成する資料と1回限りの配信は owner のチャットに限定し、報告の識別子から追跡できるよう残す。
@@ -165,3 +195,4 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 
 生成されたランナーは `first-stage.local.json` のスキル配置を参照する。
 プロジェクト移動時は同じ版のスキルを配置してこのローカル参照を更新する。
+既存プロジェクトでケースを更新するときは、標準のランナーとケース定義を同じ版でそろえる。

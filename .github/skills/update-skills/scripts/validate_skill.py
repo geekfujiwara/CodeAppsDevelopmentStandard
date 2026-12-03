@@ -75,6 +75,7 @@ ALLOWLIST = {
     "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d",  # Azure Databricks 第一者 resource app ID（全テナント共通）
     "a97b65f3-24c7-4388-baec-2e87135dc908",  # Azure 組み込みロール Cognitive Services User のロール定義 ID（固定）
     "7f951dda-4ed3-4680-a7ca-43fe172d538d",  # Azure built-in AcrPull
+    "acdd72a7-3385-48ef-bd42-f606fba81ae7",  # Azure built-in Reader
     "3913510d-42f4-4e42-8a64-420c390055eb",  # Azure built-in Monitoring Metrics Publisher
     "73c42c96-874c-492b-b04d-ab87d138a893",  # Azure built-in Log Analytics Reader
     "dbc9c667-e97f-4491-aee6-90b9cf960190",  # Azure built-in Privileged Monitoring Data Reader
@@ -91,6 +92,7 @@ ALLOWLIST = {
     "953b9fac-1e5e-e611-80d6-00155ded156f",  # モデル駆動型アプリの既定アイコン webresourceid（全テナント共通の固定値）
     "edfdb190-3791-45d8-9a6c-8f90a37c278a",  # AI Builder GPT Dynamic Prompt テンプレート ID（全環境固定）
     "00000001-0000-0000-0001-00000000009b",  # Dataverse Default Solution（全環境固定）
+    "236750cd-45ae-4939-ab12-b24b920ced93",  # Dataverse Basic User role template（全環境共通）
     "4273edbd-ac1d-40d3-9fb2-095c621b552d",  # 標準フォームコントロール CLASSID（全環境固定）
     "270bd3db-d9af-4782-9025-509e298dec0a",  # Lookup フォームコントロール CLASSID（全環境固定）
     "04b07795-8ddb-461a-bbee-02f9e1bf7b46",  # Azure CLI の well-known パブリッククライアント ID（固定）

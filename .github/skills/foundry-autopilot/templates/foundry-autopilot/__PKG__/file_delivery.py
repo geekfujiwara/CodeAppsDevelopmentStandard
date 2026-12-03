@@ -8,6 +8,7 @@ tenant domain, and the prompt requires the requester's consent before the tool i
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from datetime import datetime
@@ -64,6 +65,58 @@ def domain_of(address: str) -> str:
     return address.rsplit("@", 1)[-1].strip().lower() if "@" in address else ""
 
 
+async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
+                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+    upload = await client.put(
+        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=rename",
+        headers=headers, content=data,
+    )
+    upload.raise_for_status()
+    item = upload.json()
+    scope = "users" if requester else "organization"
+    link_response = await client.post(
+        f"{GRAPH_BASE}/me/drive/items/{item['id']}/createLink",
+        headers=headers, json={"type": "view", "scope": scope},
+    )
+    link_response.raise_for_status()
+    link = link_response.json().get("link") or {}
+    if link.get("scope") != scope or not link.get("webUrl"):
+        raise ValueError(f"OneDrive did not confirm the requested '{scope}' sharing scope.")
+    url = link["webUrl"]
+    if requester:
+        url = await grant_requester_read(client, headers, item["id"], url, requester)
+    return item, url
+
+
+async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
+                               requester: str) -> str:
+    token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+    response = await client.post(
+        f"{GRAPH_BASE}/shares/{token}/permission/grant",
+        headers=headers, json={"recipients": [{"objectId": requester}], "roles": ["read"]},
+    )
+    if response.status_code != 200:
+        raise ValueError(f"OneDrive did not bind the requester to the sharing link (HTTP {response.status_code}).")
+    changed = [p for p in response.json().get("value", [])
+               if (p.get("link") or {}).get("scope") == "users" and p.get("id")]
+    if len(changed) != 1:
+        raise ValueError("OneDrive did not return one updated specific-people link.")
+    permission_id = quote(changed[0]["id"], safe="")
+    original_item = quote(item_id, safe="")
+    verification = await client.get(
+        f"{GRAPH_BASE}/me/drive/items/{original_item}/permissions/{permission_id}", headers=headers,
+    )
+    verification.raise_for_status()
+    permission = verification.json()
+    link = permission.get("link") or {}
+    identities = permission.get("grantedToIdentitiesV2") or permission.get("grantedToIdentities") or []
+    recipients = [(entry.get("user") or {}).get("id", "").casefold() for entry in identities]
+    if (link.get("scope") != "users" or link.get("type") != "view" or not link.get("webUrl")
+            or permission.get("roles") != ["read"] or recipients != [requester.casefold()]):
+        raise ValueError("OneDrive did not confirm a read-only link for exactly the authenticated requester.")
+    return link["webUrl"]
+
+
 def build_delivery_tool(*, graph_token: TokenProvider) -> Tool:
     async def handler(params: DeliverFileParams, _invocation: Any) -> str:
         source = resolve_deliverable(params.path)
@@ -81,24 +134,7 @@ def build_delivery_tool(*, graph_token: TokenProvider) -> Tool:
         target = quote(f"{folder}/{source.name}", safe="/")
 
         async with httpx.AsyncClient(timeout=180) as client:
-            upload = await client.put(
-                f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=rename",
-                headers=headers,
-                content=data,
-            )
-            if upload.status_code >= 400:
-                logger.warning("OneDrive upload failed: %s %s", upload.status_code, upload.text[:300])
-                return "The file could not be saved just now. Tell the user and offer to try again."
-            item = upload.json()
-            link = await client.post(
-                f"{GRAPH_BASE}/me/drive/items/{item['id']}/createLink",
-                headers={**headers, "Content-Type": "application/json"},
-                json={"type": "view", "scope": "organization"},
-            )
-            url = (link.json().get("link") or {}).get("webUrl") if link.status_code < 400 else ""
-            if not url:
-                logger.warning("createLink failed: %s %s", link.status_code, link.text[:300])
-                url = item.get("webUrl", "")
+            item, url = await save_and_link(client, headers, target, data)
 
             shared: list[str] = []
             refused: list[str] = []

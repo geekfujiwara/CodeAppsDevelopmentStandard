@@ -359,6 +359,26 @@ Invoke-RestMethod -Headers $h `
 
 Microsoft 365 のメール・予定表・ファイル・Teams を Work IQ 経由で扱う。Dataverse (§6) と同じ
 **エージェンティック ユーザーの委任トークン**方式で、MCP クライアントを使い回せる。
+この章の App Service 設定とは別に、Foundry では統合 Work IQ を利用者本人の委任で検証できる。
+
+### Foundry で統合 Work IQ の受け入れを検証する
+
+1. [テナント有効化](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/enable-work-iq)に従い、
+   Work IQ 第一者サービスプリンシパルと `WorkIQAgent.Ask` の公開を確認する。利用者の課金・ライセンス条件も確認する。
+   管理センターの **Agents → Tools → Work IQ MCP → Policy** は Entra 同意や Foundry 接続とは別のゲート。
+   この読み取り受入のために `Allow write actions` を有効にしない。
+2. `python .github\skills\foundry-autopilot\scripts\configure_work_iq.py --env .env` を実行する。
+   接続が無い場合は、既存接続を保持し、提示された対象 Foundry の計画にだけ
+   `--apply --expected-hash <hash>` を指定する。
+   [Microsoft の UserEntraToken 手順](https://github.com/microsoft/azure-skills/blob/main/skills/microsoft-foundry/foundry-agent/toolbox/references/tool-work-iq.md)
+   に従い、第一者 Work IQ audience に限定する。BYO クライアントの秘密やアプリ専用トークンは使わない。
+3. `.env` に `WORK_IQ_ACCEPTANCE=true` を設定して[第1段階](first-stage.md#step-4-採用後設定と実環境の受入を続行する)を実行する。
+   toolbox で公開するのは `fetch` と `fetch_blob` のみ。開発者本人のサインインを再利用し、
+   テストメール・ファイルを**実際に受け取った側**の権限で検証する。
+
+この方式では `/me` は受取人本人。Teams のエージェントに発行された委任トークンの `/me` はエージェント本人であり、
+両者を代用しない。受け入れで Work IQ の読み取りが通っても、管理センターの UI 状態や、
+Teams 実行主体が使う媒体別 MCP、Work IQ の書き込みの成功を推測しない。
 
 ### 7-1. 前提
 

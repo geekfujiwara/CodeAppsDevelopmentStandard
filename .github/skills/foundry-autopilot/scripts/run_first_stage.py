@@ -18,9 +18,12 @@ from urllib.parse import urlsplit
 
 
 def skill_root(target: Path) -> Path:
+    installed = Path(__file__).resolve().parents[1]
+    if (installed / "scripts" / "scaffold_ai_teammate.py").is_file():
+        return installed
     local = target / "first-stage.local.json"
     root = (Path(json.loads(local.read_text(encoding="utf-8"))["skillRoot"])
-            if local.is_file() else Path(__file__).resolve().parents[1])
+            if local.is_file() else installed)
     if not (root / "scripts" / "scaffold_ai_teammate.py").is_file():
         raise ValueError("Skill installation not found; restore first-stage.local.json skillRoot.")
     return root
@@ -129,7 +132,8 @@ def main() -> int:
                                             "provision-new-public-foundry"
                                         ), "discover",
                                         "scaffold", "hub", "publish", "approve/hire",
-                                        "instance", "logic-app", "Teams API + Hub acceptance"]}, indent=2))
+                                        "instance", "logic-app", "Teams + App Insights probe",
+                                        "Teams, artifacts, Hub and traces acceptance"]}, indent=2))
             return 0
 
         env_path = target / ".env"
@@ -233,20 +237,35 @@ def main() -> int:
         user = response.json()
         if not user.get("identityParentId") or not user.get("userPrincipalName"):
             raise ValueError("The hired account is not an agent user.")
+        instance = graph.get(
+            f"https://graph.microsoft.com/beta/servicePrincipals/{user['identityParentId']}",
+            params={"$select": "id,agentIdentityBlueprintId"}, timeout=60,
+        )
+        instance.raise_for_status()
+        if instance.json().get("agentIdentityBlueprintId") != evidence["blueprintClientId"]:
+            raise ValueError("The hired identity is not bound to the approved Blueprint.")
+        write_state(target, "verifying")
         run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
+        runtime = scaffold.load_dotenv(env_path)
+        if runtime.get("WORK_IQ_ACCEPTANCE", "").strip().lower() == "true":
+            run("configure_work_iq.py", "--env", str(env_path))
+        run("test_first_stage.py", "--env", str(env_path), "--target", str(target),
+            "--diagnose", "--execute", "--timeout", "180")
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
         run("test_first_stage.py", "--env", str(env_path), "--target", str(target), "--execute")
         run("run_regression_tests.py", "--env", str(env_path), "--target", str(target), "--check")
         run("setup_foundry_evaluation.py", "--env", str(env_path), "--check", "--mode", "scheduled")
         write_state(target, "passed")
-        print("PASS: Teams API conversations, artifacts and matching Hub logs verified.")
+        print("PASS: Teams API conversations, artifacts and matching Hub and Application Insights logs verified.")
         return 0
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         if target.is_dir() and not args.plan:
             state_file = target / "first-stage-state.json"
             previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
-            write_state(target, previous.get("status", "blocked"), reason=str(exc))
+            status = previous.get("status")
+            write_state(target, status if status in {"scaffolded", "deploying", "awaiting-approval-and-hire"}
+                        else "blocked", reason=str(exc))
         return 2
 
 
@@ -338,7 +357,9 @@ def deploy_hub(root: Path, target: Path, env: dict[str, str]) -> None:
 
 def select_hub(payload: object, display_name: str, pinned_id: str) -> str:
     if isinstance(payload, dict):
-        payload = payload.get("apps", payload.get("value"))
+        if payload.get("success") is False:
+            raise ValueError("Code Apps inventory reported failure; do not create a replacement Hub.")
+        payload = payload.get("apps", payload.get("value", payload.get("items")))
     if not isinstance(payload, list):
         raise ValueError("Unrecognized Code Apps inventory JSON; verify existing Hub configuration before deployment.")
     matches = []
@@ -347,6 +368,8 @@ def select_hub(payload: object, display_name: str, pinned_id: str) -> str:
             raise ValueError("Invalid Code Apps inventory record.")
         properties = item.get("properties") or item
         name = properties.get("displayName")
+        if not name and isinstance(item.get("appId"), str):
+            name = item.get("name")
         identifier = item.get("appId") or item.get("name")
         if not isinstance(name, str) or not isinstance(identifier, str):
             raise ValueError("Code Apps inventory must expose displayName and appId/name; refusing an ambiguous inventory.")

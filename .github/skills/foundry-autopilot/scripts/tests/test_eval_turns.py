@@ -67,6 +67,17 @@ class TurnMirrorTests(unittest.TestCase):
         self.assertEqual(module.source_of(types.SimpleNamespace(type="message", channel_id="agents:email")), "mailbox")
         self.assertEqual(module.source_of(types.SimpleNamespace(type="message", channel_id="msteams")), "chat")
 
+    def test_incomplete_and_failed_tools_are_distinguished_from_success(self) -> None:
+        module = load()
+        calls = json.loads(module.tool_calls_json(
+            ["mcp_Calendar-find", "mcp_Calendar-find", "generate_image"], [False, True, None]
+        ))
+        self.assertEqual(calls, [
+            {"server": "mcp_Calendar", "name": "find", "success": False},
+            {"server": "mcp_Calendar", "name": "find", "success": True},
+            {"name": "generate_image", "success": None},
+        ])
+
     def test_nothing_is_written_without_an_agent_key(self) -> None:
         module = load()
         with patch.dict(os.environ, {"PUBLISHER_PREFIX": "p", "EVAL_AGENT_KEY": ""}):
