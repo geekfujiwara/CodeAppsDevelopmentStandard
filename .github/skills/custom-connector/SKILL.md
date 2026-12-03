@@ -41,6 +41,11 @@ Entra API アプリ（スコープ公開 + Graph User.Read + シークレット 
 
 リファレンス: [観測 contract](references/connection-api-contract.md) / [異常系・ブラウザで作る方法](references/troubleshooting.md) / [公開サイト（認証なし）](references/public-site.md) / [パラメータ](references/.env.example)
 
+**新規の Code Apps × Foundry** は下記の同一アプリ・OBO 用手順ではなく、
+[専用クライアントによる初回接続](../azure-infra/references/foundry-agent-code-apps.md)を使う。
+`--delegated-oauth` で専用スコープとコールバックを確認してから、本人同意と接続参照を依頼する。
+以下の OBO 手順は、すでに検証済みの既存構成と OBO を明示的に選択した場合に適用する。
+
 ## Step 0: 依存関係と承認境界を自動解決する
 
 [standard の E2E デリバリー契約](../standard/references/end-to-end-delivery.md)に従い、以下の値は質問する前に
@@ -79,6 +84,9 @@ python .github/skills/mcp-server/scripts/configure_connector_oauth.py --audience
 これは Graph 用アクセストークンや `User.Read` の有無だけで API を許可してよいという意味ではない。
 
 新規 API では、対象 API の委任スコープ、許可されたクライアント、利用者に許可された操作を照合する。
+専用の委任スコープが必須の API では、[Microsoft の OBO 構成](https://learn.microsoft.com/microsoft-copilot-studio/advanced-custom-connector-on-behalf-of)に沿って
+コネクタの OAuth クライアントと API のリソースを分ける。Step 1 の同一アプリ用スクリプトをそのまま使わず、
+クライアントに対象 API の必要な委任権限だけを設定し、コネクタのリソースには API の Application ID URI を指定する。
 既存テンプレートとの互換が必要な場合は、[既存構成の検証例](references/troubleshooting.md#2-api-が-401missing-scopeを返すcli-のトークンでは通る)と実トークンの契約を確認して選定する。
 
 ## Step 3: コネクタを作成する
@@ -106,8 +114,11 @@ python .github/skills/custom-connector/scripts/deploy_connector.py --connector-d
 
 1. 同じ API アプリで on-behalf-of を有効にした別コネクタが無いことを確かめる（あれば止まる）
 2. `pac connector create / update` を実行し、Dataverse からコネクタ ID（`shared_…`）を読む
-3. ランタイム側（PowerApps RP）に on-behalf-of が反映されたことを読み戻す（`[sync] ランタイム側に反映済み`）
+3. ランタイム側（PowerApps RP）に認証方式、クライアント、リソース URI、テナント、スコープ、リダイレクト、on-behalf-of が反映されたことを読み戻す（`[sync] ランタイム側に反映済み`）
 4. コネクタ固有のリダイレクト URI を Entra アプリへ登録する
+
+`--delegated-oauth` 経路は、API と分離したクライアントの設定を受け取り、**クライアント側**にコネクタ固有の
+コールバックを登録・検証する。`--skip-redirect` は使わない。既存の OBO 構成を移行するコマンドではない。
 
 最後に表示される `connector: shared_…` を以降で使う。
 

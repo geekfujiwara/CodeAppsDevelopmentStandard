@@ -53,6 +53,12 @@ manifest は本文 Step 6 の基本項目（1.29・id・developer・name・descr
 `__COWORK_OAUTH_REGISTRATION_ID__`・`remoteMcpServer`・`mcpToolDescription` は含めない。
 本文 Step 1〜2 のスキーマ確認・作成者・承認・結果の見せ方の契約は引き続き適用する。
 
+Code Apps からコピーした依頼文には接続やスキーマは引き継がれない。依頼文の語句をスキルの `description` に対応させ、
+対象テーブル・列・Lookup・選択肢はアプリのスキーマの正本から生成した参照ファイルを同梱する。
+開発時に対象環境のメタデータと照合し、実行時も標準接続のメタデータ取得操作で確認する。
+ZIP に環境 URL、資格情報、業務データを含めない。スキルの選択と書き込みの受け入れは
+[Code Apps・Foundry・Cowork 連携の教訓](../../code-apps/references/integration-lessons.md)も参照する。
+
 この構成では OAuth 用 `.env` は不要。既存の `build_agent_package.ps1` はカスタム接続用で
 OAuth 設定を必須とするため使わない。数値・提案を扱う業務スキルはパッケージ作成前に
 `<!-- include: display-rules.md -->` を [display-rules.md](display-rules.md) の内容に展開し、

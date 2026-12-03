@@ -66,7 +66,9 @@ Power Automate の接続画面（`make.powerautomate.com`）が送る要求を�
 | 接続の有無 | 既存の接続を消しても同期されなかった（原因ではない） |
 | RP への直接 PATCH | `connectionParameters` だけの PATCH は 500。使わない |
 
-`deploy_connector.py` は更新前に同じリソースの OBO コネクタを検索し、更新後に RP の on-behalf-of フラグを読み戻す。
+`deploy_connector.py` は更新前に同じリソースの OBO コネクタを検索し、更新後に RP の公開 OAuth 設定を
+期待値と突き合わせる。OBO フラグが同じでもクライアントやスコープが旧版のままなら成功としない。
+[OAuth の再発行](troubleshooting.md#17-oauth-設定が実行側に反映されない)は、`connectionParameters` だけの直接 PATCH とは区別する。
 
 ## 接続経由の操作呼び出し（確認用）
 
