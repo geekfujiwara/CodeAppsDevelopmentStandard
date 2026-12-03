@@ -21,31 +21,47 @@ class NoticeParams(BaseModel):
     pass
 
 
+class AgentChatError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def notice_text(message: str) -> str | None:
     match = re.search(r"^[ \t]*別投稿[：:][ \t]*「([^「」\r\n]{1,1024})」[ \t]*\Z",
                       message.strip(), re.M)
     return match[1] if match else None
 
 
-async def post_notice(client, token: str, chat_id: str, owner: str, agent: str, text: str) -> None:
+async def verify_private_agent_chat(client, token: str, chat_id: str, owner: str, agent: str = "") -> None:
     headers = {"Authorization": f"Bearer {token}"}
-    me = await client.get("https://graph.microsoft.com/beta/me", headers=headers)
+    me_url = f"{GRAPH_BASE}/me" if agent else "https://graph.microsoft.com/beta/me"
+    fields = "id" if agent else "id,identityParentId"
+    me = await client.get(me_url, params={"$select": fields}, headers=headers)
     me.raise_for_status()
     identity = me.json()
-    agent_user_id = identity.get("id")
-    if (not identity.get("identityParentId") or not agent_user_id
-            or agent_user_id == owner or (agent and agent_user_id != agent)):
-        raise ValueError("Teams notice requires the hired agent user's delegated token.")
+    agent_user = identity.get("id") if isinstance(identity, dict) else None
+    if (not isinstance(agent_user, str) or not agent_user or agent_user == owner
+            or (agent_user != agent if agent else not identity.get("identityParentId"))):
+        raise AgentChatError("agent-identity", "This tool requires the hired agent user's delegated token.")
     url = f"{GRAPH_BASE}/chats/{quote(chat_id, safe='')}"
     chat = await client.get(url, headers=headers)
     chat.raise_for_status()
     roster = await client.get(f"{url}/members", headers=headers)
     roster.raise_for_status()
-    state = roster.json()
-    members = state.get("value") or []
-    if (chat.json().get("chatType") != "oneOnOne" or len(members) != 2 or state.get("@odata.nextLink")
-            or {member.get("userId") for member in members} != {owner, agent_user_id}):
-        raise ValueError("Teams notice is restricted to the verified existing developer/agent chat.")
+    state, info = roster.json(), chat.json()
+    members = state.get("value") if isinstance(state, dict) else None
+    if (not isinstance(info, dict) or info.get("chatType") != "oneOnOne"
+            or not isinstance(members, list) or len(members) != 2 or state.get("@odata.nextLink")
+            or not all(isinstance(member, dict) for member in members)
+            or {member.get("userId") for member in members} != {owner, agent_user}):
+        raise AgentChatError("private-chat", "This tool is restricted to the verified existing developer/agent chat.")
+
+
+async def post_notice(client, token: str, chat_id: str, owner: str, agent: str, text: str) -> None:
+    await verify_private_agent_chat(client, token, chat_id, owner, agent)
+    url = f"{GRAPH_BASE}/chats/{quote(chat_id, safe='')}"
+    headers = {"Authorization": f"Bearer {token}"}
     posted = await client.post(f"{url}/messages", headers=headers,
                                json={"body": {"contentType": "text", "content": text}})
     posted.raise_for_status()
@@ -59,7 +75,7 @@ def build_requester_notice(*, context, graph_token, owner: str, agent: str):
     caller = getattr(activity.from_property, "aad_object_id", None)
     text = notice_text(activity.text or "")
     if not (activity.type == "message" and str(activity.channel_id).startswith("msteams")
-            and owner and caller == owner and chat_id and activity.id and text):
+            and owner and caller == owner and agent and owner != agent and chat_id and activity.id and text):
         return None
     attempted = False
 

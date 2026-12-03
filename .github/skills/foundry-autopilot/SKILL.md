@@ -25,22 +25,6 @@ triggers:
 格納先のリソースグループだけは新規作成／既存利用を本人に確認し、全 Azure 資産をその1つへ集約する。
 構築済みの非公開設定や組織ポリシーは変更しない。
 
-### ネットワーク構成の提案順
-
-- **最初に提案する既定構成**: Public endpoint + Entra ID / Managed Identity 認証。Foundry は `disableLocalAuth=true`、
-  ACR は admin 認証無効で作成し、認証を維持したまま最小の基盤で始める。Public endpoint は匿名アクセスを意味しない。
-- 「Public 公開禁止」ポリシーがなく、より強いネットワーク制限の要望もなければ、この構成を既定案として進める。
-  セキュリティ方式の候補を一律に選ばせたり、VNet 等を最初から追加したりしない。
-- 利用者が追加の分離・接続制限を求める場合に限り、要件・費用・運用負荷を添えて候補を提案する。
-  Foundry Autopilot で検討できる候補は、Foundry endpoint の選択ネットワーク / IP 制限、Private Endpoint による
-  inbound 制限、hosted agent の managed / BYO VNet による egress 分離、データ依存先の Private Link である。
-  Autopilot / M365 の公開 endpoint と hosted agent の接続経路が成立するか、各候補ごとに Microsoft Learn と実経路で確認する。
-  Private Endpoint が M365 側の公開 callback を置き換えるとは仮定しない。
-- **現在の `provision_foundry.py` と同梱 ARM template は Public 構成のみを自動作成する。**
-  追加候補は提案であり、この自動化で設定済み・対応済みと説明しない。利用者が候補を選んだ場合や Public が禁止される場合は、
-  Public 用 template のまま作成せず停止し、対応する基盤設計・実装・検証が必要と報告する。
-  hosted agent の VNet 構成は account 作成時に選び、作成後に追加・変更できないため、必ずリソース作成前に確定する。
-
 > **agentUser を持たせる経路は 2 つある。** 既定は Foundry Autopilot（hire したインスタンスごとに
 > agent user アカウントが払い出される。Frontier preview が前提）
 > → [references/foundry-autopilot.md](references/foundry-autopilot.md)。
@@ -80,7 +64,6 @@ triggers:
 | 原則 | 内容 |
 |---|---|
 | 既定は Foundry Autopilot | AI チームメイトは `hosting: "foundry-autopilot"` を明記して Agent template として発行する。独自ランタイムなど明示的な自己ホスト要件は別経路で扱い、前提不足時の代替にしない |
-| ネットワークは Entra 保護の Public を既定提案 | Public 禁止のポリシーや追加分離の要望がなければ、Entra ID / Managed Identity で保護した最小構成を優先する。ネットワーク強化案は必要時だけ提示し、未対応の自動化を実行済みと扱わない |
 | activityprotocol 直結は不可 | Foundry の `activityprotocol` を Azure Bot のエンドポイントにする旧方式は agentUser チャットが動かない |
 | API 優先 | Azure CLI・`a365` CLI・Agents SDK を優先し、M365 管理センター限定の操作だけ承認済み private API plan をログイン済みブラウザで実行する |
 | テンプレート駆動 | コミットするのは `${VAR}` 入りテンプレートだけ。実値は `.env` / シークレットストアのみ |
@@ -165,9 +148,7 @@ triggers:
 
 回答を [設定例](references/scaffold-decisions.example.json) の JSON にエージェントが保存し、
 [run_first_stage.py](scripts/run_first_stage.py) から開始する。通常実行はデプロイまで進み、
-`--plan` だけが変更なし。初回から Application Insights を接続し、承認・採用後は `--resume` で
-Graph の Teams 疎通・同一ターンのログ照合から全受入に進む。
-既存 Autopilot が応答しない場合は [監視と実 Teams の復旧手順](references/troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使う。
+`--plan` だけが変更なし。承認・採用後は `--resume` で続ける。
 新規公開基盤は [provision_foundry.py](scripts/provision_foundry.py) と同梱 ARM テンプレートで準備し、
 VNet・Firewall・Private DNS の構築を初回の前提にしない。既存基盤の暗黙的な流用はせず、
 上記 `foundryProject` の明示指定がある場合だけ API read-back 付きで再利用する。
@@ -214,7 +195,7 @@ B12 を入れるなら **B13 と B14**、相手からファイルを渡される
 > | `Skills.Enabled=true` ／ `skills/` が空 | 役割どおりの手順を持たないまま答える |
 
 **制約もこの場で先に伝える**（同 §5）。とくに「メールは push されないのでポーリングになる」
-「エージェントはメールを既読にできない」「他人の予定表は直接読めない」
+「エージェントはメールを既読にできない」「他人の予定は許可された空き状況のみ確認し、詳細は読まない」
 「共有リンクは一度渡すと取り消せない」の 4 点は、後から言うと要件が崩れる。
 
 ### 一括 scaffold（Step 0〜3 をまとめて実行する）
@@ -309,8 +290,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [provision_foundry.py](scripts/provision_foundry.py) | 新規公開・Entra 認証の Foundry / project / ACR / 監視・RBAC を同梱 ARM テンプレートから作成。所有タグ・設定を再確認し、実応答の endpoint を保存。`--execute` なしは読み取りのみ | 0〜3 |
 | [prepare_first_stage.py](scripts/prepare_first_stage.py) | 共通認証と環境のメタデータ探索。新規基盤では `--new-foundation`、既存 Foundry project の明示選択では対象 account だけを探索して既存 model deployment を検証する | 0〜3 |
 | [build_autopilot_image.py](scripts/build_autopilot_image.py) | 共通認証の ACR Tasks ビルド。別の Azure CLI ログインを増やさず、指定タグの digest を確認する | 6 |
-| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・実成果物・Logic App・Hub・App Insights を照合する。`--diagnose` は Hub 不要の 1 ターン疎通、`--case` は個別受入 | 13 |
-| [configure_work_iq.py](scripts/configure_work_iq.py) | 必要な案件のみ、統合 Work IQ の Foundry 委任接続と読み取り専用 toolbox を照合する。テナント ポリシーは変更しない | 13 |
+| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
+| [configure_work_iq.py](scripts/configure_work_iq.py) | 成果物照合用の Work IQ 委任接続と、構成した場合は実行用カタログを検証する。Teams の本人委任 `ask` は独立した個別検証。テナント ポリシーは変更しない | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の 9 テーブル（`evalagent`/`evalturn`/`evalrule`/`evalresult`/`evaljob`/`evaltestrun`/`evaltestresult`/`skill`/`aiteammatefeedback`）を `PUBLISHER_PREFIX` で冪等作成・列補完し、自分のチームメイト行を登録する。`--check` は作成せず不足だけ列挙する | 3・6 |
@@ -326,18 +307,17 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [agent_template_browser_runner.mjs](scripts/agent_template_browser_runner.mjs) | ログイン済み M365 管理センターで tenant を照合し、承認済み staging と別承認の `FINALIZEPACKAGE`、read-back を実行 | 10 |
 | [publish_teams_app.py](scripts/publish_teams_app.py) | Graph で ZIP を組織カタログへ登録（**devPreview は Graph 側で拒否される**） | 10 |
 | [grant_agent_instance_consent.py](scripts/grant_agent_instance_consent.py) | インスタンス SP に Messaging Bot API の管理者同意を付与 | 11 |
-| [grant_agent_graph_scopes.py](scripts/grant_agent_graph_scopes.py) | インスタンス SP に Microsoft Graph の**委任**スコープを付与（既存の同意へマージ）。`--resource-app-id` で Dataverse など他のリソースにも使える | 11 |
+| [grant_agent_graph_scopes.py](scripts/grant_agent_graph_scopes.py) | インスタンス SP に委任スコープを付与。`--resource-app-id` で Work IQ / Dataverse、`--principal-id` で採用 agent user 1 人だけへ限定できる | 11 |
 | [connect_agent_dataverse.py](scripts/connect_agent_dataverse.py) | エージェンティック ユーザーを Dataverse 環境に追加し、許可 MCP クライアントに登録し、**読み取り専用ロール**（検索＋指定接頭辞のテーブルの Read）を作って割り当てる。`--check` あり（troubleshooting.md #85） | 11 |
 | [set_agent_user_photo.py](scripts/set_agent_user_photo.py) | エージェンティック ユーザーにプロフィール写真を設定 | 12 |
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
-| [query_agent_logs.py](scripts/query_agent_logs.py) | 自己ホストの既存ログを絞り込む補助。Autopilot は `test_first_stage.py --diagnose` で共通認証による相関クエリを実行する | 全般 |
+| [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。`SCHEDULE_ENABLED=true` なら Invocations を公開する（troubleshooting.md #89） | 6・10 |
-| `publish_foundry_autopilot.py --monitor-only` | 既存 project の Application Insights 接続と workspace を確認。承認済みの接続先だけ `--execute` で修復し、コンテナー・M365・セッションは変更しない | 13 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
-| [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（委任スコープ〔リアクションの `ChatMessage.Send` 含む〕・Dataverse 接続・評価ハブのアプリケーション ユーザーとマスター行・顔写真）。既定は計画表示、`--execute` で適用（foundry-autopilot.md §6） | 11 |
+| [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（Graph・採用 agent user 限定 Work IQ Ask/Read/Act・全13 Work IQ tools・Dataverse・評価Hub・顔写真）。Work IQ 同意に失敗した場合は明示した Graph 読み取り fallback を残す | 11 |
 | [generate_profile_image.py](scripts/generate_profile_image.py) | AskUserQuestion で「説明から生成」を選んだプロフィール画像を、テナントの画像モデルで描いて `assets/profile.png` に書く | 12 |
 
 既存の確認用 `--check` に加え、第1段階ランナーは `--plan`、Teams 受入は `--execute` なしで計画だけを表示する。
@@ -662,12 +642,19 @@ python scripts/grant_agent_instance_consent.py --instance-name "<インスタン
 # 機能ブロックが要る委任スコープを付与（B9 / B6 / B14 を入れた場合）
 python scripts/grant_agent_graph_scopes.py --instance-id $env:A365_AGENT_INSTANCE_ID
 python scripts/grant_agent_graph_scopes.py --instance-id $env:A365_AGENT_INSTANCE_ID --check
+python scripts/grant_agent_graph_scopes.py --resource-app-id fdcc1f02-fc51-4226-8753-f668596af7f7 `
+  --scopes "WorkIQAgent.Ask WorkIQ.Read WorkIQ.Act" --principal-id $env:AGENTIC_USER_ID
 
 az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
 ```
 
 付与する委任スコープは `User.Read` / `Chat.Create` / `Chat.Read` / `ChatMessage.Send` に加え、
 B6 なら **`Mail.Send`**、B14 なら **`Files.ReadWrite`**、B12 のファイル取り込みなら **`Files.Read.All`**。
+Work IQ の `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` は必ず `--principal-id` を使い、
+採用済み agent user だけへ同意する。`ToolingManifest` は 13 tools を公開するが、書き込みは
+Teams の明示的な承認を pre-tool hook で検査し、`do_action /me/calendar/getSchedule` だけ読み取り例外とする。
+`--execute` できない場合は、M365 管理センターで Work IQ MCP の availability / Tools / Policy を AI Administrator で確認し、
+変更できなかった理由を残して `Graph getSchedule` の読み取り fallback を E2E で明示する。
 
 - ログに出る `AADSTS82001` は**無視してよい**。真因は `AADSTS65001`
   （→ [troubleshooting.md](references/troubleshooting.md) #19）。
@@ -780,7 +767,7 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 
 **設計**
 
-- [ ] Step 0 で役割・機能ブロック・段階を確定し、制約（メールは push されない / 既読にできない / 他人の予定表は直接読めない / 共有リンクは取り消せない）を依頼者へ共有している
+- [ ] Step 0 で役割・機能ブロック・段階を確定し、制約（メールは push されない / 既読にできない / 他人の予定の詳細は読まない / 共有リンクは取り消せない）を依頼者へ共有している
 - [ ] 名前・アイコン・社外メール・画像生成・社内／社外の話し方だけを最初に確認し、既知の値を聞き直していない
 - [ ] Agent Registry、blueprint、Microsoft 365 Frontier for Autopilot 割り当て、OAuth 同意の各担当者と最小権限を記録している
 - [ ] 採用後の agent user に Microsoft 365 Frontier for Autopilot が割り当て済みである（Agent 365 SKU は割り当てていない）
@@ -848,6 +835,7 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 **回帰テストと評価（Step 13）**
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
+- [ ] 採用済み agent user の権限で開発者の空き状況を読み、Teams の回答を別経路の Graph 結果・Hub・同じコンテナー版の Application Insights 証跡と照合した
 - [ ] 第1段階の `first-stage-results.json` に全必須ケースがあり、画像だけが本人の回答に応じて無効化される
 - [ ] `python scripts/run_regression_tests.py --check` が exit 0（不変条件が全部 green）
 - [ ] Autopilot 初回は Teams API 受入が exit 0。キュー経由の振る舞い回帰を使う場合は `run_regression_tests.py --execute` も exit 0。**exit 2（測れていない）を green と読み替えていない**

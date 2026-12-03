@@ -13,8 +13,13 @@
     },
     {
       "id": "workiq-calendar",
-      "prompt": "Work IQ の予定表ツールを実際に使って、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
-      "tools": ["Calendar"]
+      "prompt": "Agent 365 の予定調整ツールで、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
+      "tools": ["findmeetingtimes|listcalendarview|get_calendar_availability"]
+    },
+    {
+      "id": "agent-calendar-availability",
+      "prompt": "読み取り受入テストです。get_calendar_availability を1回使ってください。このツールは統合 Work IQ の fetch と do_action を先に使用し、Work IQ の同意・M365 ポリシー・権限・実行が失敗した場合だけ Graph へフォールバックします。{calendarAddress} の {calendarDate}、{calendarFreeStart}〜{calendarFreeEnd} と {calendarBusyStart}〜{calendarBusyEnd}（すべて日本時間）が空きか予定ありかだけを確認してください。回答は識別子 {marker} を添え、2行を「HH:mm〜HH:mm：空き」または「HH:mm〜HH:mm：予定あり」で返してください。件名・場所・本文、招待、予定変更、送信は行いません。",
+      "tools": ["get_calendar_availability"]
     },
     {
       "id": "news-web",
@@ -55,6 +60,11 @@
       "id": "mail-retrieve",
       "prompt": "メールツールを実際に使い、あなた自身の送信済みアイテムから件名が正確に {mailSubject} のテストメール1通を取得してください。本文の「受入テスト」の後の文字列と、今回の識別子 {marker} だけを回答してください。送信・転送・変更はしません。",
       "tools": ["listsent|searchmessages|getsent|listmessages|getmessage"]
+    },
+    {
+      "id": "workiq-ask",
+      "prompt": "Work IQ の Ask を使い、今話している私本人の受信箱にある、件名が正確に {mailSubject} の合成テストメール1通だけを検索してください。本文の「受入テスト」の直後にある小文字英数字32文字を正確に読み、{marker} とその32文字だけを返してください。その他のメールは出力せず、送信・転送・変更はしません。",
+      "tools": ["work_iq_ask"]
     },
     {
       "id": "owner-chat",

@@ -32,9 +32,8 @@ from microsoft_agents.activity import Activity, Attachment
 from microsoft_agents.hosting.core import Authorization, TurnContext
 
 from .agent_interface import AgentInterface
-from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools
+from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
 from .incoming_files import IncomingFiles, describe as describe_files
-from .model_provider import azure_account_origin
 from .usage import build_usage_tool, record_turn
 
 logger = logging.getLogger(__name__)
@@ -155,8 +154,6 @@ class TeammateAgent(AgentInterface):
             raise ValueError("COPILOT_MODEL_PROVIDER must be azure or anthropic")
         if self._model_provider == "anthropic" and not self._model_endpoint:
             raise ValueError("COPILOT_MODEL_ENDPOINT is required for the Anthropic provider")
-        self._native_endpoint = (azure_account_origin(self._project_endpoint, self._model_endpoint)
-                                 if self._model_provider == "azure" else "")
 
         self._instance_client_id = os.getenv("FOUNDRY_AGENT_DEFAULT_INSTANCE_CLIENT_ID")
         self._credential = (
@@ -319,8 +316,11 @@ class TeammateAgent(AgentInterface):
         # A scheduled run arrives as an event; nobody is watching it happen.
         scheduled = getattr(activity, "type", "") == "event"
         turn_tools = self._build_custom_tools(context, auth, auth_handler_name, scheduled=scheduled)
-        # A separate post's handler captures the exact content authorized in this activity.
-        revision = (activity.id or "") if any(t.name == "post_requester_notice" for t in turn_tools) else ""
+        # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
+        revision = (activity.id or "") if any(
+            t.name in {"post_requester_notice", "get_calendar_availability"}
+            or t.name.startswith("work_iq_") for t in turn_tools
+        ) else ""
         started = time.monotonic()
         answer = await self._brain.ask(
             conversation_id=conversation_id,
@@ -335,6 +335,26 @@ class TeammateAgent(AgentInterface):
             attachments=[item for f in files for item in f.sdk_attachments()],
             external=external,
         )
+        marker_match = re.search(
+            r"\b(accept-[0-9a-f]{32}-agent-calendar-availability)\b", message
+        )
+        if marker_match:
+            successful = {
+                name for name, success in zip(
+                    self._brain.last_tool_calls, self._brain.last_tool_success
+                ) if success is True
+            }
+            if "get_calendar_availability" in successful:
+                route = ""
+            else:
+                route = "workiq" if self._brain.calendar_work_iq_verified else "none"
+            version = os.getenv("FOUNDRY_AGENT_VERSION", "")
+            if route and version.isdecimal():
+                logger.info(
+                    "Calendar availability evidence: %s version=%s route=%s outcome=%s",
+                    marker_match[1], version, route,
+                    "verified" if route == "workiq" else "no-successful-route",
+                )
         caller = getattr(activity, "from_property", None)
         record_turn(
             user_id=getattr(caller, "aad_object_id", "") or "",
@@ -344,12 +364,10 @@ class TeammateAgent(AgentInterface):
             tool_calls=self._brain.last_tool_calls,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
-        from .eval_turns import acceptance_marker, source_of
-
-        if marker := acceptance_marker(message):
-            logger.info("Acceptance turn completed: %s", marker)
         mirror = getattr(self, "_turn_mirror", None)
         if mirror is not None and mirror.enabled:
+            from .eval_turns import source_of
+
             # The hub row must not delay the answer; cleanup() waits for pending writes.
             task = asyncio.create_task(mirror.record(
                 query=message,
@@ -359,6 +377,8 @@ class TeammateAgent(AgentInterface):
                 actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                 source=source_of(activity),
             ))
+            if marker := re.search(r"\baccept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40}\b", message):
+                logger.info("Acceptance turn completed: %s", marker.group())
             _BACKGROUND.add(task)
             task.add_done_callback(_BACKGROUND.discard)
         return answer
@@ -524,15 +544,11 @@ class TeammateAgent(AgentInterface):
                     auth, auth_handler_name, context, scope=scope
                 )
             bearer = token_cache[scope]
-            tool: dict[str, Any] = {
-                "type": "mcp",
-                "server_label": name,
-                "server_url": url,
-                "server_description": f"MCP server: {name}",
-                "require_approval": "never",
-            }
-            if bearer:
-                tool["headers"] = {"Authorization": f"Bearer {bearer}"}
+            if not bearer and server.get("requiresToken") is True:
+                logger.warning("MCP server %s omitted because no delegated token is available", name)
+            tool = responses_mcp_tool(server, bearer)
+            if tool is None:
+                continue
             tools.append(tool)
 
         if self._toolbox_endpoint:
@@ -595,11 +611,20 @@ class TeammateAgent(AgentInterface):
         from . import reactions
 
         if not scheduled and auth is not None and auth_handler_name:
+            from .calendar_availability import build_calendar_availability
             from .teams_notice import build_requester_notice
 
+            owner = os.getenv("TEAMMATE_OWNER_ID", "")
+            agent = os.getenv("AGENTIC_USER_ID", "")
+            availability = build_calendar_availability(
+                activity=context.activity, graph_token=graph_token, owner=owner, agent=agent,
+                internal_domains=os.getenv("ORGANIZATION_INTERNAL_DOMAINS", ""),
+                version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+            )
+            if availability is not None:
+                tools.append(availability)
             notice = build_requester_notice(
-                context=context, graph_token=graph_token, owner=os.getenv("TEAMMATE_OWNER_ID", ""),
-                agent=os.getenv("AGENTIC_USER_ID", ""),
+                context=context, graph_token=graph_token, owner=owner, agent=agent,
             )
             if notice is not None:
                 tools.append(notice)
@@ -630,7 +655,18 @@ class TeammateAgent(AgentInterface):
             return (await self._credential.get_token(scope)).token
 
         caller_id = getattr(getattr(context.activity, "from_property", None), "aad_object_id", "") or ""
-        if self._native_endpoint:
+        if not scheduled and (version := os.getenv("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip()):
+            from .work_iq_tools import build_work_iq_tools, runtime_toolbox_url
+
+            async def work_iq_token() -> str:
+                return await own_token(FOUNDRY_SCOPE)
+
+            tools += build_work_iq_tools(
+                context=context, owner=os.getenv("TEAMMATE_OWNER_ID", ""), zone=user_clock(context)[0],
+                endpoint=runtime_toolbox_url(self._project_endpoint, os.environ["FOUNDRY_AGENT_NAME"], version),
+                graph_token=graph_token, foundry_token=work_iq_token,
+            )
+        if self._model_provider == "azure" and self._model_endpoint:
             from .native_foundry_tools import build_native_tools
 
             async def model_token() -> str:
@@ -642,7 +678,7 @@ class TeammateAgent(AgentInterface):
 
             requester = caller_id if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID") else ""
             use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
-            tools += build_native_tools(endpoint=self._native_endpoint, model=self._deployment,
+            tools += build_native_tools(endpoint=self._model_endpoint, model=self._deployment,
                                         model_token=model_token, graph_token=graph_token, requester=requester,
                                         on_document=send_document if use_chat else None)
 

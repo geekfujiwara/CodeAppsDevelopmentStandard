@@ -2542,6 +2542,18 @@ subscription scope に `Cognitive Services Usages Reader` を追加する。
 ロール改名中の互換は `Foundry User` → `Azure AI User` のフォールバックで処理し、
 runtime instance には project と画像 API の account の両 scope へ `Foundry User` を付ける。
 
+## 105. 第1段階の npm / CLI 出力で cp932 codec error が出る
+
+**症状**: Hub 依存の npm install までは成功しても、直後に
+`'cp932' codec can't encode character '\ufffd'` で第1段階が止まる。
+子プロセス自体の API 呼び出しは成功している場合がある。
+
+**原因**: `run_first_stage.py` が子プロセスへ `PYTHONIOENCODING=utf-8` を渡していても、
+親プロセスの stdout / stderr は Windows の cp932 のまま残り、置換文字を print できない。
+
+**対処（恒久対策済み）**: `run_first_stage.py` 起動直後に stdout / stderr を
+UTF-8 / `errors="replace"` へ再構成し、子プロセスを cp932 へ戻さない。
+
 ## 104. hosted agent の Copilot SDK で shell / edit / write が公開される（恒久対策）
 
 **症状**: MCP や画像生成以外にもローカルの `bash` / `edit` / `write` をモデルが選べ、
@@ -2554,85 +2566,99 @@ runtime instance には project と画像 API の account の両 scope へ `Foun
 built-in、全 MCP、turn ごとの custom tools だけを `available_tools` に列挙する。
 shell / edit / write の wildcard は使わず、system message は `customize` で SDK の既定ガードを保持する。
 
-## 105. 発行と採用は成功したが、Foundry のトレース評価が表示されない
+## 106. 採用後の設定がローカライズ済み Dataverse で `Basic User` を見つけられない
 
-Application Insights の接続、ワークスペースへの取り込み、日次評価の設定、実際の評価スコアを分ける。
-`--monitor-only` で対象 project の `AppInsights` 接続先を確認し、`setup_foundry_evaluation.py --check --mode scheduled`
-で対象 agent の日次評価を読み戻す。スコアは実トラフィックと次回の実行が必要。
-`Workspace not found` なら別の CLI ログインを試す前に SDK が共通 `auth_helper` の資格情報を使っているか確認する。
-ACR からの pull は agent user ではなく project MI。ACI/ACR/監視の 403 は対象リソースごとに切り分ける。
-発行スクリプトは project MI に実際の ACR と Application Insights のスコープだけで必要なロールを付与する。
+UI 表示名はロケールにより変わる。同じロールを作り直したり、管理者ロールで代用したりしない。
+[connect_agent_dataverse.py](../scripts/connect_agent_dataverse.py) は Microsoft Learn の固定 `RoleTemplateId`
+からルート部署のロールを解決し、ユーザーへの割り当てを ID で読み戻す。
+Graph の委任同意と写真は両方とも、別の Azure CLI サインインではなく共通認証で実行する。
 
-## 106. ローカライズ済み Dataverse で `Basic User` が見つからない
+## 107. Teams への Graph 送信は成功するのに、モデル呼び出しが `reasoning.effort` で失敗する
 
-表示名で検索せず、[環境間で一定のロールテンプレート ID](https://learn.microsoft.com/power-apps/developer/data-platform/security-roles)
-を使う。`connect_agent_dataverse.py` は systemuser の所属 BU 内でテンプレートを解決する。
-インスタンスの委任同意、systemuser、許可 MCP クライアント、Reader ロール、Hub の書き込み用 MI を区別する。
+送信の 201 とコンテナ受理の 202 では会話成功を判断しない。Application Insights の `invoke_agent` と SDK エラーを見て、
+同じモデル・同じパラメーターでプロジェクト経由とアカウント経由を比較する。
+アカウントレベルのモデルでは、一覧にあるだけではプロジェクト経由の Copilot SDK と互換とは限らない。
+検証した Foundry アカウントを `COPILOT_MODEL_ENDPOINT` に使用し、既存の Blueprint は再発行しない。
+セッションが旧 version に固定されている場合は、合成テスト専用のものだけを確実に特定し、
+業務セッションを一括削除しない。
 
-## 107. Graph は受付するが、モデルが `reasoning.effort` を拒否する
+## 108. インライン画像や Markdown の装飾で、Teams と Hub の照合が誤判定になる
 
-ARM モデル配備一覧だけでなく、対象 account の `/openai/v1/models` に固定名が表示されるか、
-同じモデル・Copilot SDK のプロバイダーで実推論できるかを確認する。アカウントレベルのエイリアスは
-ARM deployment ではない場合がある。対応するアカウント経由で実推論が通ったときだけ
-`COPILOT_MODEL_ENDPOINT` に HTTPS account origin を指定する。モデルを黙って変更しない。
-Web 検索・隔離コード実行にも同じ区別を適用し、MCP 一覧だけで「利用可」と判定しない。
-
-## 108. 画像や表の装飾で、Teams と Hub の照合がずれる
-
-HTML タグと Markdown の装飾を正規化するが、候補時刻、出典、文中の値は落とさない。
-画像を生成したという返答ではなく、同じ発信者・同じターンの画像バイトをデコードする。
-ケース単体の成功は全体 E2E を上書きしない。
+番号付きリストやインラインの HTML タグは表示上の差分として正規化するが、識別子・時刻・内容は保持する。
+ツールの開始イベントや任意の添付は成功の証跡にならない。
+[test_first_stage.py](../scripts/test_first_stage.py) はツールの完了イベントを確認し、
+画像は同じターンの Teams メッセージから取得して実データをデコードする。
+個別結果は全体 E2E の結果に上書きしない。
 
 ## 109. 組織内リンクを発行できても、受取人が OneDrive の成果物を開けない
 
-本人には `createLink(scope=users)` と `/shares/{token}/permission/grant` でリンク自体への read を与え、
-permission を読み戻す。リンクはモデルに書き直させず、Teams へ原文のまま投稿する。
-受取側 Graph が `403` のときは匿名リンクや権限の拡大をしない。承認済みの統合 Work IQ が使える場合は、
-受取人の委任かつ同じ Teams リンクで `fetch` の共有範囲、`fetch_blob` の HTML 実バイトを照合する。
-Graph 直接読み取り、Work IQ の読み取り、Teams UI での手動確認は別の実測として記録する。
+保存やリンク発行の成功は配信完了ではない。テスト担当者の委任トークンでリンクを解決してから、
+同じファイルをダウンロードし、内容と共有範囲を確認する。テストのために匿名リンクを使ったり、
+テナント全体の権限を広げたりしない。HTML 生成ツールは、会話で認証された利用者が構成済み owner と
+一致するときだけ新規ファイルに read を付ける。宛先はモデル引数から受け取らない。
+この場合は `createLink(scope=users)` と `/shares/{encoded-sharing-url}/permission/grant` で
+リンク自体に付与する。付与直後の応答に受取人が出なくても、ファイル上の permission を読み戻して
+受取人の Entra オブジェクト ID と read 権限が一致するまでは投稿しない。
+owner ID のコンテナ設定名は `TEAMMATE_OWNER_ID` とする。`AGENT_*` と `FOUNDRY_*` は予約名。
+共有リンクは文字列の一部も変更できないため、Teams では配信ツールが `createLink` の URL を直接投稿する。
+E2E はモデルの応答や Hub の URL で代用せず、そのターンにエージェント本人から届いたリンクを受取人として開く。
+
+送信側で対象者の `users` リンクを読み戻せても、受取人のテスト用 Graph クライアントから
+`shares` と `content` が 403 になる場合がある。対象者の権限は広げない。承認済みの
+[統合 Work IQ のユーザー委任接続](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を用意できるなら、
+同じ利用者として `/shares/{token}/driveItem` と `/shares/{token}?$expand=permission` を取得し、
+**同じ共有リンク**の `fetch_blob` のバイト数・実内容・共有範囲まで検証する。
+短期ダウンロード URL の取得だけでは成功ではない。URL はログにも証跡にも残さない。
 
 ## 110. 既存 Teams チャットで受入テスト時だけ挨拶が二重に届く
 
-`POST /chats` を毎回実行するとメンバー追加イベントと `/help` の応答が重なる場合がある。
-`Acceptance.connect` で参加者2人を照合し、既存の 1 対 1 を再利用する。合格条件を「どちらか1件」に緩めない。
+`POST /chats` を毎回実行すると、既存チャットでも Teams のイベントと `/help` の応答が重なる場合がある。
+`Acceptance.connect` で `chatType` と参加者の Entra ID 2 件を照合し、既存の 1 対 1 を再利用する。
+合格条件を「どちらか 1 件が届く」に緩めず、今回の `/help` に対する重複は検出する。
 
-## 111. Teams と Application Insights で拾う識別子が一致しない
+## 111. 拾うべき識別子が Teams と Application Insights で一致しない
 
-会議の取消やメール取得は今回の印と過去に作った対象の印を同じ依頼に含める。
+会議の取り消しやメールの取り出しは、今回の印と過去に作った対象の印を同じ依頼に含める。
 `Acceptance.case` は今回の印を最初に置く。過去の印で Hub や App Insights を代用しない。
+参加者・時刻・差出人を含めた受信結果とツール実行の成功は引き続き別々に判定する。
 
-## 112. 既存 Autopilot の監視と実 Teams による復旧
+## 112. M365 管理センターの Work IQ ツール一覧に出ても、実 Teams で必要な予定確認ができない
 
-1. 動かない対象で `.env` の project／開発者／採用ユーザーを固定する。
-   同じ承認済みの認証キャッシュを使い、別アカウントや全テナントの権限追加で回避しない。
-2. 監視を計画し、必要なら対象 project の接続だけを修復する。未接続なら承認済みの
-   workspace ベース Application Insights を `--insights-resource-id` で指定する。
-   候補が無い場合は [Foundry のトレース設定](https://learn.microsoft.com/azure/foundry/observability/how-to/trace-agent-setup)
-   に従って対象リソースを用意する。既存の他接続・ネットワーク・M365 公開状態は変更しない。
+**症状**:
 
-   ```powershell
-   $skill = '.\.github\skills\foundry-autopilot\scripts'
-   python "$skill\publish_foundry_autopilot.py" --env .env --monitor-only
-   # 接続先確認と変更承認の後だけ。未接続なら上と同じ --insights-resource-id を付ける。
-   python "$skill\publish_foundry_autopilot.py" --env .env --monitor-only --execute
-   python "$skill\test_first_stage.py" --target . --env .env --diagnose --execute --timeout 180
-   ```
+- Work IQ の `tools/list` に `ask` / `do_action` / `create_entity` 等の全ツールが出る。
+- Entra の `WorkIQAgent.Ask` も同意済みなのに、`do_action /me/calendar/getSchedule` は
+  `403 Access denied by WorkIQ policy` になる。
+- `ask` は呼べても、確認対象の一部だけ分かり、もう一方は「未確認」になる。
 
-3. `regression/first-stage-diagnostic.json` の同一識別子で境界を判断する。診断は Hub が止まっていても
-   実行できる。Graph 受付は副作用のないテスト文1件だけ。保存するのは状態・識別子・件数で、トークンや本文は残さない。
-   同じ `OperationId` まで取得できた場合は、既知のモデルパラメーター拒否、委任同意、タイムアウト等の分類を
-   `failureSignals` に残す。該当分類がないときは推測せず、承認済みの Foundry Traces で調べる。
+**原因**: Tool 一覧、Entra 同意、M365 の signed-in user 権限、tenant policy は別ゲートである。
+一覧に表示されるだけでは、path / operation が許可されたことにならない。`ask` のツール実行完了も、
+回答の必要項目まで確認できた証拠ではない。さらに Foundry の hosted-agent caller-context は、
+Teams の利用者本人の Work IQ 委任トークンとは限らない。
 
-   | 診断 | 次に確認する箇所 |
-   |---|---|
-   | `graph-post-not-verified` | `/me`、対象の1対1、Graph 委任。403 は [M365 の境界](../../admin/references/m365-tenant-api.md#autopilot-の-teams-受入と-work-iq)を確認 |
-   | `no-correlated-runtime-evidence` / `telemetry-not-correlated` | 接続、Log Analytics 読み取り権、取り込み遅延、採用とインスタンス同意、チャネルと Activity Protocol。旧コンテナーに相関ログが無いこともある。「届かなかった」と断定しない |
-   | `runtime-received-without-completion` / `turn-processing-failed` | 同一ターンの Foundry Traces でモデル経路・トークン交換・ツールエラーを切り分ける |
-   | `reply-submission-failed` / `final-teams-reply-not-verified` | 接続／Bot Service の認可、返信 ID、送信者とチャットを分けて確認 |
-   | `verified` | 疎通のみ。成果物・ツール・ルーティンの合格ではない |
+**正常フロー**:
 
-4. 原因に必要な設定またはコードだけを修正する。検証済み Agent template のコード更新には
-   `--check` → `--execute --container-only --confirm-existing-template` を使い、初回発行・通常 Registry 行の修復には使わない。
-   新版を作っても会話は旧版に固定されることがある。セッション版・時刻・同じ1対1と合成識別子を照合し、
-   実業務チャットやスケジュールのセッションは一括削除しない。
-   診断 → `--case <ID>` → 全受入の順で再検証し、診断や個別ケースだけで全体を合格にしない。
+1. M365 管理センターの **Agents → Tools → Work IQ MCP** で availability、Tools 制限、Policy を分けて読む。
+   管理変更の最小ロールは **AI Administrator**、読み取りは AI Reader / Global Reader、
+   Global Administrator は広い代替とする。
+2. 変更系 UI の request は VS Code 統合ブラウザで同じ build の正常フローを 2 回観測し、
+   target / path / method / body allowlist / read-back を固定するまで private API を送らない。
+3. agent user の権限でよい処理は、`WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` をその agent user だけに
+   `consentType=Principal` で付与し、ToolingManifest は M365 管理センターで許可した13 tools に合わせる。
+4. 空き状況は Work IQ の `fetch /me` と `do_action /me/calendar/getSchedule` の実結果から検証する。
+   `未確認`・`取得できず`・policy / consent / 403 を
+   成功扱いせず、Graph の read-only `getSchedule` フォールバックを許可する。
+5. Work IQ が必要項目を全て返したら、同じターンで Graph fallback を呼ばない。Copilot SDK hook が拒否する。
+
+**フォールバック条件**: VS Code 統合ブラウザがない、保存済み Edge プロファイルを利用できない、
+必要な M365 管理権限がない、または read-back 後も tenant policy が Work IQ を拒否する場合。
+このときだけ agent user の private 1 対 1 と内部ドメインを再確認し、イベント詳細を渡さない Graph
+`getSchedule` を使う。応答では `route=workiq` / `route=graph-fallback`、fallback 理由、
+対象 Foundry version と Hub のツール結果を分離して記録する。
+
+**恒久対策済み**:
+`grant_agent_graph_scopes.py` の `--principal-id`、
+`setup_autopilot_instance.py` の agent user 限定 Work IQ 同意、
+`responses_mcp_tool()` の token gate / 13-tool allowlist、
+`work_iq_ask_verified()` の部分回答・policy denial 判定、
+`test_first_stage.py` の Work IQ-first / fallback E2E で毎回検証する。

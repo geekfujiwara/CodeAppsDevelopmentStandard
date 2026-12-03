@@ -543,6 +543,8 @@ OVERLAY_REQUIREMENTS = f"""
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
 github-copilot-sdk>=1.0.13
+# Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
+mcp>=2.0.0
 # Foundry state store for schedules (B11); only Invocations sessions use it.
 azure-ai-agentserver-core==2.2.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
@@ -655,6 +657,30 @@ def patch_welcome(path: Path) -> bool:
     return True
 
 
+def patch_work_iq_context(path: Path) -> bool:
+    content = path.read_text(encoding="utf-8")
+    if "with work_iq_gateway_call(" in content:
+        return True
+    import_anchor = "from .request_correlation import (\n"
+    call_anchor = (
+        '                    response = await start_agent_process(\n'
+        '                        req, req.app["agent_app"], req.app["adapter"]\n'
+        '                    )\n'
+    )
+    if content.count(import_anchor) != 1 or content.count(call_anchor) != 1:
+        return False
+    content = content.replace(import_anchor, "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
+                              + import_anchor, 1)
+    content = content.replace(
+        call_anchor,
+        "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
+        + "".join("    " + line for line in call_anchor.splitlines(keepends=True)),
+        1,
+    )
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
+
+
 # Upstream drops a turn whose text is empty, which is exactly what a file sent without a caption
 # looks like (B16), and pastes the raw exception into the chat, where the model later reads it
 # back as proof that a feature is broken (troubleshooting #80).
@@ -720,40 +746,6 @@ def patch_turn_handling(path: Path) -> bool:
         1,
     )
     path.write_text(patched, encoding="utf-8", newline="\n")
-    return True
-
-
-def patch_acceptance_trace(path: Path) -> bool:
-    content = path.read_text(encoding="utf-8")
-    if "Acceptance reply_submitted:" in content:
-        return True
-    edits = {
-        "from .incoming_files import has_files\n":
-            "from .incoming_files import has_files\nfrom .eval_turns import acceptance_marker\n",
-        "        async def on_message(context: TurnContext, _: TurnState) -> None:\n":
-            "        async def on_message(context: TurnContext, _: TurnState) -> None:\n"
-            "            marker = (acceptance_marker(context.activity.text or '')\n"
-            "                      if str(context.activity.channel_id).startswith('msteams') else None)\n"
-            "            failure_phase = 'processing_failed'\n"
-            "            if marker:\n"
-            '                logger.info("Acceptance received: %s", marker)\n',
-        '                logger.info("📨 %s", user_message)\n':
-            '                logger.debug("Activity message received")\n',
-        "                    await context.send_activity(_create_message_activity(response))\n":
-            "                    failure_phase = 'reply_failed'\n"
-            "                    await context.send_activity(_create_message_activity(response))\n"
-            "                    if marker:\n"
-            '                        logger.info("Acceptance reply_submitted: %s", marker)\n',
-        '                logger.exception("Error processing message")\n':
-            "                if marker:\n"
-            '                    logger.warning("Acceptance %s: %s", failure_phase, marker)\n'
-            '                logger.exception("Error processing message")\n',
-    }
-    if any(content.count(old) != 1 for old in edits):
-        return False
-    for old, new in edits.items():
-        content = content.replace(old, new, 1)
-    path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
 
@@ -1000,7 +992,7 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     content = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
     entries = (".env", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
-               "regression/first-stage-cases/", "regression/first-stage-diagnostic.json")
+               "regression/first-stage-cases/")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
@@ -1086,13 +1078,13 @@ def scaffold_foundry_autopilot(
         )
     if not patch_welcome(package_dir / "host_agent_server.py"):
         raise ValueError("The upstream hire and /help greeting handlers changed; update their patch before deployment.")
+    if not patch_work_iq_context(package_dir / "host_agent_server.py"):
+        raise ValueError("The upstream Activity entry point changed; update the Work IQ caller-context patch.")
     if not patch_turn_handling(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py の空メッセージ判定・例外表示を差し替えられませんでした。"
             "添付だけの発言が無視され、例外の中身がチャットに出ます（→ troubleshooting.md #84）。"
         )
-    if not patch_acceptance_trace(package_dir / "host_agent_server.py"):
-        raise ValueError("The upstream Teams message handler changed; update the acceptance trace patch.")
     if not patch_schedule_routes(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py に定期実行の受け口を足せませんでした。"

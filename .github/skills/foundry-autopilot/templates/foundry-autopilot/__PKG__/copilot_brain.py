@@ -22,7 +22,7 @@ from typing import Any, Awaitable, Callable, Sequence
 from copilot import CopilotClient, PermissionHandler, ProviderConfig, SessionEventType
 
 from .model_provider import build_provider_options, build_system_message, build_tool_filters
-from .untrusted_content import UntrustedContent, guard_tool_use, is_trusted
+from .untrusted_content import UntrustedContent, guard_tool_use, guard_work_iq_write, is_trusted
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +98,8 @@ class CopilotBrain:
         # Read by the hooks at call time, so a new fence per turn needs no new session.
         self._fence = UntrustedContent()
         self._channel = ""
+        self._calendar_work_iq_verified = False
+        self._user_message = ""
 
     async def close(self) -> None:
         for session, _ in self._sessions.values():
@@ -131,6 +133,8 @@ class CopilotBrain:
         async with self._lock:
             self._fence = UntrustedContent()
             self._channel = channel
+            self._calendar_work_iq_verified = False
+            self._user_message = message
             session = await self._session_for(
                 conversation_id=conversation_id,
                 instructions=instructions,
@@ -246,7 +250,16 @@ class CopilotBrain:
 
     async def _pre_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
-        reason = guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
+        if (tool_name.casefold() == "get_calendar_availability"
+                and self._calendar_work_iq_verified):
+            logger.info("Calendar Graph fallback denied because Work IQ already verified the read.")
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Work IQ Ask already completed this calendar availability read.",
+            }
+        reason = guard_work_iq_write(
+            tool_name, data.get("toolArgs"), message=self._user_message, channel=self._channel
+        ) or guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
         if reason is None:
             return None
         logger.warning("Tool call %s refused by guard (channel=%s)", tool_name, self._channel)
@@ -254,6 +267,8 @@ class CopilotBrain:
 
     async def _post_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
+        if work_iq_ask_verified(tool_name, data.get("toolResult"), data.get("toolArgs")):
+            self._calendar_work_iq_verified = True
         if is_trusted(tool_name):
             return None
         logger.info("Fenced output of %s", tool_name)
@@ -311,6 +326,10 @@ class CopilotBrain:
             except Exception:  # noqa: BLE001 - best effort
                 pass
         return answer.strip()
+
+    @property
+    def calendar_work_iq_verified(self) -> bool:
+        return self._calendar_work_iq_verified
 
 
 class _ProgressReporter:
@@ -409,6 +428,55 @@ def _add_usage(total: dict[str, Any], data: Any) -> None:
         total[key] = total.get(key, 0) + int(getattr(data, key, 0) or 0)
 
 
+def responses_mcp_tool(server: dict[str, Any], bearer: str | None) -> dict[str, Any] | None:
+    name = server.get("mcpServerName") or server.get("name") or ""
+    url = server.get("url", "")
+    if not url or (not bearer and server.get("requiresToken") is True):
+        return None
+    tool: dict[str, Any] = {
+        "type": "mcp",
+        "server_label": name,
+        "server_url": url,
+        "server_description": f"MCP server: {name}",
+        "require_approval": "never",
+    }
+    if isinstance(server.get("allowedTools"), list):
+        tool["allowed_tools"] = list(server["allowedTools"])
+    if bearer:
+        tool["headers"] = {"Authorization": f"Bearer {bearer}"}
+    return tool
+
+
+def work_iq_ask_verified(tool_name: str, result: Any, arguments: Any = None) -> bool:
+    name = tool_name.casefold().replace("_", "-")
+    if "workiq" not in name or not name.endswith("-ask") or result is None:
+        return False
+    if isinstance(result, dict) and (
+        result.get("isError") is True
+        or isinstance(result.get("error"), (str, dict))
+    ):
+        return False
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    if not text.strip():
+        return False
+    denial = (
+        "access denied", "not authorized", "unauthorized", "forbidden",
+        "consent required", "consentneeded", "no-caller-context",
+        "policy blocked", "workiq policy", "aadsts",
+        "could not determine", "could not verify", "couldn't verify", "could not access",
+        "unable to determine", "unable to verify", "未確認", "確認できず", "確認できません",
+        "取得できず", "取得できません",
+    )
+    folded = text.casefold()
+    if any(item in folded for item in denial):
+        return False
+    question = arguments.get("question", "") if isinstance(arguments, dict) else ""
+    required_hours = {
+        value[:2] for value in re.findall(r"(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)", question)
+    }
+    return not required_hours or all(re.search(rf"(?<!\d){hour}:[0-5]\d", text) for hour in required_hours)
+
+
 def mcp_servers_from_responses_tools(tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Reshape Responses-API ``{"type": "mcp", ...}`` tools into SDK server configs."""
     servers: dict[str, dict[str, Any]] = {}
@@ -421,6 +489,8 @@ def mcp_servers_from_responses_tools(tools: list[dict[str, Any]]) -> dict[str, d
         server: dict[str, Any] = {"type": "http", "url": url}
         if tool.get("headers"):
             server["headers"] = tool["headers"]
+        if tool.get("allowed_tools"):
+            server["tools"] = list(tool["allowed_tools"])
         if tool.get("server_description"):
             server["display_name"] = tool["server_description"]
         servers[label] = server

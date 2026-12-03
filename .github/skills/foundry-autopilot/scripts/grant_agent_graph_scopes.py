@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Grant Microsoft Graph *delegated* scopes to the Agent 365 agent instance
-service principal, so the self-hosted app can call Graph as the agentic user.
+"""Grant resource *delegated* scopes to the Agent 365 agent instance.
+
+The normal Work IQ route requests ``WorkIQAgent.Ask`` / ``WorkIQ.Read`` /
+``WorkIQ.Act`` with ``--principal-id`` bound to the hired agent user.
+``Principal`` consent is the standard; tenant-wide Work IQ consent is not the
+default.
 
 Use this when a capability is not reachable through the Work IQ MCP server.
 Work IQ enforces its own Rego path allowlist on top of Entra consent, and
@@ -33,18 +37,21 @@ Entra allows only one row per pair, and POSTing a second one fails.
 
 Requires Microsoft Graph ``DelegatedPermissionGrant.ReadWrite.All`` (or an
 administrator role such as Privileged Role Administrator / Global
-Administrator). Uses the Azure CLI login, so run ``az login`` first.
+Administrator). Uses the shared ``auth_helper`` cache; it does not run ``az login``.
 
 Usage:
     python scripts/grant_agent_graph_scopes.py --instance-id <guid>
     python scripts/grant_agent_graph_scopes.py --instance-name "Contoso Agent A" \
         --scopes "User.Read Chat.Create Chat.Read ChatMessage.Send"
     python scripts/grant_agent_graph_scopes.py --instance-id <guid> --check
+    python scripts/grant_agent_graph_scopes.py --resource-app-id <WORK_IQ_APP_ID> \
+        --scopes "WorkIQAgent.Ask WorkIQ.Read WorkIQ.Act" --principal-id <agent-user-object-id>
 """
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -53,6 +60,7 @@ from requests import RequestException, Session
 
 # Microsoft Graph. Same appId in every tenant; the objectId differs per tenant.
 GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
+WORK_IQ_APP_ID = "fdcc1f02-fc51-4226-8753-f668596af7f7"
 GRAPH = "https://graph.microsoft.com/v1.0"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 # Enough to create a chat and post into it as the agent itself.
@@ -124,11 +132,16 @@ def assert_scopes_published(resource: dict, wanted: list[str]) -> None:
         )
 
 
-def resource_grant(graph: Session, client_id: str, resource_id: str) -> dict | None:
+def resource_grant(
+    graph: Session, client_id: str, resource_id: str, principal_id: str | None = None
+) -> dict | None:
     grants = graph_collection(graph, f"/servicePrincipals/{client_id}/oauth2PermissionGrants")
-    matches = [g for g in grants if g["resourceId"] == resource_id and g["consentType"] == "AllPrincipals"]
+    consent_type = "Principal" if principal_id else "AllPrincipals"
+    matches = [g for g in grants if g["resourceId"] == resource_id
+               and g["consentType"] == consent_type
+               and (not principal_id or g.get("principalId") == principal_id)]
     if len(matches) > 1:
-        raise RuntimeError("Multiple tenant-wide grants for this resource. No changes were made.")
+        raise RuntimeError("Multiple matching delegated grants for this resource and principal. No changes were made.")
     return matches[0] if matches else None
 
 
@@ -143,18 +156,35 @@ def main() -> int:
         "--resource-app-id", default=GRAPH_APP_ID,
         help="Resource appId. Default Microsoft Graph; Dataverse is 00000007-0000-0000-c000-000000000000.",
     )
+    parser.add_argument(
+        "--principal-id",
+        help="Restrict the delegated grant to this one user/agent object ID instead of all principals.",
+    )
     parser.add_argument("--check", action="store_true", help="Only report the current grant state.")
     parser.add_argument("--env", default=".env")
     args = parser.parse_args()
 
     load_env(Path(args.env))
-    instance_id = args.instance_id or (None if args.instance_name else os.environ.get("A365_AGENT_INSTANCE_ID"))
+    instance_id = args.instance_id or (
+        None if args.instance_name else
+        os.environ.get("A365_AGENT_INSTANCE_ID") or os.environ.get("AGENT_INSTANCE_APP_ID")
+    )
     if not instance_id and not args.instance_name:
         parser.error("--instance-id or --instance-name is required (or set A365_AGENT_INSTANCE_ID).")
 
     wanted = sorted({s for s in args.scopes.split() if s})
     if not wanted:
         parser.error("--scopes must list at least one delegated permission.")
+    principal_id = args.principal_id
+    if not principal_id and args.resource_app_id == WORK_IQ_APP_ID:
+        principal_id = os.environ.get("AGENTIC_USER_ID", "").strip() or None
+        if not principal_id:
+            parser.error("--principal-id is required for Work IQ, or set AGENTIC_USER_ID in .env.")
+    if principal_id and not re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", principal_id
+    ):
+        parser.error("--principal-id must be an Entra object ID (GUID).")
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
     from auth_helper import get_session
@@ -172,12 +202,13 @@ def main() -> int:
             print(f"instance : {instance['displayName']} ({instance['appId']})")
             print(f"resource : {resource['displayName']} ({args.resource_app_id})")
             print(f"scopes   : {' '.join(wanted)}")
+            print("consent  : Principal (agent user only)" if principal_id else "consent  : AllPrincipals")
 
-            existing = resource_grant(graph, client_id, resource_id)
+            existing = resource_grant(graph, client_id, resource_id, principal_id)
             current = set(existing["scope"].split()) if existing else set()
             missing = set(wanted) - current
             if not missing:
-                print("OK: all requested scopes already granted (AllPrincipals).")
+                print(f"OK: all requested scopes already granted ({existing['consentType']}).")
                 return 0
             if args.check:
                 print(f"MISSING: {' '.join(sorted(missing))}. Rerun without --check to grant them.")
@@ -189,14 +220,16 @@ def main() -> int:
                                        json={"scope": merged}, timeout=60)
             else:
                 response = graph.post(f"{GRAPH}/oauth2PermissionGrants", json={
-                    "clientId": client_id, "consentType": "AllPrincipals",
+                    "clientId": client_id,
+                    "consentType": "Principal" if principal_id else "AllPrincipals",
+                    **({"principalId": principal_id} if principal_id else {}),
                     "resourceId": resource_id, "scope": merged,
                 }, timeout=60)
             response.raise_for_status()
             for attempt in range(4):
-                grant = resource_grant(graph, client_id, resource_id)
+                grant = resource_grant(graph, client_id, resource_id, principal_id)
                 if grant and set(merged.split()) <= set(grant["scope"].split()):
-                    print(f"Verified grant (AllPrincipals): {merged}")
+                    print(f"Verified grant ({grant['consentType']}): {merged}")
                     return 0
                 if attempt < 3:
                     time.sleep(2)

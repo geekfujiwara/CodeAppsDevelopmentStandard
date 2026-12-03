@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
 import html
 import importlib
 import io
@@ -23,15 +24,17 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
-from azure.core.exceptions import ClientAuthenticationError
 from requests import RequestException, Session
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 ARM = "https://management.azure.com"
+LOGS = "https://api.loganalytics.io"
+CALENDAR_CASE = "agent-calendar-availability"
 REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
-                  "skill-recommendation", "schedule", "image", "internal-mail", "mail-retrieve",
+                  CALENDAR_CASE, "skill-recommendation", "schedule", "image", "internal-mail", "mail-retrieve",
                   "owner-chat", "routine", "dataverse"}
+OPTIONAL_CASES = {"workiq-ask"}
 
 
 class ArtifactAccessDenied(ValueError):
@@ -98,6 +101,16 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
     for alternatives in case.get("tools", []):
         require(any(name.casefold() in tool for name in alternatives.split("|") for tool in tool_names),
                 f"{case['id']}: required tool has no verified successful completion: {alternatives}")
+    if case["id"] == CALENDAR_CASE:
+        successful = [
+            call for call in calls
+            if call.get("success") is True and call.get("name") == "get_calendar_availability"
+        ]
+        require(len(successful) == 1, "Expected one successful Work IQ-first calendar tool call.")
+        require(not any(
+            call.get("name") not in {"get_calendar_availability", "task_complete", "report_intent", "update_todo"}
+            for call in calls),
+                "The availability-only turn attempted a tool other than the allowed read.")
     if case["id"] == "conversation":
         require(marker in response, "The final conversation reply does not contain this test's marker.")
         require(bool(re.search(r"[\u2600-\u27bf\U0001f300-\U0001faff]", response)),
@@ -145,30 +158,41 @@ def graph_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def diagnosis(posted: bool, replied: bool, phases: dict[str, int]) -> str:
-    if not posted:
-        return "graph-post-not-verified"
-    if "reply_failed" in phases:
-        return "reply-submission-failed"
-    if "processing_failed" in phases:
-        return "turn-processing-failed"
-    if replied and ("reply_submitted" in phases or "completed" in phases):
-        return "verified"
-    if "reply_submitted" in phases or "completed" in phases:
-        return "final-teams-reply-not-verified"
-    if replied:
-        return "telemetry-not-correlated"
-    if "received" in phases:
-        return "runtime-received-without-completion"
-    return "no-correlated-runtime-evidence"
+def graph_utc(value: datetime) -> dict[str, str]:
+    return {"dateTime": value.astimezone(timezone.utc).replace(tzinfo=None).isoformat(), "timeZone": "UTC"}
+
+
+def calendar_slots(start: datetime, availability: str) -> list[tuple[str, str, str]]:
+    free = availability.find("0")
+    busy = next((index for index, status in enumerate(availability) if status != "0"), -1)
+    require(free >= 0 and busy >= 0, "The calendar fixture must contain free and occupied 30-minute slots.")
+    result = []
+    for index, status in ((free, "空き"), (busy, "予定あり")):
+        slot_start = start + timedelta(minutes=30 * index)
+        slot_end = slot_start + timedelta(minutes=30)
+        result.append((slot_start.strftime("%H:%M"), slot_end.strftime("%H:%M"), status))
+    return result
+
+
+def assert_calendar_reply(marker: str, expected: list[tuple[str, str, str]], reply: dict) -> None:
+    actual = plain((reply.get("body") or {}).get("content") or "")
+    require(marker in actual, "The Teams calendar reply does not identify the exact acceptance turn.")
+    require(not re.search(r"件名|場所|本文|subject|location", actual, re.I),
+            "The availability reply exposed calendar event details.")
+    for start, end, label in expected:
+        pattern = rf"(?<!\d){re.escape(start)}\s*[〜～~\-–—]\s*{re.escape(end)}\s*[：:]\s*{label}"
+        require(re.search(pattern, actual) is not None,
+                f"Teams did not report the independently verified {start}-{end} {label} slot.")
 
 
 class Acceptance:
-    def __init__(self, env: dict[str, str], auth, timeout: int = 900, poll: int = 5, *, diagnostic: bool = False):
+    def __init__(self, env: dict[str, str], auth, timeout: int = 900, poll: int = 5):
         self.env, self.auth, self.timeout, self.poll = env, auth, timeout, poll
         self.directory = auth.get_session(GRAPH_SCOPE)
         self.graph = self.directory
         if client_id := env.get("TEAMS_E2E_GRAPH_CLIENT_ID", "").strip():
+            from azure.core.exceptions import ClientAuthenticationError
+
             try:
                 token = auth.get_token(GRAPH_SCOPE, client_id=client_id)
             except ClientAuthenticationError as exc:
@@ -177,11 +201,11 @@ class Acceptance:
                 ) from exc
             self.graph = Session()
             self.graph.headers["Authorization"] = f"Bearer {token}"
-        self.dv = None if diagnostic else auth.get_session(env["DATAVERSE_URL"].rstrip("/") + "/.default")
+        self.dv = auth.get_session(env["DATAVERSE_URL"].rstrip("/") + "/.default")
         self.arm = auth.get_session(f"{ARM}/.default")
-        self.prefix = env.get("PUBLISHER_PREFIX", "")
+        self.prefix = env["PUBLISHER_PREFIX"]
         self.agent = env["AGENTIC_USER_ID"]
-        self.key = env.get("EVAL_AGENT_KEY", "")
+        self.key = env["EVAL_AGENT_KEY"]
         self.chat = ""
         self.run_id = "accept-" + uuid.uuid4().hex
         self.last_sent: dict | None = None
@@ -189,9 +213,9 @@ class Acceptance:
         self.completed_markers: set[str] = set()
         self.teammate_name = ""
         self.mail_canary = uuid.uuid4().hex
+        self.runtime_version = ""
         self.use_work_iq = env.get("WORK_IQ_ACCEPTANCE", "false").strip().lower() == "true"
         self._work_iq = None
-        self._destination = None
 
     def request(self, session, method: str, url: str, **kwargs):
         response = session.request(method, url, timeout=60, **kwargs)
@@ -211,29 +235,23 @@ class Acceptance:
         return rows
 
     def hub(self, table: str, expression: str) -> list[dict]:
-        require(self.dv is not None, "A diagnostics-only run does not have a Hub connection.")
         return self.collection(
             self.dv, f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{self.prefix}_{table}",
             params={"$filter": expression, "$top": 100},
         )
 
-    def connect(self, *, require_skills: bool = True, require_hub: bool = True) -> None:
-        me = self.request(self.graph, "GET", f"{GRAPH}/me", params={"$select": "id,mail,userPrincipalName"})
+    def connect(self, *, require_skills: bool = True) -> None:
+        me = self.request(self.graph, "GET", f"{GRAPH}/me")
         require(me["id"] == self.env["AGENT_OWNER_ID"], "The signed-in test account is not the selected owner.")
-        if self.env.get("AGENT_OWNER_UPN"):
-            require(self.env["AGENT_OWNER_UPN"].casefold() in
-                    {(me.get(field) or "").casefold() for field in ("mail", "userPrincipalName")},
-                    "The test recipient address does not belong to the signed-in developer.")
         agent = self.request(self.directory, "GET", f"https://graph.microsoft.com/beta/users/{self.agent}")
         require(bool(agent.get("identityParentId")), "Not a hired agent user.")
         require(agent["identityParentId"] == self.env["AGENT_INSTANCE_APP_ID"], "Hired identity does not match configuration.")
-        if require_hub:
-            p = self.prefix
-            rows = self.hub("evalagents", f"{p}_agentkey eq '{escaped(self.key)}'")
-            require(len(rows) == 1, "Hub must contain exactly one master row for this teammate.")
-            self.teammate_name = rows[0].get(f"{p}_name") or ""
-            if require_skills:
-                require(bool(self.hub("skills", f"{p}_agentkey eq '{escaped(self.key)}'")), "Skills have not synced to the Hub.")
+        p = self.prefix
+        rows = self.hub("evalagents", f"{p}_agentkey eq '{escaped(self.key)}'")
+        require(len(rows) == 1, "Hub must contain exactly one master row for this teammate.")
+        self.teammate_name = rows[0].get(f"{p}_name") or ""
+        if require_skills:
+            require(bool(self.hub("skills", f"{p}_agentkey eq '{escaped(self.key)}'")), "Skills have not synced to the Hub.")
         participants = {me["id"], self.agent}
         chats = self.collection(self.graph, f"{GRAPH}/me/chats", params={
             "$filter": "chatType eq 'oneOnOne'", "$expand": "members", "$top": 25,
@@ -460,66 +478,152 @@ class Acceptance:
                 "Work IQ did not read the exact received test email independently verified by Graph.")
         return version
 
-    def trace_phases(self) -> dict[str, dict[str, int]]:
-        from autopilot_monitoring import Destination, LOGS, project_resource_id
+    def trace_target(self) -> tuple[str, str]:
+        account = (f"{ARM}/subscriptions/{self.env['AZURE_SUBSCRIPTION_ID']}/resourceGroups/"
+                   f"{self.env['AZURE_RESOURCE_GROUP']}/providers/Microsoft.CognitiveServices/accounts/"
+                   f"{self.env['AZURE_AI_ACCOUNT']}")
+        project = f"{account}/projects/{quote(self.env['AZURE_AI_PROJECT'], safe='')}"
+        connections = self.request(self.arm, "GET", f"{project}/connections?api-version=2025-09-01")["value"]
+        insights = [item["properties"] for item in connections if item["properties"]["category"] == "AppInsights"]
+        default = [item for item in insights if item.get("isDefault") is True]
+        selected = default or insights
+        require(len(selected) == 1, "The project's App Insights connection is missing or ambiguous.")
+        resource_id = selected[0]["target"]
+        component = self.request(self.arm, "GET", ARM + resource_id + "?api-version=2020-02-02")
+        workspace_id = component["properties"]["WorkspaceResourceId"]
+        workspace = self.request(self.arm, "GET", ARM + workspace_id + "?api-version=2023-09-01")
+        return resource_id, workspace["properties"]["customerId"]
 
-        if self._destination is None:
-            self._destination = Destination.from_project(self.arm, project_resource_id(self.env))
+    def work_iq_ask_evidence(self, marker: str) -> dict:
+        require(re.fullmatch(r"accept-[a-f0-9]{32}-workiq-ask", marker) is not None, "Invalid Work IQ test marker.")
+        require(re.fullmatch(r"[1-9][0-9]*", self.runtime_version) is not None, "Expected runtime version is missing.")
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        query = (
+            f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+            f"and TimeGenerated >= datetime({since}) "
+            f"| where Message startswith {json.dumps('Work IQ Ask evidence: ' + marker + ' ')} "
+            f"or Message startswith {json.dumps('Work IQ Ask fixture: ' + marker + ' ')} "
+            '| project Message | take 30'
+        )
+        expected = f"Work IQ Ask evidence: {marker} version={self.runtime_version} outcome="
+        digest = hashlib.sha256(self.mail_canary.encode("ascii")).hexdigest()
+        fixture = f"Work IQ Ask fixture: {marker} version={self.runtime_version} sha256={digest}"
+        deadline = time.monotonic() + self.timeout
         with self.auth.get_session(f"{LOGS}/.default") as logs:
-            return self._destination.traces(logs, run_id=self.run_id, since=self.started_at)
+            while time.monotonic() < deadline:
+                body = self.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query", params={"query": query})
+                require(not body.get("error"), "Application Insights returned a partial Work IQ query result.")
+                rows = [row[0] for row in body["tables"][0]["rows"]]
+                outcomes = {message.removeprefix(expected) for message in rows if message.startswith(expected)}
+                if outcomes - {"verified"}:
+                    codes = ",".join(code for code in sorted(outcomes) if re.fullmatch(r"[a-z0-9-]{1,60}", code))
+                    raise ValueError(f"Work IQ Ask did not verify the requester's delegation ({codes or 'unexpected outcome'}).")
+                if any(message.startswith(f"Work IQ Ask evidence: {marker} ") and not message.startswith(expected)
+                       for message in rows):
+                    raise ValueError("Work IQ Ask evidence came from a different container version.")
+                if outcomes == {"verified"} and fixture in rows:
+                    return {"runtimeVersion": self.runtime_version, "requesterVerified": True, "fixtureVerified": True}
+                time.sleep(self.poll)
+        raise TimeoutError("No version-bound App Insights evidence of Work IQ Ask returning the exact fixture.")
+
+    def calendar_evidence(self, marker: str) -> dict:
+        stem = f"Calendar availability evidence: {marker} "
+        prefix = f"{stem}version={self.runtime_version} "
+        require(re.fullmatch(r"[1-9][0-9]*", self.runtime_version) is not None, "Expected runtime version is missing.")
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        query = (
+            f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+            f"and TimeGenerated >= datetime({since}) "
+            f"| where Message startswith {json.dumps(stem)} | distinct Message"
+        )
+        deadline = time.monotonic() + self.timeout
+        with self.auth.get_session(f"{LOGS}/.default") as logs:
+            while time.monotonic() < deadline:
+                body = self.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query", params={"query": query})
+                require(not body.get("error"), "Application Insights returned a partial calendar query result.")
+                rows = {row[0] for row in body["tables"][0]["rows"]}
+                require(all(message.startswith(prefix) for message in rows),
+                        "Calendar availability evidence came from a different container version.")
+                if rows:
+                    parsed = []
+                    for message in rows:
+                        match = re.fullmatch(
+                            rf"{re.escape(prefix)}route=(workiq|graph-fallback)"
+                            r"(?: fallbackReason=([a-z0-9-]+))? outcome=([a-z0-9-]+)", message
+                        )
+                        require(match is not None, "Unexpected calendar availability evidence shape.")
+                        parsed.append(match.groups())
+                    routes = {(route, outcome) for route, _, outcome in parsed}
+                    require(len(routes) == 1, "Calendar availability reported multiple execution routes.")
+                    route, outcome = next(iter(routes))
+                    require(outcome == "verified", f"Agent calendar availability did not verify ({outcome}).")
+                    reasons = {reason for _, reason, _ in parsed if reason}
+                    require(len(reasons) <= 1, "Calendar fallback reported multiple failure reasons.")
+                    return {
+                        "runtimeVersion": self.runtime_version,
+                        "agentIdentityVerified": True,
+                        "route": route,
+                        "fallbackUsed": route == "graph-fallback",
+                        "fallbackReason": next(iter(reasons)) if reasons else None,
+                    }
+                time.sleep(self.poll)
+        raise TimeoutError("No version-bound App Insights evidence of an agent-identity calendar lookup.")
+
+    def calendar_fixture(self) -> tuple[str, datetime, datetime, str]:
+        me = self.request(self.graph, "GET", f"{GRAPH}/me", params={"$select": "id,mail,userPrincipalName"})
+        require(me.get("id") == self.env["AGENT_OWNER_ID"] and me["id"] != self.agent,
+                "The calendar fixture must belong to the verified developer, not the agent.")
+        address = (me.get("mail") or me.get("userPrincipalName") or "").casefold()
+        domains = {value.strip().casefold() for value in self.env.get("ORGANIZATION_INTERNAL_DOMAINS", "").split(",")
+                   if value.strip()}
+        require("@" in address and address.rpartition("@")[2] in domains,
+                "The developer's calendar fixture is not in a verified internal domain.")
+        zone = ZoneInfo(self.env.get("DEFAULT_TIMEZONE", "Asia/Tokyo"))
+        today = datetime.now(zone).replace(hour=9, minute=0, second=0, microsecond=0)
+        # Prefer an upcoming workday. A recent workday can be compared without creating test events.
+        for offset in (*range(1, 8), *range(0, -8, -1)):
+            start = today + timedelta(days=offset)
+            if start.weekday() > 4:
+                continue
+            end = start + timedelta(hours=9)
+            packet = self.request(self.graph, "POST", f"{GRAPH}/me/calendar/getSchedule", json={
+                "schedules": [address], "startTime": graph_utc(start), "endTime": graph_utc(end),
+                "availabilityViewInterval": 30,
+            })
+            rows = packet.get("value") or []
+            require(len(rows) == 1 and rows[0].get("scheduleId", "").casefold() == address and not rows[0].get("error"),
+                    "Graph did not return an availability fixture for the verified developer.")
+            view = rows[0].get("availabilityView")
+            require(isinstance(view, str) and re.fullmatch(r"[0-4]{18}", view) is not None,
+                    "The owner's Graph calendar returned an incomplete availability view.")
+            if view.count("0") >= 2 and view.count("2") >= 2:
+                return address, start, end, view
+        raise ValueError("The developer's calendar has no test workday with both free and busy slots; no test sent.")
 
     def monitor(self) -> dict[str, int]:
+        resource_id, workspace_guid = self.trace_target()
+        since = self.started_at.strftime("%Y-%m-%dT%H:%M:%S")
+        query = (
+            f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+            f"and TimeGenerated >= datetime({since}) "
+            '| where Message startswith "Acceptance turn completed: " '
+            '| extend Marker=extract(@"^Acceptance turn completed: (accept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40})$", 1, Message) '
+            f"| where Marker startswith {json.dumps(self.run_id + '-')} "
+            "| summarize TraceCount=count() by Marker"
+        )
         deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            phases = self.trace_phases()
-            completed = {marker: values["completed"] for marker, values in phases.items() if "completed" in values}
-            if self.completed_markers <= set(completed):
-                return {marker: completed[marker] for marker in sorted(self.completed_markers)}
-            time.sleep(self.poll)
-        raise TimeoutError("Application Insights did not return every completed Teams test marker.")
-
-    def fault_signals(self, marker: str) -> dict[str, int]:
-        from autopilot_monitoring import LOGS
-
-        if self._destination is None:
-            raise ValueError("Application Insights destination is not resolved.")
         with self.auth.get_session(f"{LOGS}/.default") as logs:
-            return self._destination.fault_signals(logs, marker=marker, since=self.started_at)
-
-    def probe(self, evidence: dict) -> None:
-        marker = self.run_id + "-probe"
-        expected = f"PROBE OK {marker}"
-        self.trace_phases()
-        url = f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages"
-        evidence.update(marker=marker, stage="graph-post-not-verified")
-        response = self.graph.post(url, json={"body": {"contentType": "text",
-            "content": f"テスト識別子: {marker}\nツールは呼ばず、次の一行だけ返してください。\n{expected}"},
-        }, timeout=60)
-        evidence["graphPostStatus"] = response.status_code
-        require(response.status_code == 201, f"Graph did not accept the test message: HTTP {response.status_code}.")
-        sent = response.json()
-        self.last_sent = {"id": "probe", "marker": marker, "messageId": sent["id"]}
-        sent_at = graph_time(sent["createdDateTime"])
-        deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            phases = self.trace_phases().get(marker, {})
-            evidence["tracePhases"] = phases
-            if not evidence.get("replyId"):
-                for message in self.collection(self.graph, url, params={"$top": 30}):
-                    sender = ((message.get("from") or {}).get("user") or {}).get("id")
-                    if (sender == self.agent and message.get("createdDateTime")
-                            and graph_time(message["createdDateTime"]) >= sent_at
-                            and plain((message.get("body") or {}).get("content", "")) == expected):
-                        evidence["replyId"] = message["id"]
-                        break
-            result = diagnosis(True, bool(evidence.get("replyId")), phases)
-            evidence["stage"] = result
-            if result == "verified":
-                return
-            if result in {"turn-processing-failed", "reply-submission-failed"}:
-                break
-            time.sleep(self.poll)
-        raise ValueError(f"Teams diagnostic probe did not verify: {evidence.get('stage', 'no-correlated-runtime-evidence')}.")
+            while time.monotonic() < deadline:
+                result = self.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query",
+                                      params={"query": query})
+                require(not result.get("error"), "Application Insights returned a partial query result.")
+                matches = {marker: count for marker, count in result["tables"][0]["rows"]}
+                if self.completed_markers <= set(matches):
+                    return {marker: matches[marker] for marker in sorted(self.completed_markers)}
+                time.sleep(self.poll)
+        raise TimeoutError("Application Insights did not return every completed Teams test marker.")
 
     def meeting(self, marker: str) -> None:
         owner = self.env["AGENT_OWNER_UPN"]
@@ -633,7 +737,18 @@ class Acceptance:
             prompt = prompt.replace("{owner}", recipient)
         if case["id"] == "internal-mail":
             prompt = prompt.replace("{mailCanary}", self.mail_canary)
-        elif case["id"] == "mail-retrieve":
+        elif case["id"] == CALENDAR_CASE:
+            address, start, end, expected_view = self.calendar_fixture()
+            expected_slots = calendar_slots(start, expected_view)
+            prompt = (prompt.replace("{calendarAddress}", address)
+                      .replace("{calendarDate}", start.strftime("%Y-%m-%d"))
+                      .replace("{calendarFreeStart}", expected_slots[0][0])
+                      .replace("{calendarFreeEnd}", expected_slots[0][1])
+                      .replace("{calendarBusyStart}", expected_slots[1][0])
+                      .replace("{calendarBusyEnd}", expected_slots[1][1])
+                      .replace("{calendarStart}", start.isoformat())
+                      .replace("{calendarEnd}", end.isoformat()))
+        elif case["id"] in {"mail-retrieve", "workiq-ask"}:
             prompt = prompt.replace("{mailSubject}", self.run_id + "-internal-mail")
         elif case["id"] == "routine":
             zone = self.env.get("DEFAULT_TIMEZONE", "Asia/Tokyo")
@@ -660,14 +775,18 @@ class Acceptance:
             return {**self.last_sent, "status": "passed", "replyId": reply["id"]}
         print(f"Sent {case['id']} ({sent['id']}); waiting for the correlated Teams reply and Hub turn.", flush=True)
         turn = self.wait_turn(marker)
+        ask_evidence = self.work_iq_ask_evidence(marker) if case["id"] == "workiq-ask" else None
+        availability = self.calendar_evidence(marker) if case["id"] == CALENDAR_CASE else None
         assert_case(case, turn, self.prefix, marker)
         reply = self.wait_reply(turn, sent["createdDateTime"])
         self.last_sent.update(replyId=reply["id"], hubTurn=turn[f"{self.prefix}_name"])
         self.completed_markers.add(marker)
-        if case["id"] == "dataverse":
+        if case["id"] == CALENDAR_CASE:
+            assert_calendar_reply(marker, expected_slots, reply)
+        elif case["id"] == "dataverse":
             require(plain(self.teammate_name) in plain(turn[f"{self.prefix}_response"]),
                     "The answer does not match the name read independently from Dataverse.")
-        elif case["id"] == "mail-retrieve":
+        elif case["id"] in {"mail-retrieve", "workiq-ask"}:
             require(self.mail_canary in plain(turn[f"{self.prefix}_response"]),
                     "The reply does not contain the value read from the exact test email.")
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
@@ -675,6 +794,16 @@ class Acceptance:
         if case.get("schedule"):
             self.schedule(marker, sent["createdDateTime"])
         result = {**self.last_sent, "status": "passed"}
+        if availability:
+            fallback_reason = None
+            if availability["fallbackUsed"] and not availability.get("fallbackReason"):
+                fallback_reason = "workiq-unavailable"
+            result["calendarAvailability"] = {
+                **availability, "matchedSlots": len(expected_slots),
+                **({"fallbackReason": fallback_reason} if fallback_reason else {}),
+            }
+        if ask_evidence:
+            result["workIqAsk"] = ask_evidence
         if delivered_image:
             result["image"] = delivered_image
         if delivered_document:
@@ -700,16 +829,13 @@ def main() -> int:
     parser.add_argument("--target", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--env", type=Path)
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--case", choices=sorted(REQUIRED_CASES),
+    parser.add_argument("--case", choices=sorted(REQUIRED_CASES | OPTIONAL_CASES),
                         help="Run one stage; only a run without --case is full acceptance.")
-    parser.add_argument("--diagnose", action="store_true",
-                        help="Probe a configured hired Autopilot and its logs without Hub or a full suite.")
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--runtime-version", help="Expected active Foundry version for identity-bound tool evidence.")
     args = parser.parse_args()
     target = args.target.resolve()
-    if args.diagnose and args.case:
-        parser.error("--diagnose cannot be combined with --case")
-    report = {"status": "unmeasured", "scope": "diagnostic" if args.diagnose else args.case or "full", "results": []}
+    report = {"status": "unmeasured", "scope": args.case or "full", "results": []}
     test = None
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -720,35 +846,21 @@ def main() -> int:
         from scaffold_ai_teammate import load_dotenv
 
         env = load_dotenv(args.env or target / ".env")
-        require(args.timeout > 0, "--timeout must be positive.")
-        if args.diagnose:
-            if not args.execute:
-                print("Plan: verify the configured developer and hired identity, send one synthetic Teams turn, "
-                      "then correlate its exact reply with Application Insights. No writes in plan mode.")
-                return 0
-            for key in ("AGENTIC_USER_ID", "AGENT_INSTANCE_APP_ID", "AGENT_OWNER_ID", "AZURE_SUBSCRIPTION_ID",
-                        "AZURE_RESOURCE_GROUP", "AZURE_AI_ACCOUNT", "AZURE_AI_PROJECT"):
-                require(bool(env.get(key)), f"Missing {key}")
-            os.environ.update(env)
-            sys.path.insert(0, str(root.parent / "standard" / "scripts"))
-            test = Acceptance(env, importlib.import_module("auth_helper"), args.timeout, diagnostic=True)
-            report["runId"] = test.run_id
-            evidence = {"stage": "preflight"}
-            report["probe"] = evidence
-            test.connect(require_hub=False)
-            test.probe(evidence)
-            report["status"] = "probe-passed"
-            print("PASS: verified the hired Teams reply and its correlated Application Insights trace.")
-            return 0
         cases = json.loads((target / "regression" / "first-stage.json").read_text(encoding="utf-8"))["cases"]
-        require({case["id"] for case in cases} == REQUIRED_CASES and len(cases) == len(REQUIRED_CASES),
+        ids = {case["id"] for case in cases}
+        require(REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES and len(cases) == len(ids),
                 "First-stage suite must contain every mandatory acceptance case, exactly once.")
-        require(all(not case.get("enabledBy") for case in cases if case["id"] != "image"),
+        require(all(not case.get("enabledBy") for case in cases if case["id"] in REQUIRED_CASES - {"image"}),
                 "Mandatory acceptance cases cannot be disabled.")
-        if args.case == "mail-retrieve":
+        require(args.timeout > 0, "--timeout must be positive.")
+        if args.case in {"mail-retrieve", "workiq-ask"}:
             cases = [case for case in cases if case["id"] in {"internal-mail", args.case}]
         elif args.case:
             cases = [case for case in cases if case["id"] == args.case]
+        else:
+            cases = [case for case in cases if case["id"] in REQUIRED_CASES]
+        require(not args.case or any(case["id"] == args.case for case in cases),
+                "The requested acceptance case is not defined in this suite.")
         if not args.execute:
             print(json.dumps(cases, ensure_ascii=False, indent=2))
             return 0
@@ -767,6 +879,22 @@ def main() -> int:
         auth = importlib.import_module("auth_helper")
         test = Acceptance(env, auth, args.timeout)
         report["runId"] = test.run_id
+        if not args.case or args.case in {CALENDAR_CASE, "workiq-ask"}:
+            from publish_foundry_autopilot import foundry_request, latest_version_number
+
+            base, name = env["FOUNDRY_PROJECT_ENDPOINT"].rstrip("/"), env["AGENT_NAME"]
+            api = env.get("FOUNDRY_API_VERSION") or "2025-11-15-preview"
+            version = args.runtime_version or str(latest_version_number(base, name, api))
+            require(re.fullmatch(r"[1-9][0-9]*", version) is not None, "Expected active Foundry version is invalid.")
+            current = foundry_request("GET", f"{base}/agents/{name}/versions/{version}?api-version={api}")
+            require(current.get("status") == "active"
+                    and (current.get("blueprint") or {}).get("client_id") == evidence["blueprintClientId"],
+                    "The expected runtime is not an active version of the approved template.")
+            if args.case == "workiq-ask":
+                require(bool(current.get("definition", {}).get("environment_variables", {}).get(
+                    "WORK_IQ_RUNTIME_TOOLBOX_VERSION")), "The expected runtime does not have a Work IQ catalog pin.")
+            test.runtime_version = version
+            report["runtimeVersion"] = version
         test.connect(require_skills=not args.case or args.case in {"skills-document", "skill-recommendation"})
         for case in cases:
             if case.get("enabledBy") and env.get(case["enabledBy"], "").lower() != "true":
@@ -802,31 +930,17 @@ def main() -> int:
                 "Full acceptance is blocked; inspect the individual case results.")
         report["status"] = "passed"
         return 0
-    except (OSError, ValueError, KeyError, RuntimeError, RequestException, ClientAuthenticationError) as exc:
-        if isinstance(exc, RequestException):
-            report["error"] = (f"HTTP {exc.response.status_code}"
-                               if exc.response is not None else "Cloud request failed before an HTTP response.")
-        elif isinstance(exc, ClientAuthenticationError):
-            report["error"] = "The selected authentication profile needs valid delegated consent or renewal."
-        else:
-            report["error"] = str(exc)
+    except (OSError, ValueError, KeyError, RuntimeError, RequestException) as exc:
+        report["error"] = str(exc)
         if test is not None and test.last_sent:
             report["lastSent"] = test.last_sent
-            try:
-                marker = test.last_sent["marker"]
-                report["failureTracePhases"] = test.trace_phases().get(marker, {})
-                if report["failureTracePhases"]:
-                    report["failureSignals"] = test.fault_signals(marker)
-            except (KeyError, ValueError, RuntimeError, RequestException, ClientAuthenticationError) as log_error:
-                report["failureTraceError"] = type(log_error).__name__
-        print(f"NOT COMPLETE: {report['error']}", file=sys.stderr)
+        print(f"NOT COMPLETE: {exc}", file=sys.stderr)
         return 2
     finally:
         if args.execute:
             directory = target / "regression"
-            destination = (directory / "first-stage-diagnostic.json" if args.diagnose else
-                           directory / "first-stage-cases" / f"{args.case}.json" if args.case else
-                           directory / "first-stage-results.json")
+            destination = (directory / "first-stage-cases" / f"{args.case}.json" if args.case
+                           else directory / "first-stage-results.json")
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

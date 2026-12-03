@@ -2,18 +2,6 @@
 
 ## Step 1: 最小の回答を保存する
 
-ネットワークは、Public endpoint がポリシーで禁止されず、より強い分離の要望もない場合、
-**Entra ID / Managed Identity で保護する Public 構成を既定提案**とする。選択ネットワーク / IP 制限、
-Private Endpoint、hosted agent の managed / BYO VNet egress 分離、データ依存先の Private Link は、
-要望がある場合の追加候補として費用・運用負荷とともに説明する。
-[Foundry Agent Service のネットワーク選択肢](https://learn.microsoft.com/azure/foundry/agents/concepts/networking-options)と
-[VNet 構成](https://learn.microsoft.com/azure/foundry/agents/how-to/virtual-networks)を確認し、
-M365 Autopilot の公開経路が保たれるか実際の接続経路で検証する。Private Endpoint で M365 callback まで閉じると仮定しない。
-現在の `provision_foundry.py` と同梱 template は Public 構成のみを自動作成するため、選択ネットワークや
-private 構成が必要ならこの既定フローでリソース作成を始めず、対応する設計・実装・検証が必要と報告する。
-hosted agent の VNet 注入は Foundry account の作成時に決定し、後から追加・変更できないため、
-強化案を選ぶ場合は最初の Azure 書き込み前に確定する。
-
 名前・プロフィール PNG、社外メール送信可否、画像生成可否、社内／社外の
 `tone`（`friendly` / `formal`）と `emoji`（boolean）だけを最初に聞く。
 回答は [decisions の例](scaffold-decisions.example.json) へエージェントが保存する。
@@ -43,7 +31,7 @@ python .github\skills\foundry-autopilot\scripts\run_first_stage.py `
 `--plan` だけはローカルの計画表示。通常実行は以下を順に行う。
 
 1. `provision_foundry.py --execute` で認証プロファイルと共通キャッシュを利用し、
-   本人・owner・サブスクリプションを検証して**新規の Public + Entra 認証 Foundry 基盤**を作成する。
+   本人・owner・サブスクリプションを検証して**新規の公開 Foundry 基盤**を作成する。
    未指定の RG / account / project / ACR 名は agent 名・subscription・owner から安定して導出する。
    `AZURE_LOCATION` は未指定なら `japaneast`。API キーと ACR 管理者認証は無効、
    Entra ID / Managed Identity で認証し、VNet / Firewall / Private DNS は作成しない。
@@ -61,14 +49,11 @@ python .github\skills\foundry-autopilot\scripts\run_first_stage.py `
    `power.config.json` を持ち込んだ場合も対象環境を照合する。
 5. 画像生成を許可した場合は画像モデルを準備する。発行前チェック後にコンテナーをビルドし、
    `publish_foundry_autopilot.py` で `digital_worker_type=m365` の hosted agent を発行する。
-   発行前に Application Insights の接続先とワークスペースを確認し、接続の認証と project MI の RBAC を整える。
-   日次トレース評価とアプリの相関ログは別工程として読み戻す。
    通常 Agent・共有 bot・自己ホストへのフォールバックは禁止。
 
-新規基盤では同じ bootstrap が今回作成した資産だけを再実行・コード更新の対象にする。
-既存 RG を選択してもその中の未承認資産は再利用しない。新規 RG と同名の他者所有 RG は拒否する。
-明示的に既存 project を選んだ場合は、既存の監視接続を再利用する。未接続の場合は承認済みの
-workspace ベース Application Insights を `FOUNDRY_INSIGHTS_RESOURCE_ID` で指定する。
+既存 Azure 基盤の流用オプションは設けない。同じ bootstrap が今回作成した資産だけは、
+中断からの再実行・コード更新の対象にでき、他の既存資産を取り込まない。
+既存 RG を選択してもその中の既存資産は再利用しない。新規 RG と同名の他者所有 RG は拒否する。
 同じ所有タグでも非公開化・キー認証有効化などの設定変更は上書きせず停止する。
 作成・読戻しに失敗したらエラーと対象工程を報告し、Policy の緩和、別ログイン、別 hosting は試さない。
 新規リソース作成と RBAC 割当には対象スコープの権限が必要。Contributor 単独ではロール割当できない。
@@ -106,9 +91,10 @@ Foundry アカウント／プロジェクト／ACR は作成しない。
 
 VS Code 統合ブラウザで、M365 Requests の対象行の **Type = Agent template**、
 Publish、Teams **Agents for your team** の採用を確認する。
-採用された agent user に **Microsoft 365 Frontier for Autopilot** を割り当てる。
-採用時に付与済みなら重複付与しない。対象ユーザーの割り当て状態を確認し、
-`identityParentId` の agent identity が発行記録の `blueprintClientId` と一致することを Graph で読み戻す。
+採用された agent user の **Microsoft 365 Frontier for Autopilot** を確認する。
+採用時に割り当て済みなら重複付与しない。Graph では表示名ではなく製品 SKU を読み戻す。
+`identityParentId` が指す agent identity の `agentIdentityBlueprintId` が発行記録の
+`blueprintClientId` と一致することを確認し、ライセンスは対象 user の割り当て状態で判断する。
 通常 Registry 行や HTTP 200 からこれらを推測しない。private API の二重 hash 承認も維持する。
 
 観測結果を Git 除外の `autopilot-approval.json` に記録する。
@@ -136,58 +122,99 @@ Publish、Teams **Agents for your team** の採用を確認する。
 python C:\work\teammate\scripts\run_first_stage.py --target C:\work\teammate --resume
 ```
 
-`--resume` は公開済みのテンプレートを再発行しない。採用後の委任スコープ、Dataverse、Hub、写真を設定し、
-まず `--diagnose` で Graph から 1 ターン実送信し、同じ返信と Application Insights を照合する。
-疎通後に Logic App を設定し、**Teams Graph API** で全ケースを実行する。
-Bot endpoint への偽 Activity、Foundry への直接ターン、評価キューだけの実行で代替しない。
+`--resume` は公開済みのテンプレートを再発行しない。
+採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Logic App を設定し、
+次のケースを **Teams Graph API** で実施する。Bot endpoint への偽 Activity、
+Foundry への直接ターン、評価キューだけの実行で代替しない。
 
-挨拶は `TEAMMATE_WELCOME_MESSAGE` で設定し、採用・メンバー追加・`/help` で同じ文を使う。
-既存チャットの `/help` と新規採用イベントは別々の観測。採用済みインスタンスを作り直さない。
-既存の 1 対 1 チャットは参加者2人を照合して再利用する。毎回 `POST /chats` を呼ぶと、
-メンバー追加の挨拶と `/help` が同時に届くことがある。
+`TEAMMATE_WELCOME_MESSAGE` には、キャラクター・言語・絵文字の方針に合う初回挨拶を設定できる。
+採用時とメンバー追加時、`/help` は同じ設定を使う。`/help` による確認と、新規採用イベントの実測は区別する。
 
-障害時は [復旧手順](troubleshooting.md#112-既存-autopilot-の監視と実-teams-による復旧)を使う。
-`--case <ID>` で失敗したケースだけを再実行し、最後に `--case` なしで全ケースを通す。
+障害を切り分けるときは、採用後設定とテスト用 Graph 接続を確認し、`--case conversation` を先に通す。
+次に画像などを `--case <ケースID>` で個別に実行し、不足を直して同じケースだけを再実行する。
+個別結果は `regression/first-stage-cases/<ケースID>.json` に分かれ、全体の合格記録とは別になる。
+最後に `--case` を外して全ケースを順に実行する。
+アカウントレベルのモデルでは、モデル一覧の取得だけでなく Copilot SDK の実リクエストを確認する。
+同じモデルでもプロジェクト経由とアカウント経由で、推論パラメーターやネイティブツールの対応が異なる。
+`COPILOT_MODEL_ENDPOINT` が検証済みの Azure アカウントを指す場合は、
+Web 検索と隔離された HTML 生成を Responses API のネイティブツールでも実行できる。
+ツールの公開（`tools/list`）だけは合格にせず、採用済み agent user からツールの成功と配信を確かめる。
+
+```powershell
+python scripts/test_first_stage.py --target . --case conversation --execute
+python scripts/test_first_stage.py --target . --case agent-calendar-availability --execute
+python scripts/test_first_stage.py --target . --case image --execute
+python scripts/test_first_stage.py --target . --execute
+```
 
 | ケース | 合格根拠 |
 |---|---|
-| 挨拶（`welcome`） | `/help` に対し、同じ認証済みチャットに設定済みの挨拶が1件届く |
+| 挨拶 | 既存の認証済み 1 対 1 チャットで `/help` を送り、エージェント本人から設定した挨拶が 1 通届く |
 | 通常会話 | owner と採用済み agent user の1対1チャットに送信し、その agent user から最終返信が届く |
-| 会議調整（`workiq-calendar`） | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。実際の予定で件名・主催者・30分・参加者を照合し、取り消しまで確認 |
+| 会議調整 | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。owner の予定表で件名・主催者・開始終了を照合し、会話で取り消した結果まで確認 |
+| 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` を最初に使う。M365 管理ポリシー、同意、権限、ツール制限で利用できない場合だけ Graph フォールバックを使い、実際に使った経路・理由を Hub / Application Insights へ残す。owner の独立 Graph 結果と Teams の「空き / 予定あり」を照合 |
 | ニュース・Web 検索 | 実際の検索ツール呼び出しと出典リンク |
-| スキル・資料・OneDrive（`skills-document`） | スキルと作成・配信ツールの成功。実 Teams で届いたリンクを受取人として開き、共有範囲と実 HTML の識別子・見出し・比較表・CSS・viewport・出典を照合 |
-| スキル提案（`skill-recommendation`） | 困りごとに合う提案、依頼前は読み取り・提案に留める。同じスキルの Hub 同期を確認 |
-| 画像（許可時のみ） | 成功した画像ツールに対応する Teams 画像のバイトを実際にデコードする |
-| Dataverse | 成功した MCP と、別に読んだ Hub マスター行の名前が一致する |
-| メール送信・取得（`internal-mail` / `mail-retrieve`） | 開発者の受信箱で差出人、件名、宛先を照合。エージェントの送信済みアイテムからその一通をツールで取得し、本文の照合値を確認 |
-| Teams 別投稿（`owner-chat`） | 既存の同じ2人のチャットに、本人が指定した本文の独立投稿が1件届く。通常の返事は代用しない |
+| スキル・資料・OneDrive | スキルと作成／配信ツールの成功、同じターンに Teams へ届いたリンクを受取人として開き、実ファイル・組織内のみの共有・HTML の識別子、見出し、比較表、CSS、viewport、出典リンクを確認 |
+| スキルの提案 | 困りごとから会議フォローアップを提案し、依頼前に送信・更新しない。同じスキルの同期を評価 Hub で確認 |
+| 画像（許可時のみ） | 画像ツールの完了イベントと、同じターンにエージェントから届いたインライン画像の実データ・寸法 |
+| Dataverse | Dataverse MCP の成功と、評価Hub のマスター行から別経路で取得した名前との一致 |
+| 社内メール | owner だけに送信した識別子付きメールを、owner の受信箱で差出人・件名・宛先と照合 |
+| メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
+| 統合 Work IQ Ask（個別・`--case workiq-ask`） | 利用者自身の委任が要件の場合に別途実施。Work IQ の `/me` が送信者 ID に一致し、本人の受信箱の合成メールから未提示の検証値を取得。Hub の成功イベント、実返信、対象版にひも付く値のハッシュを照合 |
+| Teams 別投稿 | 実際の認証主体と既存チャットの 2 人を検証し、指定本文の独立投稿が 1 件だけ届く。通常の返事は代用不可 |
 | 定期実行 | 1回だけの予定を会話で登録し、Logic App 自身の trigger を実行。成功した run と同じ識別子の schedule ログ・Teams 返信を確認 |
-| 日次ルーティン（`routine`） | 初回時刻まで余裕のあるテスト用日次登録を一覧で確認し、固有名を指定して削除。一覧から消えたことまで確認 |
+| 日次ルーティン | 期限に余裕のあるテスト用日次ルーティンを登録・一覧で確認し、固有名を指定して取り消す。一覧から消えたことを確認 |
 | プレゼンス | agent user の Graph presence が Available / Busy / DoNotDisturb |
 | Hub 接続 | 同じ agentkey のマスター行・スキル同期と、**今回の識別子を含む query・response・toolcalls** を照合 |
 
-ツールの開始でなく成功イベントを取り、Graph の受付・コンテナー到達・ツール完了・Teams 最終返信を分ける。
-進捗通知、空の最終返信、過去の会話ログ、Logic App の HTTP 202 だけでは合格にしない。
-Graph チャットは通常の委任アクセスを使い、移行専用アプリ権限を流用しない。
-共通認証クライアントに必要な Graph 権限がないときは、開発者本人に割り当てた承認済み単一テナント アプリを
-`TEAMS_E2E_GRAPH_CLIENT_ID` で指定し、本人のブラウザー認証を完了する。
-疎通は `User.Read`、`Chat.Read`、`ChatMessage.Send`（初回チャット作成のみ `Chat.Create`）。
-全受入では `Calendars.ReadBasic`、`Mail.ReadBasic`、`Presence.Read.All` と、Graph で共有リンクを検証する場合の
-`Files.ReadWrite` を使う。ディレクトリ照合は既存の共通クライアントのため、テスト用アプリに管理権限を加えない。
-API による agent user 宛てのメッセージが当該テナントで実際の応答を起動しない場合も未測定で止める。
+通常経路は Work IQ MCP の全13 tools を公開し、`setup_autopilot_instance.py` が採用済み agent user だけを principal とする
+`WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` の管理者同意を作成する。
+M365 管理センターでは **Agents → Tools → Work IQ MCP** の Block 状態、全13 tools の許可、
+同じ詳細パネルの Policy（create / update / replace / delete / action）を読み、必要な場合は
+**AI Administrator**（読み取りは AI Reader／Global Reader、広い代替は Global Administrator）で、
+承認済み plan のみ変更する。書き込みツールのランタイム実行は Teams の明示承認で個別に検査する。
+標準の目標状態は、Work IQ MCP の `Block` を解除し、13 tools を全て Allow、
+Policy の supported mutation を create / partial update / replace / delete / action の各項目で Allow にすること。
+`do_action /me/calendar/getSchedule` は読み取りだけだが action カテゴリに属するため、この Policy と
+path allowlist の両方を runtime で確認する。保存後は UI の applied 表示で止めず、保存値を read-back し、
+実 Tools call を送る。ポリシー反映には最大24時間かかる場合がある。
+変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残して
+[Microsoft Graph の `getSchedule`](https://learn.microsoft.com/graph/api/calendar-getschedule) へフォールバックする。
+Agent 365 Calendar MCP に `getSchedule` が公開されていることや、利用者本人の Work IQ 委任を前提にしない。
+開発者の既存予定表に空きと予定ありの両方がある日を検証に使い、予定を作成しない。予定件名・本文はモデルに渡さない。
+比較できる日がない、Exchange が返さない、利用した経路が証跡に残らない、または実行版が一致しない場合は未合格とする。
 
-統合 Work IQ を求められた場合は `.env` に `WORK_IQ_ACCEPTANCE=true` を設定し、
-[統合 Work IQ の接続](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を先に確認する。
-受取人本人の委任で `fetch` のメールと `fetch_blob` の OneDrive 実バイトを検証する。
-これは統合 Work IQ の読み取りの証跡であり、M365 管理ポリシーの変更や書き込みの成功を示さない。
+初回フローは成果物照合用の [統合 Work IQ の Foundry 設定](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を読み戻す。
+`run_first_stage.py` は `WORK_IQ_ACCEPTANCE=true` を設定する。Teams から利用者本人の権限で Ask が必要な構成だけ、
+`WORK_IQ_RUNTIME_TOOLBOX_VERSION` で実行用カタログの版を固定して `--case workiq-ask` を別途実行する。
+Agent 365 のサービス別 MCP やローカルで成功した Work IQ の直接呼び出しでは `workiq-ask` を通さない。
+書き込みの同意とテナント ポリシーは別途扱い、ツール一覧や `require_approval` のメタデータだけで成功にしない。
+受信したテストメールの `internetMessageId` を Graph と Work IQ の `fetch` で照合する。
+資料も同じ受取人の Work IQ 委任で検証し、Teams から取得した同一リンクに対する view 権限と
+`fetch_blob` の実バイトを照合する。Graph 403 を無条件に読み替えず、選択した読み取り経路も証跡に記録する。
+
+進捗通知、空の最終返信、過去の会話ログ、Logic App の HTTP 202 だけでは合格にしない。
+ツールは呼び出し名だけでなく `tool.execution_complete` の成功と、成果物・配信などの観測結果を確認する。
+Application Insights の `Acceptance turn completed: <識別子>` と対応する Hub レコードを照合し、
+送信 API の成功、コンテナ到達、モデル／ツールの実行、最終返信を別々に判定する。
+Graph チャットは通常の委任アクセスを使い、移行専用アプリ権限を流用しない。
+共通認証クライアントに必要な Graph 権限がなければ、承認済みのテナント内テスト用クライアントを
+`TEAMS_E2E_GRAPH_CLIENT_ID` で指定する。Teams 会話・成果物等の検証には `User.Read`、
+`Chat.Create`、`Chat.Read`、`ChatMessage.Send`、`Calendars.ReadBasic`、`Files.ReadWrite`（共有リンクの解決）、
+`Mail.ReadBasic`、`Presence.Read.All` の委任権限を使う。ディレクトリでの agent user 照合は共通クライアントを使うため、
+テスト用クライアントに管理者権限やディレクトリ権限を追加しない。
+同意と本人による初回ブラウザー認証を完了するまでは、準備待ちとして止める。
+API による agent user 宛てのメッセージが当該テナントで実際の応答を起動しない場合も未測定で止める。
+既存の 1 対 1 チャットがある場合は必ず再利用する。既存チャットを `POST /chats` で繰り返し作成すると、
+チャネルのメンバー追加と `/help` が同時に処理され、挨拶が重複したように見えることがある。
 
 HTML の自動検査は構造・スタイルの存在を確認するもので、ブラウザ表示の美観の実測ではない。
 外部参加者との日程交渉や、第三者の承認まではこのテストで代行しない。
+社外メールは社内送信の合格から推測せず、承認済みの社外テスト受信箱で別途検証する。
 HTML の見た目や外部との交渉を試したと報告するには別途その実測が必要。
 Foundry の日次評価の構成確認と、将来の実スコア到着も別の事実として扱う。
 
 結果は Git 除外の `regression/first-stage-results.json` に残す。
-個別結果は `regression/first-stage-cases/`、疎通とログの分類は `regression/first-stage-diagnostic.json` に分かれ、全体結果を上書きしない。
 全必須ケース成功後、不変条件チェックと Foundry 評価の設定チェックが成功して初めて
 `first-stage-state.json` が `passed` になる。終了コード2は未測定／未完了で green ではない。
 テストで作成する資料と1回限りの配信は owner のチャットに限定し、報告の識別子から追跡できるよう残す。
@@ -195,4 +222,3 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 
 生成されたランナーは `first-stage.local.json` のスキル配置を参照する。
 プロジェクト移動時は同じ版のスキルを配置してこのローカル参照を更新する。
-既存プロジェクトでケースを更新するときは、標準のランナーとケース定義を同じ版でそろえる。

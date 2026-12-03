@@ -41,6 +41,7 @@ except Exception:
 DEFAULT_SKILLS_DIR = ".github/skills"
 DEFAULT_BASE = "main"
 HERE = Path(__file__).resolve().parent
+COPILOT_TRAILER = "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 
 
 def load_env(start: Path) -> None:
@@ -332,7 +333,7 @@ def main() -> int:
 
     title = args.title or f"skill({args.skill}): スキルを追加/更新"
     run(["git", "-c", f"user.name={name}", "-c", f"user.email={email}",
-         "commit", "-m", title], cwd=clone)
+         "commit", "-m", title, "-m", COPILOT_TRAILER], cwd=clone)
 
     if args.dry_run:
         print(f"[6/6] --dry-run: push / PR はスキップ。作業 clone: {clone}")

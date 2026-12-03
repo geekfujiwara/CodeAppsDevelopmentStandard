@@ -117,6 +117,36 @@ class GuardTests(unittest.TestCase):
     def test_delivered_file_result_is_trusted(self):
         self.assertTrue(uc.is_trusted("deliver_file"))
 
+    def test_work_iq_all_tools_keep_writes_behind_explicit_teams_approval(self):
+        for tool, args in (
+            ("workiq-create_entity", {"parentUrl": "/me/events"}),
+            ("workiq-update_entity", {"entityUrl": "/me/events/id"}),
+            ("workiq-delete_entity", {"entityUrl": "/me/events/id"}),
+            ("workiq-do_action", {"actionUrl": "/me/sendMail"}),
+            ("workiq-ask", {"question": "メールを送信して"}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertIsNotNone(uc.guard_work_iq_write(
+                    tool, args, message="予定を確認して", channel="msteams"
+                ))
+                self.assertIsNone(uc.guard_work_iq_write(
+                    tool, args, message="内容を承認します。実行して", channel="msteams"
+                ))
+
+    def test_work_iq_calendar_action_and_reads_need_no_write_approval(self):
+        self.assertIsNone(uc.guard_work_iq_write(
+            "workiq-do_action", {"actionUrl": "/me/calendar/getSchedule"},
+            message="空き状況を調べて", channel="msteams",
+        ))
+        self.assertIsNone(uc.guard_work_iq_write(
+            "workiq-fetch", {"entityUrls": ["/me/messages"]},
+            message="メールを調べて", channel="msteams",
+        ))
+        self.assertIsNotNone(uc.guard_work_iq_write(
+            "workiq-do_action", {"actionUrl": "/me/sendMail"},
+            message="内容を承認します", channel="agents:email",
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

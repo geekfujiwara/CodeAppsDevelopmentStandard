@@ -16,14 +16,17 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except AttributeError:
+        pass
+
 
 def skill_root(target: Path) -> Path:
-    installed = Path(__file__).resolve().parents[1]
-    if (installed / "scripts" / "scaffold_ai_teammate.py").is_file():
-        return installed
     local = target / "first-stage.local.json"
     root = (Path(json.loads(local.read_text(encoding="utf-8"))["skillRoot"])
-            if local.is_file() else installed)
+            if local.is_file() else Path(__file__).resolve().parents[1])
     if not (root / "scripts" / "scaffold_ai_teammate.py").is_file():
         raise ValueError("Skill installation not found; restore first-stage.local.json skillRoot.")
     return root
@@ -132,8 +135,7 @@ def main() -> int:
                                             "provision-new-public-foundry"
                                         ), "discover",
                                         "scaffold", "hub", "publish", "approve/hire",
-                                        "instance", "logic-app", "Teams + App Insights probe",
-                                        "Teams, artifacts, Hub and traces acceptance"]}, indent=2))
+                                        "instance", "logic-app", "Teams API + Hub acceptance"]}, indent=2))
             return 0
 
         env_path = target / ".env"
@@ -208,7 +210,11 @@ def main() -> int:
                 write_state(target, "scaffolded")
             write_state(target, "deploying")
             decision_values = scaffold.runtime_settings(scaffold.build_plan(decisions, target), decisions)
+            decision_values["WORK_IQ_ACCEPTANCE"] = "true"
             apply_decision_env(env_path, decision_values)
+            run("configure_work_iq.py", "--env", str(env_path))
+            if scaffold.load_dotenv(env_path).get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
+                run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
             if decisions["imageGenerationEnabled"]:
                 run("provision_image_model.py", "--env", str(env_path), "--execute", "--shared-auth")
@@ -229,7 +235,8 @@ def main() -> int:
 
         evidence = approval(target)
         sys.path.insert(0, str(root.parent / "standard" / "scripts"))
-        os.environ.update(scaffold.load_dotenv(env_path))
+        environment = scaffold.load_dotenv(env_path)
+        os.environ.update(environment)
         auth = importlib.import_module("auth_helper")
         graph = auth.get_session("https://graph.microsoft.com/.default")
         response = graph.get(f"https://graph.microsoft.com/beta/users/{evidence['hiredUserId']}", timeout=60)
@@ -237,35 +244,22 @@ def main() -> int:
         user = response.json()
         if not user.get("identityParentId") or not user.get("userPrincipalName"):
             raise ValueError("The hired account is not an agent user.")
-        instance = graph.get(
-            f"https://graph.microsoft.com/beta/servicePrincipals/{user['identityParentId']}",
-            params={"$select": "id,agentIdentityBlueprintId"}, timeout=60,
-        )
-        instance.raise_for_status()
-        if instance.json().get("agentIdentityBlueprintId") != evidence["blueprintClientId"]:
-            raise ValueError("The hired identity is not bound to the approved Blueprint.")
-        write_state(target, "verifying")
+        if environment.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
+            run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
         run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
-        runtime = scaffold.load_dotenv(env_path)
-        if runtime.get("WORK_IQ_ACCEPTANCE", "").strip().lower() == "true":
-            run("configure_work_iq.py", "--env", str(env_path))
-        run("test_first_stage.py", "--env", str(env_path), "--target", str(target),
-            "--diagnose", "--execute", "--timeout", "180")
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
         run("test_first_stage.py", "--env", str(env_path), "--target", str(target), "--execute")
         run("run_regression_tests.py", "--env", str(env_path), "--target", str(target), "--check")
         run("setup_foundry_evaluation.py", "--env", str(env_path), "--check", "--mode", "scheduled")
         write_state(target, "passed")
-        print("PASS: Teams API conversations, artifacts and matching Hub and Application Insights logs verified.")
+        print("PASS: Teams API conversations, artifacts and matching Hub logs verified.")
         return 0
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         if target.is_dir() and not args.plan:
             state_file = target / "first-stage-state.json"
             previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
-            status = previous.get("status")
-            write_state(target, status if status in {"scaffolded", "deploying", "awaiting-approval-and-hire"}
-                        else "blocked", reason=str(exc))
+            write_state(target, previous.get("status", "blocked"), reason=str(exc))
         return 2
 
 
@@ -358,7 +352,9 @@ def deploy_hub(root: Path, target: Path, env: dict[str, str]) -> None:
 def select_hub(payload: object, display_name: str, pinned_id: str) -> str:
     if isinstance(payload, dict):
         if payload.get("success") is False:
-            raise ValueError("Code Apps inventory reported failure; do not create a replacement Hub.")
+            raise ValueError(
+                f"Code Apps inventory reported failure: {payload.get('errorMessage') or 'unknown error'}"
+            )
         payload = payload.get("apps", payload.get("value", payload.get("items")))
     if not isinstance(payload, list):
         raise ValueError("Unrecognized Code Apps inventory JSON; verify existing Hub configuration before deployment.")

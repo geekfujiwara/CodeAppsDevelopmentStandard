@@ -125,6 +125,38 @@ _OUTBOUND_TOOL = re.compile(r"teams.*(send|post|create|reply)|share|createlink|i
 _DATAVERSE_DESTRUCTIVE = re.compile(r"^dataverse-(delete_\w*|\w*_table|\w*_skill|\w*_file\w*)$", re.IGNORECASE)
 _EMAIL_CHANNELS = frozenset({"email", "agents:email"})
 _MAIL_SEND_TOOL = re.compile(r"mail.*(send|reply|forward)|(?:send|reply|forward).*mail", re.IGNORECASE)
+_WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
+_WORK_IQ_MUTATING_INTENT = re.compile(
+    r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
+    r"|send|reply|forward|post|share|create|update|edit|delete|cancel|invite",
+    re.IGNORECASE,
+)
+_WORK_IQ_EXPLICIT_APPROVAL = re.compile(
+    r"承認(?:します|しました|済み)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
+    r"|I approve|approved|please send|please create|please update|please delete|confirm",
+    re.IGNORECASE,
+)
+
+
+def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str) -> str | None:
+    name = (tool_name or "").casefold().replace("_", "-")
+    if "workiq" not in name:
+        return None
+    is_write = any(name.endswith("-" + tool.replace("_", "-")) for tool in _WORK_IQ_WRITE_TOOLS)
+    if name.endswith("-ask"):
+        question = args.get("question", "") if isinstance(args, dict) else ""
+        is_write = bool(_WORK_IQ_MUTATING_INTENT.search(str(question)))
+    if not is_write:
+        return None
+    action = args.get("actionUrl") if isinstance(args, dict) else None
+    if (name.endswith("-do-action") and isinstance(action, str)
+            and action.casefold() == "/me/calendar/getschedule"):
+        return None
+    if channel in _EMAIL_CHANNELS:
+        return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が明示承認する必要がある。"
+    if not _WORK_IQ_EXPLICIT_APPROVAL.search(message):
+        return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
+    return None
 
 
 def mail_recipient_error(args: Any) -> str | None:

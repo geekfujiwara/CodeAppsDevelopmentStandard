@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import asyncio
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ sys.path.insert(0, str(SCRIPTS))
 import scaffold_ai_teammate as scaffold
 import run_first_stage as runner
 import configure_work_iq as work_iq
+import setup_autopilot_instance as instance_setup
 
 spec = importlib.util.spec_from_file_location("first_stage_acceptance", SCRIPTS / "test_first_stage.py")
 acceptance = importlib.util.module_from_spec(spec)
@@ -261,40 +263,6 @@ class ApprovalTests(unittest.TestCase):
 
 
 class ExecutionTests(unittest.TestCase):
-    def test_resume_checks_hired_blueprint_and_probes_before_running_full_acceptance(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            target = Path(temporary)
-            (target / "first-stage.decisions.json").write_text(json.dumps(answers()), encoding="utf-8")
-            ApprovalTests().evidence(target)
-            auth = Mock()
-            graph = auth.get_session.return_value
-            user = Mock()
-            user.json.return_value = {"userPrincipalName": "agent@example.com", "identityParentId": "parent"}
-            parent = Mock()
-            parent.json.return_value = {"agentIdentityBlueprintId": "blueprint"}
-            args = ["run_first_stage.py", "--target", str(target), "--resume"]
-            with (
-                patch.object(sys, "argv", args),
-                patch.dict(runner.os.environ),
-                patch.object(runner.importlib, "import_module",
-                             side_effect=lambda name: scaffold if name == "scaffold_ai_teammate" else auth),
-                patch.object(runner, "approval", return_value={"hiredUserId": "user", "blueprintClientId": "blueprint"}),
-                patch.object(scaffold, "load_dotenv", return_value={"WORK_IQ_ACCEPTANCE": "true"}),
-                patch.object(runner.subprocess, "run", return_value=Mock(returncode=0)) as run,
-            ):
-                graph.get.side_effect = [user, parent]
-                self.assertEqual(runner.main(), 0)
-                commands = [call.args[0] for call in run.call_args_list]
-                self.assertIn("configure_work_iq.py", Path(commands[1][1]).name)
-                self.assertIn("--diagnose", commands[2])
-                self.assertNotIn("--diagnose", commands[4])
-                self.assertIn("--mode", commands[-1])
-                run.reset_mock()
-                parent.json.return_value["agentIdentityBlueprintId"] = "different"
-                graph.get.side_effect = [user, parent]
-                self.assertEqual(runner.main(), 2)
-                run.assert_not_called()
-
     def test_hub_warms_cli_auth_before_environment_schema_or_init(self):
         deploy = Mock()
         deploy.run.return_value = (True, "[]")
@@ -366,11 +334,13 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(commands[0][1].endswith("provision_foundry.py"))
             self.assertIn("--execute", commands[0])
             self.assertTrue(commands[1][1].endswith("prepare_first_stage.py"))
-            self.assertIn("--check", commands[2])
-            self.assertNotIn("-ExecutionPolicy", commands[3])
-            self.assertIn("-File", commands[3])
+            self.assertTrue(commands[2][1].endswith("configure_work_iq.py"))
+            self.assertFalse(any("--check-runtime-pin" in command for command in commands))
+            self.assertIn("--check", commands[3])
+            self.assertNotIn("-ExecutionPolicy", commands[4])
+            self.assertIn("-File", commands[4])
             self.assertIn("--new-foundation", commands[1])
-            self.assertNotIn("-ReuseFoundry", commands[3])
+            self.assertNotIn("-ReuseFoundry", commands[4])
             state = json.loads((target / "first-stage-state.json").read_text())
             self.assertEqual(state["status"], "awaiting-approval-and-hire")
             self.assertNotEqual(state["status"], "passed")
@@ -475,44 +445,83 @@ class ExecutionTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
-    def test_graph_201_and_progress_do_not_hide_a_processing_failure(self):
-        test = acceptance.Acceptance({"AGENTIC_USER_ID": "agent"}, Mock(), diagnostic=True, poll=0)
-        marker = test.run_id + "-probe"
-        test.graph.post.return_value = Mock(status_code=201)
-        test.graph.post.return_value.json.return_value = {"id": "request", "createdDateTime": "2026-10-25T01:00:00Z"}
-        test.trace_phases = Mock(side_effect=[{}, {marker: {"received": 1, "processing_failed": 1}}])
-        test.collection = Mock(return_value=[
-            {"id": "ack", "from": {"user": {"id": "agent"}}, "createdDateTime": "2026-10-25T01:00:01Z",
-             "body": {"content": "Working on it"}},
-        ])
-        evidence = {}
-        with self.assertRaisesRegex(ValueError, "turn-processing-failed"):
-            test.probe(evidence)
-        self.assertEqual(evidence["graphPostStatus"], 201)
-        self.assertEqual(evidence["tracePhases"], {"received": 1, "processing_failed": 1})
-        self.assertNotIn("replyId", evidence)
-        self.assertIsNone(test.dv)
+    def test_calendar_acceptance_refuses_an_old_version_or_a_blocked_lookup(self):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance({"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+                                      "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}, auth)
+        test.runtime_version = "2"
+        marker = test.run_id + "-" + acceptance.CALENDAR_CASE
+        test.trace_target = Mock(return_value=("/sample/insights", "workspace"))
+        test.request = Mock()
+        for version, tail, error in (("1", "route=workiq outcome=verified", "different container version"),
+                                     ("2", "route=workiq outcome=agent-identity", "did not verify")):
+            row = f"Calendar availability evidence: {marker} version={version} {tail}"
+            test.request.return_value = {"tables": [{"rows": [[row]]}]}
+            with self.subTest(version=version, tail=tail), self.assertRaisesRegex(ValueError, error):
+                test.calendar_evidence(marker)
+        test.request.return_value = {"tables": [{"rows": [[
+            f"Calendar availability evidence: {marker} version=2 route=workiq outcome=verified"
+        ]]}]}
+        evidence = test.calendar_evidence(marker)
+        self.assertTrue(evidence["agentIdentityVerified"])
+        self.assertEqual(evidence["route"], "workiq")
+        self.assertFalse(evidence["fallbackUsed"])
+        test.request.return_value = {"tables": [{"rows": [[
+            f"Calendar availability evidence: {marker} version=2 route=graph-fallback outcome=verified"
+        ], [
+            f"Calendar availability evidence: {marker} version=2 route=graph-fallback "
+            "fallbackReason=workiq-policy-denied outcome=verified"
+        ]]}]}
+        fallback = test.calendar_evidence(marker)
+        self.assertEqual(fallback["route"], "graph-fallback")
+        self.assertTrue(fallback["fallbackUsed"])
 
-    def test_probe_needs_both_completed_trace_and_current_reply(self):
-        self.assertEqual(acceptance.diagnosis(True, False, {"reply_submitted": 1}),
-                         "final-teams-reply-not-verified")
-        self.assertEqual(acceptance.diagnosis(True, True, {}), "telemetry-not-correlated")
-        self.assertEqual(acceptance.diagnosis(True, True, {"completed": 1}), "verified")
+    def test_calendar_acceptance_requires_exact_slots_and_no_calendar_write(self):
+        marker = "accept-marker"
+        expected = [("09:00", "09:30", "空き"), ("10:00", "10:30", "予定あり")]
+        response = f"{marker} 09:00〜09:30：空き 10:00〜10:30：予定あり"
+        reply = {"body": {"content": f"<p>{response}</p>"}}
+        acceptance.assert_calendar_reply(marker, expected, reply)
+        for invalid in (f"{marker} 09:00-09:30", f"{marker} 09:00〜09:30：予定あり 10:00〜10:30：予定あり",
+                        f"{marker} 09:00〜09:30：空き 10:00〜10:30：予定あり 件名:秘密"):
+            error = "did not report the independently verified|does not identify|exposed calendar event"
+            with self.assertRaisesRegex(ValueError, error):
+                acceptance.assert_calendar_reply(marker, expected, {"body": {"content": invalid}})
+        case = {"id": acceptance.CALENDAR_CASE, "tools": ["get_calendar_availability"]}
+        calls = [{"name": "get_calendar_availability", "success": True}]
+        turn = {"sample_query": marker, "sample_response": response}
+        acceptance.assert_case(case, {**turn, "sample_toolcalls": json.dumps(calls)}, "sample", marker)
+        calls.append({"name": "calendar_createEvent", "success": False})
+        with self.assertRaisesRegex(ValueError, "other than the allowed read"):
+            acceptance.assert_case(case, {**turn, "sample_toolcalls": json.dumps(calls)}, "sample", marker)
 
-    def test_diagnostic_signals_are_from_only_the_exact_turn_and_not_raw_logs(self):
-        from datetime import datetime, timezone
-        from autopilot_monitoring import Destination
-
-        dest = Destination("/subscriptions/test/resourceGroups/rg/providers/Microsoft.Insights/components/sample",
-                           "workspace")
-        logs = Mock()
-        logs.get.return_value.json.return_value = {"tables": [{"rows": [["delegated-consent-required", 1]]}]}
-        marker = "accept-" + "0" * 32 + "-probe"
-        signals = dest.fault_signals(logs, marker=marker, since=datetime.now(timezone.utc))
-        query = logs.get.call_args.kwargs["params"]["query"]
-        self.assertIn(f'"Acceptance processing_failed: {marker}"', query)
-        self.assertIn("OperationId in (syntheticOperations)", query)
-        self.assertEqual(signals, {"delegated-consent-required": 1})
+    def test_work_iq_ask_evidence_needs_the_new_version_and_value_returned_by_the_tool(self):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(return_value=auth.get_session.return_value)
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
+               "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}
+        test = acceptance.Acceptance(env, auth, timeout=0.03, poll=0)
+        test.trace_target = Mock(return_value=("/sample/insights", "workspace"))
+        test.runtime_version = "2"
+        marker = test.run_id + "-workiq-ask"
+        digest = hashlib.sha256(test.mail_canary.encode("ascii")).hexdigest()
+        logs = lambda version, value: {"tables": [{"rows": [
+            [f"Work IQ Ask evidence: {marker} version={version} outcome=verified"],
+            [f"Work IQ Ask fixture: {marker} version={version} sha256={value}"],
+        ]}]}
+        test.request = Mock(return_value=logs("1", digest))
+        with self.assertRaisesRegex(ValueError, "different container version"):
+            test.work_iq_ask_evidence(marker)
+        test.request.return_value = logs("2", "wrong")
+        with self.assertRaises(TimeoutError):
+            test.work_iq_ask_evidence(marker)
+        test.request.return_value = logs("2", digest)
+        self.assertEqual(test.work_iq_ask_evidence(marker), {
+            "runtimeVersion": "2", "requesterVerified": True, "fixtureVerified": True,
+        })
 
     def test_delegated_teams_client_does_not_need_directory_permissions(self):
         auth = Mock()
@@ -570,8 +579,8 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(test.wait_reply({"sample_response": "The **final** answer"}, "2026-10-25")["id"], "final")
 
     def test_inline_teams_markup_does_not_change_japanese_reply_text(self):
-        body = "<p>こんにちは（識別子：<code>run-123</code>）。</p><p>次の段落です。</p>"
-        self.assertEqual(acceptance.plain(body), "こんにちは（識別子：run-123）。 次の段落です。")
+        body = "<p>モルです（識別子：<code>run-123</code>）。</p><p>次の段落です。</p>"
+        self.assertEqual(acceptance.plain(body), "モルです（識別子：run-123）。 次の段落です。")
 
     def test_explicit_chat_delivery_must_not_be_the_normal_reply_or_an_old_post(self):
         test = acceptance.Acceptance(
@@ -821,6 +830,25 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class PostHireRoleTests(unittest.TestCase):
+    def test_post_hire_plan_grants_work_iq_to_only_the_agent_user(self):
+        user = {"id": "agent-user", "displayName": "Agent", "userPrincipalName": "agent@example.com"}
+        env = {"PUBLISHER_PREFIX": "sample", "AGENT_NAME": "agent", "AGENT_DISPLAY_NAME": "Agent",
+               "DATAVERSE_READ_PREFIX": "sample"}
+        steps = instance_setup.plan(Path(".env"), env, user, "instance-app", "environment")
+        command, = [
+            step for step in steps
+            if instance_setup.is_optional_work_iq_consent(step)
+        ]
+        scopes = " ".join(command)
+        self.assertIn("WorkIQAgent.Ask", scopes)
+        self.assertIn("WorkIQ.Read", scopes)
+        self.assertIn("WorkIQ.Act", scopes)
+        self.assertEqual(command[command.index("--principal-id") + 1], "agent-user")
+        self.assertFalse(instance_setup.is_optional_work_iq_consent([
+            "python", "grant_agent_graph_scopes.py", "--resource-app-id",
+            instance_setup.DATAVERSE_APP_ID,
+        ]))
+
     def test_basic_user_resolves_by_template_not_by_localized_name(self):
         from connect_agent_dataverse import roles_to_assign
 

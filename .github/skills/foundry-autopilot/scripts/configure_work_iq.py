@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify or provision the Foundry Work IQ read-only pilot using delegated Entra passthrough."""
+"""Verify the Work IQ pilot, or stage its full Foundry catalog without changing tenant policy."""
 from __future__ import annotations
 
 import argparse
@@ -24,15 +24,23 @@ WORK_IQ_ENDPOINT = "https://workiq.svc.cloud.microsoft/mcp"
 WORK_IQ_PERMISSION = "WorkIQAgent.Ask"
 API = "?api-version=v1"
 READ_TOOLS = {"fetch", "fetch_blob"}
+REQUIRED_RUNTIME_TOOLS = READ_TOOLS | {"ask", "create_entity", "delete_entity"}
+RUNTIME_READ_TOOLS = READ_TOOLS | {
+    "ask", "call_function", "discover", "get_schema", "list_agents", "retrieve", "search_paths",
+}
+RUNTIME_WRITE_TOOLS = {"create_entity", "delete_entity", "do_action", "update_entity"}
+RUNTIME_APPROVAL = {"never": {"tool_names": sorted(RUNTIME_READ_TOOLS)},
+                    "always": {"tool_names": sorted(RUNTIME_WRITE_TOOLS)}}
 
 
-def work_iq_resource(graph) -> None:
-    resources = service_principals(graph, "appId", WORK_IQ_APP_ID, "accountEnabled,oauth2PermissionScopes")
+def work_iq_resource(graph) -> dict:
+    resources = service_principals(graph, "appId", WORK_IQ_APP_ID, "id,accountEnabled,oauth2PermissionScopes")
     if len(resources) != 1 or resources[0].get("accountEnabled") is not True:
         raise ValueError("The Microsoft Work IQ service principal is not uniquely enabled.")
     if not any(scope.get("isEnabled") and scope.get("value") == WORK_IQ_PERMISSION
                for scope in resources[0]["oauth2PermissionScopes"]):
         raise ValueError("The WorkIQAgent.Ask delegated scope is not published.")
+    return resources[0]
 
 
 class WorkIQ:
@@ -53,6 +61,7 @@ class WorkIQ:
                             f"Microsoft.CognitiveServices/accounts/{account}/projects/{proj}/connections")
         self.connection = f"{self.connections}/{name}?api-version=2025-04-01-preview"
         self.toolbox = f"{project}/toolboxes/{name}"
+        self.runtime_toolbox = f"{project}/toolboxes/{name}-runtime"
         self.properties = {"authType": "UserEntraToken", "category": "RemoteTool", "target": WORK_IQ_ENDPOINT,
                            "audience": WORK_IQ_APP_ID, "isSharedToAll": False}
         self.tool = {"type": "mcp", "server_label": "workiq", "server_url": WORK_IQ_ENDPOINT,
@@ -116,6 +125,93 @@ class WorkIQ:
             raise ValueError(f"Work IQ did not complete every exact read. Path results: {statuses}.")
         return [row["data"] for row in results]
 
+    def teams_oauth_plan(self, arm, resource: dict, owner: str) -> dict:
+        self.check_connection(arm)
+        scope, = [entry for entry in resource["oauth2PermissionScopes"]
+                  if entry.get("isEnabled") and entry.get("value") == WORK_IQ_PERMISSION]
+        return {
+            "appName": self.name + "-user-consent", "appAudience": "AzureADMyOrg",
+            "assignedPrincipalId": owner, "adminConsentRequired": scope.get("type") == "Admin",
+            "consentType": "Principal", "workIqResourceAppId": WORK_IQ_APP_ID, "delegatedScope": WORK_IQ_PERMISSION,
+            "projectConnection": self.connections + "/" + self.name + "-oauth",
+            "authType": "OAuth2", "target": WORK_IQ_ENDPOINT, "preservePilot": True,
+            "tenantPolicyChanged": False, "tenantWideConsent": False,
+        }
+
+    def runtime_catalog(self, arm, ai, *, apply: bool, expected_hash: str | None) -> tuple[str, list[str]] | None:
+        self.check_connection(arm)
+        tool = {**self.tool, "allowed_tools": [], "require_approval": RUNTIME_APPROVAL}
+        response = ai.get(self.runtime_toolbox + API, timeout=60)
+        current = None
+        if response.status_code != 404:
+            response.raise_for_status()
+            current = str(response.json()["default_version"])
+        version = current
+        if current:
+            response = ai.get(f"{self.runtime_toolbox}/versions/{quote(current, safe='')}{API}", timeout=60)
+            response.raise_for_status()
+            before = response.json()["tools"]
+            identity = ("type", "server_label", "server_url", "project_connection_id")
+            if len(before) != 1 or any(before[0].get(key) != tool[key] for key in identity):
+                raise ValueError("A different runtime toolbox exists; refusing to replace it.")
+            if before[0].get("allowed_tools") or before[0].get("require_approval") != RUNTIME_APPROVAL:
+                if before[0].get("allowed_tools") or before[0].get("require_approval") != "always":
+                    raise ValueError("Unexpected Work IQ approval settings; refusing to override them.")
+                version = None
+        if version is None:
+            plan = {"toolbox": self.runtime_toolbox, "tool": tool, "prior_default": current}
+            digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+            print(f"Work IQ full catalog: separate project toolbox, no grants or tenant policy changes; PLAN_HASH={digest}",
+                  flush=True)
+            if not apply:
+                return None
+            if expected_hash != digest:
+                raise ValueError("The Work IQ runtime toolbox plan hash does not match.")
+            response = ai.post(f"{self.runtime_toolbox}/versions{API}", timeout=60, json={
+                "description": "Work IQ catalog for authenticated, guarded hosted-agent calls",
+                "tools": [tool],
+            })
+            response.raise_for_status()
+            version = str(response.json()["version"])
+        if not re.fullmatch(r"[1-9][0-9]*", version):
+            raise ValueError("Foundry did not return a numeric Work IQ runtime toolbox version.")
+        address = f"{self.runtime_toolbox}/versions/{version}"
+        response = ai.get(address + API, timeout=60)
+        response.raise_for_status()
+        configured = response.json()["tools"]
+        required = ("type", "server_label", "server_url", "project_connection_id", "require_approval")
+        if (len(configured) != 1 or configured[0].get("allowed_tools")
+                or any(configured[0].get(key) != tool[key] for key in required)):
+            raise ValueError("The Work IQ runtime catalog configuration did not match read-back.")
+        response = ai.post(f"{address}/mcp{API}", timeout=60, allow_redirects=False, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+        })
+        response.raise_for_status()
+        packet = response.json()
+        if "error" in packet:
+            raise ValueError(f"Work IQ catalog discovery failed (MCP {packet['error'].get('code')}).")
+        result = packet["result"]
+        names = [entry["name"].removeprefix("workiq___") for entry in result["tools"]
+                 if entry["name"].startswith("workiq___")]
+        if (result.get("nextCursor") or len(names) != len(result["tools"]) or len(set(names)) != len(names)
+                or not REQUIRED_RUNTIME_TOOLS <= set(names) <= RUNTIME_READ_TOOLS | RUNTIME_WRITE_TOOLS
+                or not all(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name) for name in names)):
+            raise ValueError("Work IQ returned an incomplete or unexpected tool catalog.")
+        if apply and version != current:
+            response = ai.get(self.runtime_toolbox + API, timeout=60)
+            response.raise_for_status()
+            live = str(response.json()["default_version"])
+            if live not in (version, current):
+                raise ValueError("The Work IQ toolbox default changed during validation.")
+            if live != version:
+                response = ai.patch(self.runtime_toolbox + API, timeout=60, json={"default_version": version})
+                response.raise_for_status()
+                response = ai.get(self.runtime_toolbox + API, timeout=60)
+                response.raise_for_status()
+                if str(response.json()["default_version"]) != version:
+                    raise ValueError("Work IQ toolbox promotion did not verify.")
+        return version, sorted(names)
+
     def configure(self, arm, ai, *, apply: bool, expected_hash: str | None) -> str | None:
         inventory = arm.get(self.connections, params={"api-version": "2025-06-01"}, timeout=60)
         inventory.raise_for_status()
@@ -155,7 +251,17 @@ def main() -> int:
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--expected-hash")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--runtime-catalog", action="store_true", help="Stage and list the separate full Work IQ catalog.")
+    action.add_argument("--teams-oauth-plan", action="store_true",
+                        help="Show the principal-scoped OAuth plan when the Teams channel lacks caller context.")
+    parser.add_argument("--check-runtime-pin", action="store_true",
+                        help="Require the configured immutable catalog version to match Foundry.")
     args = parser.parse_args()
+    if args.check_runtime_pin and (not args.runtime_catalog or args.apply):
+        parser.error("--check-runtime-pin requires read-only --runtime-catalog.")
+    if args.teams_oauth_plan and args.apply:
+        parser.error("--teams-oauth-plan never creates apps or grants consent.")
     try:
         env = load_dotenv(args.env)
         os.environ.update(env)
@@ -169,7 +275,22 @@ def main() -> int:
             me.raise_for_status()
             if me.json()["id"] != env["AGENT_OWNER_ID"]:
                 raise ValueError("Authentication does not belong to the configured developer.")
-            work_iq_resource(graph)
+            resource = work_iq_resource(graph)
+            if args.teams_oauth_plan:
+                plan = setup.teams_oauth_plan(arm, resource, me.json()["id"])
+                canonical = json.dumps(plan, sort_keys=True, separators=(",", ":"))
+                print(json.dumps({**plan, "planHash": hashlib.sha256(canonical.encode()).hexdigest()}, indent=2))
+                return 0
+            if args.runtime_catalog:
+                catalog = setup.runtime_catalog(arm, ai, apply=args.apply, expected_hash=args.expected_hash)
+                if catalog is None:
+                    return 2
+                version, names = catalog
+                if args.check_runtime_pin and env.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip() != version:
+                    raise ValueError(f"Pin WORK_IQ_RUNTIME_TOOLBOX_VERSION={version} before first-stage deployment.")
+                print(f"Work IQ catalog version {version}: {', '.join(names)}")
+                print("Discovery verified; Teams user delegation, approval and mutations are not implied.")
+                return 0
             version = setup.configure(arm, ai, apply=args.apply, expected_hash=args.expected_hash)
             if version is None:
                 print("Work IQ is not configured. No project or tenant settings changed.")
