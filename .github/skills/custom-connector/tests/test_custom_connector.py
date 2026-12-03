@@ -6,10 +6,13 @@
 import base64
 import copy
 import importlib.util
+import io
 import json
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPTS = SKILL / "scripts"
@@ -147,6 +150,50 @@ class DeployConnectorTest(unittest.TestCase):
         props["properties"]["connectionParameters"]["token"]["oAuthSettings"]["identityProvider"] = "oauth2generic"
         with self.assertRaises(SystemExit):
             dc.inject_secret(props, {"clientSecret": "s"})
+
+
+class RuntimeSyncTest(unittest.TestCase):
+    def setUp(self):
+        self.connector = PLAN["connector"]
+        template = SKILL / "templates" / "oauth-api" / "connector" / "apiProperties.json"
+        self.scope = f"api://{ENV}/Example.Access"
+        self.expected = json.loads(dc.render(template.read_text(encoding="utf-8"), {
+            "API_APP_ID": ENV, "API_SCOPE": self.scope, "TENANT_ID": ENV, "PUBLISHER": "Example",
+        }))
+        self.published = copy.deepcopy(self.expected["properties"])
+        self.oauth = self.published["connectionParameters"]["token"]["oAuthSettings"]
+        self.oauth["redirectUrl"] = dc.redirect_uri_for(self.connector)
+        self.oauth["properties"]["IsFirstParty"] = "True"
+        self.oauth["scopes"].reverse()
+
+    def test_old_client_resource_and_scope_are_rejected_even_when_obo_matches(self):
+        self.oauth["clientId"] = "old-client"
+        self.oauth["customParameters"]["resourceUri"]["value"] = "old-resource"
+        self.oauth["scopes"] = ["User.Read"]
+        with patch.object(cc, "connector_properties", return_value=self.published):
+            with self.assertRaisesRegex(SystemExit, "clientId, resourceUri, scopes") as exc:
+                dc._verify_runtime_sync(ENV, self.connector, self.expected, timeout=0)
+        self.assertNotIn("old-client", str(exc.exception))
+        self.assertNotIn("User.Read", str(exc.exception))
+
+    def test_waits_until_the_per_connector_callback_and_tenant_are_published(self):
+        stale = copy.deepcopy(self.published)
+        old_oauth = stale["connectionParameters"]["token"]["oAuthSettings"]
+        old_oauth["customParameters"]["tenantId"]["value"] = "common"
+        old_oauth["redirectUrl"] = "https://global.consent.azure-apim.net/redirect"
+        with (
+            patch.object(cc, "connector_properties", side_effect=[stale, self.published]) as read_back,
+            patch.object(dc.time, "sleep"),
+            redirect_stdout(io.StringIO()),
+        ):
+            dc._verify_runtime_sync(ENV, self.connector, self.expected)
+        self.assertEqual(read_back.call_count, 2)
+
+    def test_noauth_does_not_match_an_older_oauth_connector_without_obo(self):
+        self.oauth["customParameters"]["enableOnbehalfOfLogin"]["value"] = "false"
+        with patch.object(cc, "connector_properties", return_value=self.published):
+            with self.assertRaisesRegex(SystemExit, "connectionParameters"):
+                dc._verify_runtime_sync(ENV, self.connector, {"properties": {}}, timeout=0)
 
 
 class OboTest(unittest.TestCase):

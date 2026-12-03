@@ -162,3 +162,28 @@ Code Apps の SDK（`@microsoft/power-apps` の `runtimeDataClient`）は、JSON
 対象テナント・クライアント・リソース・接続所有者に絞り、今回要求する委任スコープの同意を確認する。
 同意が必要なら本人、または承認済みの管理者が必要最小限の範囲で行う。全利用者への同意や追加の Graph 権限を自動付与しない。
 同意の読み戻しと重複接続がないことを確認し、同じ承認済み plan を一度だけ再実行する。解消しない場合は再作成を繰り返さない。
+
+## 17. OAuth 設定が実行側に反映されない
+
+**症状**: `pac connector update` は成功し、Dataverse の定義も新しいが、PowerApps RP の `clientId` や
+`resourceUri` は旧設定のまま。OBO が前後とも有効ならフラグ比較だけでは分からない。
+`changedTime` が新しくても、対応する OAuth 設定が更新されたとは限らない。
+
+1. 対象の環境・コネクタ ID・接続参照を照合する。コネクタの OAuth クライアントと保護対象 API を分け、
+   `clientId` はコネクタ専用アプリ、`resourceUri` は API の Application ID URI、
+   スコープは完全修飾した `api://<api-app-id>/<scope>` を設定する。コネクタ固有のリダイレクト URI は OAuth クライアントに登録する。
+   `User.Read` 単独を認可したり、Broker の対象 API スコープの検査を省略したりしない。
+2. Dataverse だけに保存された場合は、対象を固定し、承認後に **Custom connectors → Security → Update connector**、
+   または [Microsoft の `paconn update`][paconn-update] に沿う公開処理で**既存 ID に対して**再発行する。
+   `connectionParameters` だけの非対応 PATCH、全コネクタの公開、接続の一括削除はしない。
+   シークレットは許可された保管先から注入し、コマンドログや応答ダンプに残さない。CLI が新規のデバイスコード認証を要求する場合は
+   [標準のブラウザー方針](../../standard/references/browser-automation.md)に従い、本人のセッションでポータルを使う。
+3. 実行側設定を読み戻し、OAuth が一致してから API 側を切り替える。変更前の接続のトークンを流用せず、
+   利用者本人が同じアカウントで新しい接続に同意して Player で選択する。`firstPartyLogin` の `400` と、
+   API 側の `expired_token`／スコープ不足の `401` は区別し、許可期限・同意・実行ログから原因を特定する。
+   `Connected` や管理者の成功だけではなく実利用者の操作で確認する。
+
+**恒久チェック**: `deploy_connector.py` の `_verify_runtime_sync()` は、公開 OAuth 設定を比較し、不一致の項目名だけを報告して停止する。
+Dataverse の保存や `204` だけで後続の接続作成・切り替えに進まない。
+
+[paconn-update]: https://learn.microsoft.com/connectors/custom-connectors/paconn-cli#update-an-existing-custom-connector

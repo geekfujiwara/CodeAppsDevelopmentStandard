@@ -5,7 +5,7 @@
 - 作成後に Dataverse の connectors から connectorinternalid（shared_...）を読み、
   Entra アプリへ `https://global.consent.azure-apim.net/redirect/<shared_ を除いた ID>` を追加する
 - on-behalf-of を有効にする定義では、同じリソースで OBO を有効にした別コネクタが無いことを事前に確認し、
-  更新後はランタイム側（PowerApps RP）に OBO フラグが反映されたことを読み戻す
+  更新後はランタイム側（PowerApps RP）の公開 OAuth 設定を読み戻す
 
 認証なしのコネクタ（apiProperties の connectionParameters が空。公開サイト・公開 API）は --secret-file を省く。
 そのときは、作成前に「GET だけ・https だけ・ホストがテンプレート変数のまま残っていない」ことを確かめる
@@ -164,23 +164,57 @@ def _obo_conflicts(resource: str, own_connector_id: str | None) -> list[str]:
     return find_obo_conflicts(rows, resource, own_connector_id)
 
 
-def _verify_runtime_sync(environment: str, internal_id: str, expected_obo: bool, timeout: int = 90) -> None:
-    """Dataverse に保存された定義がランタイム側（PowerApps RP）に届いたかを OBO フラグで読み戻す。"""
-    spec = importlib.util.spec_from_file_location("create_connection", Path(__file__).with_name("create_connection.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
-    deadline = time.time() + timeout
+def _runtime_mismatches(expected: dict, published: dict, internal_id: str) -> list[str]:
+    wanted_params = expected.get("properties", expected).get("connectionParameters") or {}
+    actual_params = published.get("connectionParameters") or {}
+    if not wanted_params:
+        return ["connectionParameters"] if actual_params else []
+
+    wanted = wanted_params["token"]["oAuthSettings"]
+    actual = (actual_params.get("token") or {}).get("oAuthSettings") or {}
+    if not actual:
+        return ["oAuthSettings"]
+
+    differences = [
+        key for key in ("identityProvider", "clientId", "redirectMode")
+        if key in wanted and wanted[key] != actual.get(key)
+    ]
+    wanted_obo, wanted_resource = obo_settings(expected)
+    actual_obo, actual_resource = obo_settings(published)
+    if wanted_obo != actual_obo:
+        differences.append("on-behalf-of")
+    if wanted_resource is not None and wanted_resource != actual_resource:
+        differences.append("resourceUri")
+    wanted_custom = wanted.get("customParameters") or {}
+    actual_custom = actual.get("customParameters") or {}
+    for key in ("tenantId", "loginUri"):
+        if key in wanted_custom and wanted_custom[key].get("value") != (actual_custom.get(key) or {}).get("value"):
+            differences.append(key)
+    if "scopes" in wanted and set(wanted["scopes"] or []) != set(actual.get("scopes") or []):
+        differences.append("scopes")
+    redirect = redirect_uri_for(internal_id) if wanted.get("redirectMode") == "GlobalPerConnector" else wanted.get("redirectUrl")
+    if redirect is not None and redirect != actual.get("redirectUrl"):
+        differences.append("redirectUrl")
+    return differences
+
+
+def _verify_runtime_sync(environment: str, internal_id: str, expected: dict, timeout: int = 90) -> None:
+    """コネクタの実行側設定を読み戻し、不一致の値や資格情報は表示しない。"""
+    from create_connection import connector_properties
+
+    deadline = time.monotonic() + timeout
     while True:
-        actual = module.supports_obo(module.connector_properties(environment, internal_id))
-        if actual == expected_obo:
-            print(f"[sync] ランタイム側に反映済み（on-behalf-of={'有効' if actual else '無効'}）")
+        differences = _runtime_mismatches(expected, connector_properties(environment, internal_id), internal_id)
+        if not differences:
+            print("[sync] ランタイム側に反映済み（公開認証設定が一致）")
             return
-        if time.time() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise SystemExit(
-                f"[sync] {timeout} 秒待ってもランタイム側の on-behalf-of が {actual} のままです（期待値 {expected_obo}）。"
-                " 同じリソースで OBO を有効にした別コネクタが無いか確認する（references/troubleshooting.md）"
+                f"[sync] {timeout} 秒待ってもランタイム側の設定が一致しません: {', '.join(differences)}。"
+                " Dataverse の保存だけでは利用できません。references/troubleshooting.md の #9・#17 を参照してください。"
             )
-        time.sleep(10)
+        time.sleep(min(10, remaining))
 
 
 def _run(command: list[str]) -> str:
@@ -280,7 +314,7 @@ def main() -> int:
     row = _connector_row(connector_id)
     internal_id = row["connectorinternalid"]
     print(f"[connector] {'更新' if args.connector_id else '作成'}: {row.get('displayname')} / connectorid={connector_id} / {internal_id}（clientSecret は表示しません）")
-    _verify_runtime_sync(args.environment, internal_id, expected_obo)
+    _verify_runtime_sync(args.environment, internal_id, properties)
 
     if not args.skip_redirect and credential:
         audience = credential.get("resourceUri") or f"api://{credential['clientId']}"

@@ -39,6 +39,7 @@ Power Apps Player / Code App
    指定モデルが使えなければ明示し、無断で差し替えない。新規のエージェント定義と実行は
    [Prompt Agent のクイックスタート][prompt-agent]に従い、バージョン付き定義と Responses API を使う。
    既存の Classic の threads/runs は[移行ガイド][migrate]を参照し、新規構成へ引き継がない。
+   Harness の採用条件、モデル互換性、応答とトレースの照合は [Agent 開発・連携の教訓](../../code-apps/references/integration-lessons.md)を参照する。
 2. App Service のシステム割り当て Managed Identity から Foundry を呼ぶ。
    実際に使うプロジェクト API / エージェント エンドポイントに必要な[データプレーン権限][foundry-rbac]を
    最小スコープで付与し読み戻す。エージェント エンドポイントへの呼び出しのみなら `Foundry Agent Consumer` を検討する。
@@ -69,6 +70,7 @@ Power Apps Player / Code App
 1. [カスタム コネクタの標準手順](../../custom-connector/SKILL.md)で専用の Entra スコープと OpenAPI アクションを設定する。
    OAuth の同意、接続作成（対応時は plan → hash 承認 → apply）、`Connected`、専用接続参照とソリューション所属を順に確認する。
    既存 Dataverse 接続参照は使い回さない。アプリ登録の事前承認と OAuth の委任同意を区別する。
+   専用委任スコープを要求する場合は [コネクタと API のアプリ登録を分離](../../custom-connector/references/troubleshooting.md#17-oauth-設定が実行側に反映されない)し、公開された OAuth 設定を読み戻してから切り替える。
 2. [Code Apps の認証運用](../../code-apps/references/authentication-lifecycle.md)に従い、承認済みの接続所有者を
    `PP_AUTH_ACCOUNT` に設定し、`deploy_code_app.py --check-auth` で npm 版 `pa` のアクティブアカウントを照合する。
    PAC・Python と npm 版 CLI のキャッシュは別。コネクタ専用の接続参照を
