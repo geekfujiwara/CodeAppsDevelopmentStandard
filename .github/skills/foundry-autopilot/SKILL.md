@@ -149,6 +149,10 @@ triggers:
 回答を [設定例](references/scaffold-decisions.example.json) の JSON にエージェントが保存し、
 [run_first_stage.py](scripts/run_first_stage.py) から開始する。通常実行はデプロイまで進み、
 `--plan` だけが変更なし。承認・採用後は `--resume` で続ける。
+新規は `projectRoute: "scaffold"` を既定とし、初期実装をテンプレートから一括生成する。
+既存は `projectRoute: "existing-audit"` または `--route existing-audit` を選び、まず実 Teams E2E と
+機能不足監査を行う。計画の hash を確認してから必要ファイルだけを追加し、管理対象ファイルを上書きする
+場合は `--allow-managed-overwrite` とバックアップを必須にする。既存へ空の初期 scaffold を重ねない。
 新規公開基盤は [provision_foundry.py](scripts/provision_foundry.py) と同梱 ARM テンプレートで準備し、
 VNet・Firewall・Private DNS の構築を初回の前提にしない。既存基盤の暗黙的な流用はせず、
 上記 `foundryProject` の明示指定がある場合だけ API read-back 付きで再利用する。
@@ -287,6 +291,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | スクリプト | 用途 | Step |
 |---|---|---|
 | [run_first_stage.py](scripts/run_first_stage.py) | 最小回答から新規公開 Foundry 基盤作成・探索・scaffold・Hub 展開・Autopilot 発行を実行し、承認・採用後は `--resume` で Teams API 受入まで続ける | 0〜13 |
+| [audit_existing_autopilot.py](scripts/audit_existing_autopilot.py) | 既存 Autopilot を実 Teams E2E→機能不足→hash固定 plan→安全な追加入力で監査する。未変更ファイルは維持し、カスタム管理対象ファイルの上書きには明示承認とバックアップを要求する | 13・更新 |
 | [provision_foundry.py](scripts/provision_foundry.py) | 新規公開・Entra 認証の Foundry / project / ACR / 監視・RBAC を同梱 ARM テンプレートから作成。所有タグ・設定を再確認し、実応答の endpoint を保存。`--execute` なしは読み取りのみ | 0〜3 |
 | [prepare_first_stage.py](scripts/prepare_first_stage.py) | 共通認証と環境のメタデータ探索。新規基盤では `--new-foundation`、既存 Foundry project の明示選択では対象 account だけを探索して既存 model deployment を検証する | 0〜3 |
 | [provision_foundry_toolbox.py](scripts/provision_foundry_toolbox.py) | 初回デプロイで Foundry Toolbox を作成／read-backし、Web search と Code Interpreter を既定版へ公開する。既存箱を壊さず新しい不可変 version を使う | 3・6 |
@@ -838,6 +843,9 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 **回帰テストと評価（Step 13）**
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
+- [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
+- [ ] 既存対象は `existing-audit` で baseline E2E と全17ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
+- [ ] 既存のcustom差分は無断上書きせず、`--allow-managed-overwrite` の明示と `regression/existing-autopilot-backups/` を残した
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
 - [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
 - [ ] `record_feedback` は承認済みの1件を作成・read-backし、受入E2Eが同じ行をcleanupした

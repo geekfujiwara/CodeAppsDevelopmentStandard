@@ -99,6 +99,21 @@ class SkillInstallationTests(unittest.TestCase):
 
 
 class HostingTests(unittest.TestCase):
+    def test_new_projects_default_to_the_scaffold_route(self) -> None:
+        plan = scaffold_ai_teammate.build_plan(base_decisions(), Path("unused"))
+        self.assertEqual(plan.project_route, "scaffold")
+        self.assertEqual(plan.as_dict()["projectRoute"], "scaffold")
+
+    def test_existing_audit_route_is_rejected_by_the_new_project_scaffolder(self) -> None:
+        plan = scaffold_ai_teammate.build_plan(
+            base_decisions(projectRoute="existing-audit"), Path("unused")
+        )
+        self.assertEqual(plan.project_route, "existing-audit")
+        with self.assertRaisesRegex(ValueError, "audit_existing_autopilot"):
+            scaffold_ai_teammate.scaffold(
+                plan, dict(FULL_ENV), force=True, decisions={"projectRoute": "existing-audit"}
+            )
+
     def test_default_hosting_is_foundry_autopilot(self) -> None:
         decisions = base_decisions()
         decisions.pop("hosting")

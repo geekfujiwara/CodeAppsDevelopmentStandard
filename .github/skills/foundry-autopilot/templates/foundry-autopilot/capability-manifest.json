@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "managedPackageFiles": [
+    "calendar_availability.py",
+    "calendar_writes.py",
+    "conversation_assets.py",
+    "copilot_brain.py",
+    "eval_turns.py",
+    "feedback_intake.py",
+    "incoming_files.py",
+    "native_foundry_tools.py",
+    "skill_activation.py",
+    "teammate_agent.py",
+    "untrusted_content.py",
+    "work_iq_tools.py"
+  ],
+  "managedTargetScripts": [
+    "run_first_stage.py",
+    "test_first_stage.py",
+    "audit_existing_autopilot.py"
+  ],
+  "canonicalSkills": [
+    "feedback-intake",
+    "image-generation",
+    "interactive-report",
+    "meeting-coordination",
+    "meeting-follow-up",
+    "news-digest",
+    "powerpoint-builder"
+  ],
+  "minimumInstalledSkills": 21,
+  "requiredPackages": [
+    "github-copilot-sdk>=1.0.13",
+    "mcp>=2.0.0",
+    "Pillow>=10.0.0",
+    "python-pptx>=1.0.2",
+    "azure-ai-agentserver-core==2.2.0",
+    "tzdata>=2024.1"
+  ],
+  "requiredWorkIqTools": [
+    "ask",
+    "call_function",
+    "create_entity",
+    "delete_entity",
+    "discover",
+    "do_action",
+    "fetch",
+    "fetch_blob",
+    "get_schema",
+    "list_agents",
+    "retrieve",
+    "search_paths",
+    "update_entity"
+  ],
+  "requiredAcceptanceCases": [
+    "welcome",
+    "conversation",
+    "workiq-calendar",
+    "agent-calendar-availability",
+    "news-web",
+    "skills-document",
+    "image",
+    "presentation-history",
+    "code-execution",
+    "dataverse",
+    "skill-recommendation",
+    "feedback-intake",
+    "internal-mail",
+    "mail-retrieve",
+    "owner-chat",
+    "schedule",
+    "routine"
+  ],
+  "managedPromptMarker": "<!-- foundry-autopilot-managed-capabilities -->",
+  "managedPromptSection": "\n<!-- foundry-autopilot-managed-capabilities -->\n## 標準機能の必須ルート\n\n- 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。Work IQ を先に試し、明確な同意・M365 Policy 拒否だけ同じ呼び出し内で Graph にフォールバックする。\n- 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。\n- 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。\n- 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。\n"
+}

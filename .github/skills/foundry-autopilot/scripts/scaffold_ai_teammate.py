@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -25,7 +26,10 @@ RUNTIME_MARKERS = {"copilot-sdk": "RTCOPILOT", "agents-sdk": "RTAGENTS"}
 # Agents SDK app on App Service (both runtimes available), foundry-autopilot puts a Python
 # container on Foundry and publishes it as an M365 Autopilot, which only has a Copilot SDK brain.
 HOSTINGS = ("foundry-autopilot", "self-hosted")
+PROJECT_ROUTES = ("scaffold", "existing-audit")
 HOSTING_RUNTIME_LOCK = {"foundry-autopilot": "copilot-sdk"}
+CAPABILITY_MANIFEST = "capability-manifest.json"
+MANAGED_FILE_MANIFEST = ".scaffold-managed-files.json"
 ROLE_BLOCKS = {
     "R1": ("B1", "B2", "B3", "B4", "B6", "B8", "B15"),
     "R2": ("B2", "B3", "B4", "B5", "B6", "B8", "B10", "B15"),
@@ -123,6 +127,7 @@ class ScaffoldPlan:
     preset: str
     runtime: str
     hosting: str
+    project_route: str
     blocks: tuple[str, ...]
     evaluation_app: bool
     target: Path
@@ -138,6 +143,7 @@ class ScaffoldPlan:
             "preset": self.preset,
             "runtime": self.runtime,
             "hosting": self.hosting,
+            "projectRoute": self.project_route,
             "blocks": list(self.blocks),
             "evaluationApp": self.evaluation_app,
             "target": str(self.target),
@@ -265,6 +271,9 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
     hosting = str(decisions.get("hosting", "foundry-autopilot"))
     if hosting not in HOSTINGS:
         raise ValueError(f"hosting must be one of: {', '.join(HOSTINGS)}")
+    project_route = str(decisions.get("projectRoute", "scaffold"))
+    if project_route not in PROJECT_ROUTES:
+        raise ValueError(f"projectRoute must be one of: {', '.join(PROJECT_ROUTES)}")
     foundry = decisions.get("foundryProject")
     if foundry is not None:
         if hosting != "foundry-autopilot" or not isinstance(foundry, dict):
@@ -304,6 +313,7 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
         preset=preset,
         runtime=runtime,
         hosting=hosting,
+        project_route=project_route,
         blocks=resolve_blocks(decisions),
         evaluation_app=True,
         target=target.resolve(),
@@ -977,12 +987,13 @@ def write_deploy_script(
 def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, object]) -> None:
     destination = plan.target / "scripts"
     destination.mkdir(exist_ok=True)
-    for name in ("run_first_stage.py", "test_first_stage.py"):
+    for name in ("run_first_stage.py", "test_first_stage.py", "audit_existing_autopilot.py"):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
     (plan.target / "first-stage.local.json").write_text(
         json.dumps({"skillRoot": str(skill_root.resolve())}, indent=2) + "\n", encoding="utf-8"
     )
     saved_decisions = dict(decisions)
+    saved_decisions.setdefault("projectRoute", plan.project_route)
     if (plan.target / "assets" / "profile.png").is_file():
         saved_decisions["profileImage"] = {"mode": "file", "path": "assets/profile.png"}
     (plan.target / "first-stage.decisions.json").write_text(
@@ -990,11 +1001,16 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     )
     shutil.copy2(skill_root / "templates" / "regression" / "first-stage.json",
                  plan.target / "regression" / "first-stage.json")
+    shutil.copy2(
+        skill_root / "templates" / "foundry-autopilot" / CAPABILITY_MANIFEST,
+        plan.target / "regression" / "foundry-autopilot-capability-manifest.json",
+    )
     ignore_file = plan.target / ".gitignore"
     content = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
     entries = (".env", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
-               "regression/first-stage-cases/")
+               "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
+               "regression/existing-autopilot-backups/")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
@@ -1142,6 +1158,12 @@ def scaffold(
     decisions_dir: Path | None = None,
 ) -> None:
     decisions = decisions or {}
+    if plan.project_route != "scaffold":
+        raise ValueError(
+            "projectRoute=existing-audit must use audit_existing_autopilot.py; "
+            "do not bootstrap an existing target with a fresh scaffold."
+        )
+    decisions.setdefault("projectRoute", plan.project_route)
     skill_root = Path(__file__).resolve().parents[1]
     if plan.target.resolve() == skill_root.resolve() or skill_root in plan.target.resolve().parents:
         raise ValueError("Target must not be inside the foundry-autopilot skill directory")
@@ -1227,6 +1249,52 @@ def scaffold(
     (plan.target / "scaffold-plan.json").write_text(
         json.dumps(plan.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    if plan.hosting == "foundry-autopilot":
+        write_managed_file_manifest(plan)
+
+
+def capability_manifest(skill_root: Path | None = None) -> dict[str, object]:
+    root = skill_root or Path(__file__).resolve().parents[1]
+    path = root / "templates" / "foundry-autopilot" / CAPABILITY_MANIFEST
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict) or not isinstance(value.get("managedPackageFiles"), list):
+        raise ValueError("Foundry Autopilot capability manifest is invalid.")
+    return value
+
+
+def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
+    manifest = capability_manifest()
+    package_dir = skills_root(plan)
+    paths = [
+        package_dir / str(name)
+        for name in manifest.get("managedPackageFiles", [])
+    ]
+    paths.extend(plan.target / "scripts" / str(name)
+                 for name in manifest.get("managedTargetScripts", []))
+    paths.append(plan.target / "regression" / "first-stage.json")
+    paths.append(plan.target / "regression" / "foundry-autopilot-capability-manifest.json")
+    return paths
+
+
+def write_managed_file_manifest(plan: ScaffoldPlan) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    for path in managed_target_paths(plan):
+        if path.is_file():
+            relative = path.relative_to(plan.target).as_posix()
+            data = path.read_bytes()
+            if path.suffix.lower() in {".py", ".json", ".md", ".txt", ".yml", ".yaml", ".ps1"}:
+                data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            hashes[relative] = hashlib.sha256(data).hexdigest()
+    value = {
+        "version": 1,
+        "projectRoute": plan.project_route,
+        "hosting": plan.hosting,
+        "files": hashes,
+    }
+    (plan.target / MANAGED_FILE_MANIFEST).write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return hashes
 
 
 def parse_args() -> argparse.Namespace:
@@ -1321,7 +1389,7 @@ def main() -> int:
         scaffold(plan, env, args.force, decisions, args.decisions.resolve().parent)
         print(
             f"OK: scaffolded {plan.agent_name} at {plan.target} "
-            f"(hosting={plan.hosting}, runtime={plan.runtime})"
+            f"(route={plan.project_route}, hosting={plan.hosting}, runtime={plan.runtime})"
         )
         if not args.no_skills:
             install_skills(skills_root(plan), env, env_file=plan.target / ".env")

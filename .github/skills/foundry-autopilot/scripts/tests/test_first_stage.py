@@ -44,6 +44,13 @@ class DecisionTests(unittest.TestCase):
         runner.validate_decisions(answers())
         self.assertIn("フレンドリー", scaffold.communication_style(answers()))
 
+    def test_existing_route_does_not_require_new_foundry_answers(self):
+        runner.validate_decisions({
+            "projectRoute": "existing-audit",
+            "hosting": "foundry-autopilot",
+            "runtime": "copilot-sdk",
+        })
+
     def test_opt_ins_require_real_boolean_answers(self):
         for key in ("externalEmailEnabled", "imageGenerationEnabled"):
             for invalid in (None, "false", 1):
@@ -107,6 +114,12 @@ class DecisionTests(unittest.TestCase):
             scaffold.copy_first_stage(SCRIPTS.parent, plan, answers())
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
+            self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
+            self.assertTrue((
+                target / "regression" / "foundry-autopilot-capability-manifest.json"
+            ).is_file())
+            saved = json.loads((target / "first-stage.decisions.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["projectRoute"], "scaffold")
             self.assertEqual(runner.skill_root(target), SCRIPTS.parent)
             self.assertIn("autopilot-approval.json", (target / ".gitignore").read_text())
 
@@ -289,6 +302,29 @@ class ExecutionTests(unittest.TestCase):
             runner.apply_decision_env(path, {"EXTERNAL_EMAIL_ENABLED": "false"})
             self.assertEqual(scaffold.load_dotenv(path),
                              {"EXTERNAL_EMAIL_ENABLED": "false", "UNRELATED": "keep"})
+
+    def test_existing_route_runs_baseline_e2e_before_an_apply_plan(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            decisions = target / "first-stage.decisions.json"
+            decisions.write_text(json.dumps({
+                "projectRoute": "existing-audit",
+                "hosting": "foundry-autopilot",
+                "runtime": "copilot-sdk",
+            }), encoding="utf-8")
+            completed = Mock(returncode=2)
+            with (
+                patch.object(sys, "argv", [
+                    "run_first_stage.py", "--target", str(target),
+                    "--route", "existing-audit",
+                ]),
+                patch.object(runner.subprocess, "run", return_value=completed) as execute,
+            ):
+                self.assertEqual(runner.main(), 2)
+            command = execute.call_args.args[0]
+            self.assertTrue(command[1].endswith("audit_existing_autopilot.py"))
+            self.assertIn("--check", command)
+            self.assertIn("--run-baseline-e2e", command)
 
     def test_shared_hub_inventory_reuses_one_exact_match(self):
         payload = [{"name": "existing", "properties": {"displayName": "AI Hub"}},

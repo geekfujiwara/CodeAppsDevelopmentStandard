@@ -4,6 +4,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -267,7 +268,11 @@ class ProvisionFoundryTests(unittest.TestCase):
             env = Path(directory) / ".env"
             env.write_text("# preserved\nUNRELATED_SECRET=never-log-this\n", encoding="utf-8")
             output = io.StringIO()
-            with patch.object(infra, "standard_auth", auth), redirect_stdout(output):
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(infra, "standard_auth", auth),
+                redirect_stdout(output),
+            ):
                 self.assertEqual(infra.main(["--env", str(env), "--agent-name", "sample-colleague",
                                              "--resource-group-mode", "new", "--execute"]), 0)
             self.assertIn("UNRELATED_SECRET=never-log-this", env.read_text())

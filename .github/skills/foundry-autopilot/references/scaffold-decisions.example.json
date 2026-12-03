@@ -9,6 +9,7 @@
   "preset": "role",
   "runtime": "copilot-sdk",
   "hosting": "foundry-autopilot",
+  "projectRoute": "scaffold",
   "resourceGroup": {
     "mode": "new",
     "name": ""

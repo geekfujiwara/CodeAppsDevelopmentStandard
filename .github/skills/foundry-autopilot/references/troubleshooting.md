@@ -2739,3 +2739,18 @@ Work IQ の ARM check は毎回新しい context manager を使う。
 名前なしでも同梱 SKILL.md を system message へ決定論的に注入する。
 E2E は tool call の有無だけでなく、Application Insights の Skill execution evidence と
 送信・更新を伴わない具体的な提案内容を検証する。
+
+## 119. 既存 Autopilot へ scaffold をそのまま重ね、カスタム変更と新機能が不明に混ざる
+
+**症状**: 空でないターゲットへ `scaffold_ai_teammate.py --force` を使うと、
+同じ機能でも改変済みファイル・プロンプト・upstream patch が一度に置換される。
+どのファイルが従来生成物で、どれが利用者のカスタムか分からなくなり、再現できない。
+
+**対処（恒久対策済み）**: 導入経路を `projectRoute` で分ける。
+新規は `scaffold` で空または新規 target を生成し、
+`.scaffold-managed-files.json` に管理対象ファイルの正規化 hash を保存する。
+既存は `audit_existing_autopilot.py` を使い、baseline Teams E2E と
+Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 17 cases / prompt marker を先に診断する。
+更新は planHash が一致したときだけ行い、管理対象の旧 hash と現行 hash が一致しないファイルは
+conflict として停止する。レビュー済みカスタム置換は `--allow-managed-overwrite` を明示し、
+`regression/existing-autopilot-backups/` へバックアップする。

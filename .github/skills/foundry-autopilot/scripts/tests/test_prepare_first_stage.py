@@ -6,12 +6,14 @@ import base64
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import importlib.util
+import gc
 import io
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import uuid
@@ -679,7 +681,17 @@ class FileAndCliTests(unittest.TestCase):
         self.directory = Path.cwd() / (".first-stage-tests-" + uuid.uuid4().hex)
         self.directory.mkdir()
         self.path = self.directory / ".env"
-        self.addCleanup(shutil.rmtree, self.directory)
+        self.addCleanup(self.remove_directory)
+
+    def remove_directory(self):
+        gc.collect()
+        for _attempt in range(10):
+            try:
+                shutil.rmtree(self.directory)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        shutil.rmtree(self.directory)
 
     def write(self, text):
         self.path.write_text(text, encoding="utf-8")

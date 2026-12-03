@@ -35,6 +35,11 @@ Foundry デプロイ**を BYOK で使います。Azure OpenAI は Responses API�
 
 初回のフル構成は、標準の `run_first_stage.py --decisions <回答JSON> --target <配置先>` が
 新規基盤 → コンテキスト探索・モデル準備 → scaffold → 評価Hub → ビルド・発行まで進めます。
+新規は decisions JSON の `projectRoute: "scaffold"` を使い、管理対象 overlay の hash baseline を
+`.scaffold-managed-files.json` に残します。
+既に動いている Autopilot へ追加するときは `projectRoute: "existing-audit"` で、
+実Teams E2E と不足機能を先に測り、`audit_existing_autopilot.py` の hash 固定 plan だけを適用します。
+custom 管理対象ファイルは無断上書きせず、バックアップ付き `--allow-managed-overwrite` を明示したときだけ置換します。
 認証は `auth_helper.py` の共通キャッシュを使い、追加の `azd up` / `az login` は不要です。
 必要な本人認証・管理者同意・M365 承認・Teams 採用は省略しません。
 

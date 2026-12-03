@@ -87,6 +87,46 @@ ACR Tasks の契約:
 新規基盤は初回ランナーが準備する。`prepare_first_stage.py` 単体は探索・選択したモデルの準備だけで、
 Foundry アカウント／プロジェクト／ACR は作成しない。
 
+## 導入ルート: 新規 scaffold / 既存 audit
+
+初期実装は `projectRoute: "scaffold"` を既定とする。
+新規ターゲットは Microsoft 公式の quickstart を取得し、`templates/foundry-autopilot/` の管理対象
+オーバーレイ、Agent Skills、評価Hub、17ケース、Managed Files baseline を同時に生成する。
+
+```powershell
+python scripts/run_first_stage.py --route scaffold `
+  --decisions first-stage.decisions.json --target .
+```
+
+既に Autopilot が動いている対象へ機能を追加するときは、空でないターゲットへ新規 scaffold を重ねない。
+`projectRoute: "existing-audit"` で現行版を先に観測し、**実 Teams E2E → 機能不足 plan → hash 承認 →
+必要ファイルの追加・管理対象差分の更新** の順に進める。
+
+```powershell
+# 1. 実 Teams E2E と静的機能不足を測る。非ゼロでも plan を残す。
+python scripts/run_first_stage.py --route existing-audit --target .
+
+# 2. 生成された planHash を確認し、変更を適用する。
+#    managed file を前回 scaffold の hash と照合できる場合だけ、無指定でも更新できる。
+python scripts/audit_existing_autopilot.py --target . --apply `
+  --expected-plan-hash <PLAN_HASH>
+
+# 3. カスタム変更がある管理対象ファイルをレビュー済みの内容へ置換する場合だけ明示する。
+#    置換前に regression/existing-autopilot-backups/ へバックアップする。
+python scripts/audit_existing_autopilot.py --target . --apply `
+  --expected-plan-hash <PLAN_HASH> --allow-managed-overwrite
+
+# 4. 既存の検証済み Agent template だけを更新し、更新後 E2E を実行する。
+python scripts/audit_existing_autopilot.py --target . --apply `
+  --expected-plan-hash <PLAN_HASH> --deploy `
+  --confirm-existing-template --post-e2e
+```
+
+既存ルートの plan は Work IQ 13 tools、canonical Skills、Foundry Code Interpreter、
+会話履歴・PPTX、Feedback、17必須ケース、管理対象 runtime package、prompt marker、必須 `.env` を
+分けて診断する。E2E を実行せず `--check` だけにした場合は `baselineE2E.status=unmeasured` とし、
+測定済み扱いにしない。custom file を黙って上書きせず、hash とバックアップを伴う明示承認を要求する。
+
 ## Step 3: 必須の承認・採用を完了する
 
 VS Code 統合ブラウザで、M365 Requests の対象行の **Type = Agent template**、
