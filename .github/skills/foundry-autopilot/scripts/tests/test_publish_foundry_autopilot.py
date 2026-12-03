@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "publish_foundry_autopilot.py"
+sys.path.insert(0, str(SCRIPT_PATH.parent))
 
 _spec = importlib.util.spec_from_file_location("publish_foundry_autopilot", SCRIPT_PATH)
 publish = importlib.util.module_from_spec(_spec)

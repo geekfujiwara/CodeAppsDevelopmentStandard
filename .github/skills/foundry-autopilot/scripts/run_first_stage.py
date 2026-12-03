@@ -215,6 +215,7 @@ def main() -> int:
             run("configure_work_iq.py", "--env", str(env_path))
             if scaffold.load_dotenv(env_path).get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
                 run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
+            run("provision_foundry_toolbox.py", "--env", str(env_path), "--execute")
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
             if decisions["imageGenerationEnabled"]:
                 run("provision_image_model.py", "--env", str(env_path), "--execute", "--shared-auth")
@@ -246,6 +247,7 @@ def main() -> int:
             raise ValueError("The hired account is not an agent user.")
         if environment.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
             run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
+        run("provision_foundry_toolbox.py", "--env", str(env_path), "--check")
         run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
         run("test_first_stage.py", "--env", str(env_path), "--target", str(target), "--execute")

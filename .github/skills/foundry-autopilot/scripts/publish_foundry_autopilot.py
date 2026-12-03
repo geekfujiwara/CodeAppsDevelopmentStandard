@@ -29,8 +29,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -38,6 +40,8 @@ import uuid
 from pathlib import Path
 
 import requests
+
+from autopilot_monitoring import CONNECTION_VERSION, Destination, select_connection
 
 ROLE_ALIASES = {
     "Foundry User": ("Foundry User", "Azure AI User"),
@@ -61,13 +65,16 @@ if _STANDARD_SCRIPTS is None:
     sys.exit("auth_helper が見つかりません（.github/skills/standard/scripts）。リポジトリ内で実行してください。")
 sys.path.insert(0, str(_STANDARD_SCRIPTS))
 
-import auth_helper  # noqa: E402
-
 FOUNDRY_SCOPE = "https://ai.azure.com/.default"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 ARM_SCOPE = "https://management.azure.com/.default"
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 ARM_BASE = "https://management.azure.com"
+
+
+def authentication():
+    return importlib.import_module("auth_helper")
+
 
 # Foundry gates the digital-worker surface behind this preview feature header.
 DIGITAL_WORKER_HEADER = {"Foundry-Features": "DigitalWorker=V1Preview"}
@@ -148,7 +155,7 @@ def require(name: str) -> str:
 
 
 def graph_get(path: str) -> dict:
-    token = auth_helper.get_token(GRAPH_SCOPE)
+    token = authentication().get_token(GRAPH_SCOPE)
     resp = requests.get(f"{GRAPH_BASE}{path}", headers={"Authorization": f"Bearer {token}"}, timeout=60)
     resp.raise_for_status()
     return resp.json()
@@ -211,7 +218,7 @@ def assert_model_deployment_exists(
     )
     resp = requests.get(
         url,
-        headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
+        headers={"Authorization": f"Bearer {authentication().get_token(ARM_SCOPE)}"},
         timeout=60,
     )
     if resp.status_code == 404:
@@ -225,7 +232,7 @@ def assert_model_deployment_exists(
             models_url = f"{parsed.scheme}://{parsed.netloc}/openai/v1/models"
             model_response = None
             for attempt in range(3):
-                candidate = auth_helper.get_session(FOUNDRY_SCOPE).get(models_url, timeout=60)
+                candidate = authentication().get_session(FOUNDRY_SCOPE).get(models_url, timeout=60)
                 model_response = candidate
                 if candidate.ok:
                     break
@@ -389,7 +396,7 @@ def preflight(display_name: str) -> list[dict]:
 
 
 def foundry_request(method: str, url: str, body: dict | None = None) -> dict:
-    token = auth_helper.get_token(FOUNDRY_SCOPE)
+    token = authentication().get_token(FOUNDRY_SCOPE)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", **DIGITAL_WORKER_HEADER}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -639,7 +646,7 @@ def write_env_value(env_path: Path, key: str, value: str) -> None:
 def enable_instance_identity(app_id: str) -> None:
     """Foundry creates the per-agent AgentIdentity principal disabled, so every token request
     fails with AADSTS7000112 until it is enabled. See troubleshooting.md #75."""
-    token = auth_helper.get_token(GRAPH_SCOPE)
+    token = authentication().get_token(GRAPH_SCOPE)
     headers = {"Authorization": f"Bearer {token}"}
     lookup = requests.get(
         f"https://graph.microsoft.com/beta/servicePrincipals(appId='{app_id}')"
@@ -734,7 +741,7 @@ def wait_until_active(base: str, agent_name: str, version: str, api_version: str
 
 def grant_role(principal_id: str, role_name: str, scope: str) -> None:
     """Assign a built-in role to the instance identity at *scope*."""
-    token = auth_helper.get_token(ARM_SCOPE)
+    token = authentication().get_token(ARM_SCOPE)
     headers = {"Authorization": f"Bearer {token}"}
     definitions = []
     for candidate in ROLE_ALIASES.get(role_name, (role_name,)):
@@ -792,11 +799,9 @@ def project_scope() -> str:
 
 
 def project_managed_identity_principal_id() -> str:
-    resp = requests.get(
-        f"{ARM_BASE}{project_scope()}?api-version=2026-05-01",
-        headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
-        timeout=60,
-    )
+    with authentication().get_session(ARM_SCOPE) as arm:
+        resp = arm.get(f"{ARM_BASE}{project_scope()}",
+                       params={"api-version": "2026-05-01"}, timeout=60)
     resp.raise_for_status()
     principal_id = (resp.json().get("identity") or {}).get("principalId")
     if not principal_id:
@@ -807,6 +812,9 @@ def project_managed_identity_principal_id() -> str:
 def configured_registry_scope() -> str:
     configured_resource_id = (os.environ.get("ACR_RESOURCE_ID") or "").strip()
     if configured_resource_id:
+        if not re.fullmatch(r"/subscriptions/[a-f0-9-]{36}/resourceGroups/[\w.()-]+/providers/"
+                            r"Microsoft\.ContainerRegistry/registries/[A-Za-z0-9]+", configured_resource_id, re.I):
+            raise PreflightError("ACR_RESOURCE_ID は Azure Container Registry の ARM ID でなければなりません。")
         return configured_resource_id
     name = require("AZURE_CONTAINER_REGISTRY")
     server = (os.environ.get("ACR_LOGIN_SERVER") or "").strip().casefold()
@@ -816,9 +824,11 @@ def configured_registry_scope() -> str:
     )
     matches = []
     while url:
+        if not url.startswith(ARM_BASE + "/"):
+            raise PreflightError("ACR 一覧の継続 URL が ARM ではありません。")
         resp = requests.get(
             url,
-            headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
+            headers={"Authorization": f"Bearer {authentication().get_token(ARM_SCOPE)}"},
             timeout=60,
         )
         resp.raise_for_status()
@@ -837,60 +847,62 @@ def configured_registry_scope() -> str:
     return scopes.pop()
 
 
-def app_insights_connection() -> dict:
-    resp = requests.get(
-        f"{ARM_BASE}{project_scope()}/connections?api-version=2025-09-01",
-        headers={"Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}"},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    matches = [
-        item for item in resp.json().get("value", [])
-        if (item.get("properties") or {}).get("category", "").casefold() == "appinsights"
-    ]
-    if len(matches) > 1:
-        defaults = [item for item in matches if (item.get("properties") or {}).get("isDefault") is True]
-        matches = defaults if len(defaults) == 1 else matches
-    if len(matches) != 1:
-        raise PreflightError(
-            "Foundry project の Application Insights connection を一意に確認できません。"
-            "既存 connection を作成するか isDefault=true を設定してください"
-        )
-    return matches[0]
+def monitoring_plan(arm, project: str, requested: str) -> tuple[str, str, dict | None]:
+    connection = select_connection(arm, project)
+    if connection is None and not requested:
+        raise PreflightError("Application Insights 未接続です。承認済みの Workspace ベース component の ARM ID を "
+                             "FOUNDRY_INSIGHTS_RESOURCE_ID または --insights-resource-id に指定してください。")
+    current = connection["properties"] if connection else {}
+    target = current["target"] if connection else requested
+    if requested and target.casefold() != requested.casefold():
+        raise PreflightError("既存の Application Insights 接続先が指定と異なります。上書きしません。")
+    connection_id = connection["id"] if connection else f"{project}/connections/telemetry"
+    if not re.fullmatch(re.escape(project) + r"/connections/[\w.-]+", connection_id, re.I):
+        raise PreflightError("プロジェクト外の Application Insights 接続は変更できません。")
+    if connection is None:
+        existing = arm.get(f"{ARM_BASE}{connection_id}", params={"api-version": CONNECTION_VERSION}, timeout=60)
+        if existing.status_code != 404:
+            existing.raise_for_status()
+            raise PreflightError("telemetry という名前の別の接続があります。上書きしません。")
+    _, component = Destination.from_component(arm, target)
+    if current.get("authType") == "ProjectManagedIdentity":
+        return "reuse", connection_id, None
+    metadata = dict(current.get("metadata") or {})
+    if not metadata.get("ApplicationInsightsConnectionString"):
+        connection_string = component.get("ConnectionString")
+        if not connection_string:
+            raise PreflightError("Application Insights component の接続情報を取得できません。")
+        metadata["ApplicationInsightsConnectionString"] = connection_string
+    metadata.setdefault("ApiType", "Azure")
+    metadata.setdefault("ResourceId", target)
+    properties = {"target": target, "category": "AppInsights", "authType": "ProjectManagedIdentity",
+                  "isSharedToAll": current.get("isSharedToAll", False), "metadata": metadata}
+    if "isDefault" in current:
+        properties["isDefault"] = current["isDefault"]
+    return ("update" if connection else "create"), connection_id, properties
 
 
-def ensure_app_insights_connection(principal_id: str) -> None:
-    connection = app_insights_connection()
-    properties = connection.get("properties") or {}
-    target = properties.get("target")
-    if not isinstance(connection.get("id"), str) or not isinstance(target, str) or not target:
-        raise PreflightError("Application Insights connection の id / target が不正です")
-    if properties.get("authType") != "ProjectManagedIdentity":
-        body = {
-            "properties": {
-                "category": properties.get("category", "AppInsights"),
-                "authType": "ProjectManagedIdentity",
-                "isSharedToAll": properties.get("isSharedToAll", False),
-                "target": target,
-                "metadata": properties.get("metadata") or {},
-            }
-        }
-        resp = requests.put(
-            f"{ARM_BASE}{connection['id']}?api-version=2025-09-01",
-            headers={
-                "Authorization": f"Bearer {auth_helper.get_token(ARM_SCOPE)}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-            timeout=60,
-        )
-        if resp.status_code not in (200, 201):
-            raise PreflightError(
-                f"Application Insights connection の managed identity 化に失敗しました: "
-                f"{resp.status_code} {resp.text}"
-            )
+def ensure_app_insights_connection(principal_id: str, requested: str = "", *, execute: bool = True) -> None:
+    project = project_scope()
+    with authentication().get_session(ARM_SCOPE) as arm:
+        action, connection_id, properties = monitoring_plan(arm, project, requested)
+        if not execute:
+            print(f"Application Insights: {action}; 適用時はこの接続先に project managed identity の監視ロールを付与。")
+            return
+        if properties is not None:
+            response = arm.put(f"{ARM_BASE}{connection_id}", params={"api-version": CONNECTION_VERSION},
+                               headers={"If-None-Match": "*"} if action == "create" else {},
+                               json={"properties": properties}, timeout=60)
+            response.raise_for_status()
+            updated = select_connection(arm, project)
+            if (updated is None or updated["id"].casefold() != connection_id.casefold()
+                    or updated["properties"].get("authType") != "ProjectManagedIdentity"
+                    or updated["properties"].get("target", "").casefold() != properties["target"].casefold()):
+                raise PreflightError("Application Insights connection の保存後の読み戻しが一致しません。")
+        destination = Destination.from_project(arm, project)
     for role in FOUNDRY_MONITORING_ROLES:
-        grant_role(principal_id, role, target)
+        grant_role(principal_id, role, destination.component_id)
+    print("Application Insights connection を読み戻しました。新規 Teams ターンのログ照合は別途実行します。")
 
 
 def ensure_hosted_agent_project_access() -> str:
@@ -898,7 +910,7 @@ def ensure_hosted_agent_project_access() -> str:
     principal_id = project_managed_identity_principal_id()
     grant_role(principal_id, "Foundry User", account_scope())
     grant_role(principal_id, "AcrPull", configured_registry_scope())
-    ensure_app_insights_connection(principal_id)
+    ensure_app_insights_connection(principal_id, os.environ.get("FOUNDRY_INSIGHTS_RESOURCE_ID", "").strip())
     return principal_id
 
 
@@ -968,7 +980,13 @@ def main() -> int:
         help="古い version に固定されたセッションを削除する（$HOME の作業状態は消える）",
     )
     parser.add_argument("--env", type=Path, help=".env のパス（既定はリポジトリ ルート）")
+    parser.add_argument("--monitor-only", action="store_true", help="監視接続だけを計画・修復（コンテナーや M365 は変更しない）")
+    parser.add_argument("--insights-resource-id", help="未接続時の承認済み Application Insights component の ARM ID")
     args = parser.parse_args()
+    if args.monitor_only and (args.container_only or args.bump_version or args.recycle_sessions or args.check):
+        parser.error("--monitor-only は発行オプションと一緒に指定できません。確認のみなら --execute を付けないでください。")
+    if args.insights_resource_id and not args.monitor_only:
+        parser.error("--insights-resource-id は --monitor-only と一緒に指定してください。")
     if args.container_only and not args.confirm_existing_template:
         parser.error(
             "--container-only は確認済みの既存 Agent template 専用です。"
@@ -981,6 +999,24 @@ def main() -> int:
 
     env_path = args.env or find_repo_env() or Path(".env")
     load_env(env_path)
+    if args.monitor_only:
+        try:
+            owner_id = require("AGENT_OWNER_ID")
+            with authentication().get_session(GRAPH_SCOPE) as graph:
+                owner = graph.get(f"{GRAPH_BASE}/me", params={"$select": "id"}, timeout=60)
+                owner.raise_for_status()
+                if owner.json()["id"].casefold() != owner_id.casefold():
+                    raise PreflightError("監視の操作主体が設定された開発者本人ではありません。")
+            requested = args.insights_resource_id or os.environ.get("FOUNDRY_INSIGHTS_RESOURCE_ID", "").strip()
+            ensure_app_insights_connection(project_managed_identity_principal_id(), requested, execute=args.execute)
+        except requests.RequestException as error:
+            status = error.response.status_code if error.response is not None else "connection failure"
+            print(f"監視の読み取り・修復が失敗しました: {status}", file=sys.stderr)
+            return 2
+        except (KeyError, ValueError, PreflightError) as error:
+            print(f"監視の読み取り・修復が失敗しました: {error}", file=sys.stderr)
+            return 2
+        return 0
     if not (os.environ.get("ACTIVITY_PROTOCOL_VERSION") or "").strip():
         os.environ["ACTIVITY_PROTOCOL_VERSION"] = detect_activity_protocol_version(env_path.resolve().parent)
     print(f"  activity_protocol={os.environ['ACTIVITY_PROTOCOL_VERSION']}")
@@ -998,7 +1034,15 @@ def main() -> int:
             None if args.container_only
             else build_publish_body(display_name, scopes, app_version, "<blueprint client id of the new version>")
         )
-    except PreflightError as exc:
+        if args.check:
+            with authentication().get_session(ARM_SCOPE) as arm:
+                monitoring_plan(arm, project_scope(), os.environ.get("FOUNDRY_INSIGHTS_RESOURCE_ID", "").strip())
+            print("  OK Application Insights の接続先とワークスペース")
+    except requests.RequestException as error:
+        status = error.response.status_code if error.response is not None else "connection failure"
+        print(f"事前チェックに失敗しました: {status}", file=sys.stderr)
+        return 2
+    except (PreflightError, ValueError) as exc:
         print(f"事前チェックに失敗しました: {exc}", file=sys.stderr)
         return 1
 
