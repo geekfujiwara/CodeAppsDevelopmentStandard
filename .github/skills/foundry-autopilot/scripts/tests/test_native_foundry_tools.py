@@ -261,6 +261,39 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 ),
             )
 
+    def test_powerpoint_rejects_orphan_notes_parts_without_slide_relationships(self):
+        from pptx import Presentation
+
+        deck = Presentation()
+        for index in range(2):
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            slide.notes_slide.notes_text_frame.text = f"Source {index + 1}"
+        original = io.BytesIO()
+        deck.save(original)
+        copied = io.BytesIO()
+        with (
+            zipfile.ZipFile(io.BytesIO(original.getvalue())) as source,
+            zipfile.ZipFile(copied, "w") as destination,
+        ):
+            for info in source.infolist():
+                destination.writestr(info, source.read(info.filename))
+            orphan = source.read("ppt/notesSlides/notesSlide1.xml")
+            destination.writestr("ppt/notesSlides/notesSlide99.xml", orphan)
+        with self.assertRaisesRegex(ValueError, "speaker notes"):
+            native.check_pptx(
+                copied.getvalue(),
+                "orphan-notes.pptx",
+                slides=2,
+                speaker_notes=True,
+            )
+
+    def test_powerpoint_rejects_high_ratio_zip_before_python_pptx_opens_it(self):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("ppt/large.xml", b"0" * 2_000_000)
+        with self.assertRaisesRegex(ValueError, "compression ratio"):
+            native.preflight_pptx_zip(output.getvalue())
+
     def test_dataverse_create_returns_the_actual_row_identifier(self):
         response = Mock()
         response.headers = {

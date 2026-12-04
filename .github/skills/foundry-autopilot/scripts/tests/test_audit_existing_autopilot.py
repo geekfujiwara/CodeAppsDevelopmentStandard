@@ -69,16 +69,28 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     package_dir.mkdir(parents=True)
     (package_dir / "agent_interface.py").write_text("class AgentInterface: pass\n", encoding="utf-8")
     (package_dir / "host_agent_server.py").write_text(
-        "\n".join((
-            "# patched host anchors",
-            "# acknowledge",
-            "# TEAMMATE_WELCOME_MESSAGE",
-            "# await help_handler(context, _)",
-            "# with work_iq_gateway_call(",
-            "# has_files(",
-            "# register_schedule_routes",
-            "# if is_email and not response:",
-        )) + "\n",
+        "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
+        + """
+TEAMMATE_WELCOME_MESSAGE = ""
+async def acknowledge(message, context):
+    return "ack"
+
+async def help_handler(context, state):
+    return None
+
+async def process(user_message, context, req, self):
+    ack = await acknowledge(user_message, context) if acknowledge else None
+    await help_handler(context, _)
+    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):
+        pass
+    if not has_files(context.activity):
+        return
+    if is_email and not response:
+        return
+    register_schedule_routes(app, self)
+    if request.path == SCHEDULE_ROUTE:
+        return await handler(request)
+""",
         encoding="utf-8",
     )
     (package_dir / "prompts").mkdir()
@@ -133,6 +145,15 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
 
 
 class ExistingAuditTests(unittest.TestCase):
+    def test_host_preview_rejects_marker_comments_without_executable_patch_calls(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            host.write_text(
+                "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(scaffold.validate_host_patches(host))
+
     def test_moved_project_resolves_audit_skill_root_from_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -189,6 +210,9 @@ class ExistingAuditTests(unittest.TestCase):
             target, env, variables, package = setup_clean_target(Path(temporary))
             result = audit.audit_static(target, env, variables, package, SCRIPTS.parent, scaffold)
         self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["hostPreview"]["supported"])
+        self.assertTrue(result["hostPreview"]["currentHash"])
+        self.assertTrue(result["hostPreview"]["expectedHash"])
         self.assertEqual(result["actions"], [])
         self.assertTrue(all(result["capabilityChecks"].values()))
 
@@ -301,6 +325,33 @@ class ExistingAuditTests(unittest.TestCase):
             audit.build_plan(first, baseline, target)["planHash"],
             audit.build_plan(second, baseline, target)["planHash"],
         )
+
+    def test_apply_rechecks_the_exact_host_hash_before_any_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            plan = audit.build_plan(
+                static,
+                {"measured": True, "status": "passed", "returnCode": 0},
+                target,
+            )
+            host = package / "host_agent_server.py"
+            host.write_text(
+                host.read_text(encoding="utf-8") + "\n# changed later\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "changed after"):
+                audit.apply_plan(
+                    target,
+                    target / ".env",
+                    SCRIPTS.parent,
+                    scaffold,
+                    plan,
+                    allow_managed_overwrite=True,
+                    decisions_path=None,
+                )
 
     def test_unsupported_host_anchor_is_an_explicit_conflict_not_an_apply_opportunity(self):
         with tempfile.TemporaryDirectory() as temporary:

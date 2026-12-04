@@ -343,6 +343,10 @@ def preview_host_file(host: Path, scaffold) -> bytes:
             raise ValueError(
                 "The existing quickstart changed at an unsupported host patch anchor."
             )
+        if not scaffold.validate_host_patches(preview):
+            raise ValueError(
+                "The host patch preview is not a syntactically verified Autopilot host."
+            )
         return preview.read_bytes()
 
 
@@ -456,6 +460,9 @@ def audit_static(
     }
     missing_cases = sorted(set(manifest["requiredAcceptanceCases"]) - case_ids)
 
+    host_path = package_dir / "host_agent_server.py"
+    host_relative = host_path.relative_to(target).as_posix()
+    host_preview = pairs[host_relative]
     prompt_path = package_dir / "prompts" / "system.md"
     prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
     expected_prompt = merge_managed_prompt(
@@ -501,6 +508,14 @@ def audit_static(
         "missingAcceptanceCases": missing_cases,
         "promptMarkerMissing": prompt_marker_missing,
         "missingEnvironment": missing_env,
+        "hostPreview": {
+            "path": host_relative,
+            "currentHash": file_hash(host_path) if host_path.is_file() else "",
+            "expectedHash": content_hash(
+                host_path, host_preview["content"]
+            ),
+            "supported": host_preview.get("previewError") is None,
+        },
     }
 
 
@@ -631,6 +646,20 @@ def apply_plan(
         raise ValueError(
             "The host patch anchors are not supported. No approved byte range can "
             "be applied; stop and update the quickstart patch contract."
+        )
+    host_preview = plan["static"].get("hostPreview") or {}
+    host_relative = host_preview.get("path") or ""
+    if not host_relative:
+        raise ValueError("The audit plan does not bind the existing host preview.")
+    host_path = target / host_relative
+    current_host_hash = file_hash(host_path) if host_path.is_file() else ""
+    if (
+        current_host_hash != host_preview.get("currentHash")
+        or not host_preview.get("supported")
+    ):
+        raise ValueError(
+            "host_agent_server.py changed after the audit plan was approved; "
+            "re-run existing-audit."
         )
     backup_root = (
         target / "regression" / "existing-autopilot-backups"

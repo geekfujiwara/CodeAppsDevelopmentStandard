@@ -226,7 +226,8 @@ class AcknowledgementPatchTests(unittest.TestCase):
         # Writing the acknowledgement costs a model call; the chat must show life before then.
         _, patched = self.patch(self.UPSTREAM)
         self.assertLess(
-            patched.index('Activity(type="typing")'), patched.index("acknowledge")
+            patched.index('Activity(type="typing")'),
+            patched.index("ack = await acknowledge"),
         )
 
     def test_rerunning_the_scaffold_does_not_patch_twice(self) -> None:

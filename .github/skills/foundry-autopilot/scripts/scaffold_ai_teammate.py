@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -594,6 +595,58 @@ ACK_ANCHOR = re.compile(
     r"[ \t]+await context\.send_activity\(Activity\(type=\"typing\"\)\)\n",
     re.MULTILINE,
 )
+HOST_PATCH_MARKERS = {
+    "acknowledgement": "# foundry-autopilot: acknowledgement-v1",
+    "welcome": "# foundry-autopilot: welcome-v1",
+    "work-iq": "# foundry-autopilot: work-iq-context-v1",
+    "turn-handling": "# foundry-autopilot: turn-handling-v1",
+    "schedule": "# foundry-autopilot: schedule-v1",
+    "silent-email": "# foundry-autopilot: silent-email-v1",
+}
+
+
+def with_host_marker(content: str, marker: str) -> str:
+    if marker in content:
+        return content
+    return marker + "\n" + content.lstrip("\ufeff")
+
+
+def validate_host_patches(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    content = path.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(content, filename=str(path))
+    except SyntaxError:
+        return False
+    calls = {
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    function_names = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    required_calls = {
+        "acknowledge",
+        "work_iq_gateway_call",
+        "has_files",
+        "register_schedule_routes",
+        "help_handler",
+    }
+    required_fragments = (
+        "TEAMMATE_WELCOME_MESSAGE",
+        "if is_email and not response:",
+        "if request.path == SCHEDULE_ROUTE:",
+    )
+    return (
+        all(marker in content for marker in HOST_PATCH_MARKERS.values())
+        and required_calls <= calls
+        and "help_handler" in function_names
+        and all(fragment in content for fragment in required_fragments)
+    )
 
 
 def patch_acknowledgement(path: Path) -> bool:
@@ -605,7 +658,14 @@ def patch_acknowledgement(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["acknowledgement"]
     if "acknowledge" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _replacement(match: re.Match[str]) -> str:
@@ -623,7 +683,9 @@ def patch_acknowledgement(path: Path) -> bool:
     patched, count = ACK_ANCHOR.subn(_replacement, content, count=1)
     if count == 0:
         return False
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -657,7 +719,14 @@ def patch_welcome(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["welcome"]
     if "TEAMMATE_WELCOME_MESSAGE" in content and "await help_handler(context, _)" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True
     patched, help_count = WELCOME_ANCHOR.subn(lambda _match: WELCOME_HANDLERS, content, count=1)
     patched, hire_count = HIRE_WELCOME_ANCHOR.subn(
@@ -665,13 +734,22 @@ def patch_welcome(path: Path) -> bool:
     )
     if not help_count or not hire_count:
         return False
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
 def patch_work_iq_context(path: Path) -> bool:
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["work-iq"]
     if "with work_iq_gateway_call(" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True
     import_anchor = "from .request_correlation import (\n"
     call_anchor = (
@@ -689,7 +767,9 @@ def patch_work_iq_context(path: Path) -> bool:
         + "".join("    " + line for line in call_anchor.splitlines(keepends=True)),
         1,
     )
-    path.write_text(content, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(content, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -719,7 +799,14 @@ def patch_turn_handling(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["turn-handling"]
     if "has_files(" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _empty(match: re.Match[str]) -> str:
@@ -757,7 +844,9 @@ def patch_turn_handling(path: Path) -> bool:
         "from .incoming_files import has_files\n",
         1,
     )
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -778,7 +867,14 @@ def patch_schedule_routes(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["schedule"]
     if "register_schedule_routes" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _route(match: re.Match[str]) -> str:
@@ -804,7 +900,9 @@ def patch_schedule_routes(path: Path) -> bool:
         "from .schedule_host import ROUTE as SCHEDULE_ROUTE, register_schedule_routes\n",
         1,
     )
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -821,7 +919,14 @@ def patch_silent_email(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["silent-email"]
     if "if is_email and not response:" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True
 
     def _guard(match: re.Match[str]) -> str:
@@ -831,7 +936,9 @@ def patch_silent_email(path: Path) -> bool:
     patched, count = EMAIL_REPLY_ANCHOR.subn(_guard, content, count=1)
     if not count:
         return False
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -1128,6 +1235,11 @@ def scaffold_foundry_autopilot(
         print(
             "  ! host_agent_server.py のメール返信を「空なら送らない」にできませんでした。"
             "メールを無効にしても空の返信が出ます。"
+        )
+    if not validate_host_patches(package_dir / "host_agent_server.py"):
+        raise ValueError(
+            "The generated quickstart host is not AST-verified after all managed "
+            "patches; do not deploy it."
         )
     # The quickstart ships its own README; keep both rather than silently replacing theirs.
     write_deploy_script(

@@ -198,6 +198,16 @@ def assert_presentation(
     speaker_notes: bool = False,
 ) -> dict:
     require(bool(data) and len(data) <= 10_000_000, "PowerPoint artifact is empty or too large.")
+    from pptx import Presentation
+
+    try:
+        opened = Presentation(io.BytesIO(data))
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise ValueError("The delivered PowerPoint cannot be opened by python-pptx.") from error
+    require(
+        len(opened.slides) == expected_slides,
+        "python-pptx did not open the expected PowerPoint slide count.",
+    )
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
         slides = [name for name in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]

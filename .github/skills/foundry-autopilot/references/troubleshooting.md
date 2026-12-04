@@ -2808,7 +2808,8 @@ modelへ返った `/mnt/data/<file>.pptx` はagent runtimeのlocal fileではな
 tool内部でmanaged code interpreterを呼び、container file citationから実PPTXをGETして
 ZIP・指定枚数・全スライドの発表者ノートを検証する。続けて依頼者のobject IDを指定した
 specific-people linkでOneDriveへ保存し、Teamsへファイルlinkを投稿する。
-同名fileは `conflictBehavior=replace` で再試行しても複製しない。
+同名fileは `conflictBehavior=rename` とし、Graphが返した実filenameを使う。
+過去に渡したlinkのdrive itemを上書きしない。
 `deliver_file` はagent container内にある実file pathだけに使い、`/mnt/data/...` を渡したらpreflightで拒否する。
 必須 `presentation-brief` E2Eが4枚・ノート・依頼者scope・OneDrive read-backを確認する。
 

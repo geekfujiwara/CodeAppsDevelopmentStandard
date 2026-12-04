@@ -6,6 +6,7 @@ import logging
 import re
 import tempfile
 import io
+import posixpath
 import zipfile
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -24,6 +25,9 @@ logger = logging.getLogger(__name__)
 MAX_HTML_BYTES = 5_000_000
 MAX_PPTX_BYTES = 50_000_000
 MAX_PPTX_PART_BYTES = 5_000_000
+MAX_PPTX_MEMBER_BYTES = 20_000_000
+MAX_PPTX_UNCOMPRESSED_BYTES = 150_000_000
+MAX_PPTX_MEMBERS = 5_000
 
 
 class PublicSearchParams(BaseModel):
@@ -104,6 +108,7 @@ def check_pptx(
 ) -> None:
     if not data or len(data) > MAX_PPTX_BYTES:
         raise ValueError("The PowerPoint artifact is empty or too large.")
+    preflight_pptx_zip(data)
     from pptx import Presentation
     from pptx.exc import PackageNotFoundError
     from lxml.etree import XMLSyntaxError
@@ -143,6 +148,36 @@ def check_pptx(
                 if len(notes) != slides:
                     raise ValueError(
                         "The PowerPoint did not include speaker notes on every slide."
+                    )
+                linked_notes: set[str] = set()
+                for slide_name in slide_names:
+                    rels_name = (
+                        f"{posixpath.dirname(slide_name)}/_rels/"
+                        f"{posixpath.basename(slide_name)}.rels"
+                    )
+                    if rels_name not in names:
+                        raise ValueError(
+                            "A PowerPoint slide has no relationship part."
+                        )
+                    rels = ElementTree.fromstring(archive.read(rels_name))
+                    targets = [
+                        posixpath.normpath(posixpath.join(
+                            posixpath.dirname(slide_name),
+                            relationship.get("Target") or "",
+                        ))
+                        for relationship in rels
+                        if str(relationship.get("Type") or "").endswith(
+                            "/notesSlide"
+                        )
+                    ]
+                    if len(targets) != 1:
+                        raise ValueError(
+                            "A PowerPoint slide does not have exactly one notes part."
+                        )
+                    linked_notes.update(targets)
+                if set(notes) != linked_notes:
+                    raise ValueError(
+                        "The PowerPoint contains orphan or mismatched notes parts."
                     )
                 for name in notes:
                     if archive.getinfo(name).file_size > MAX_PPTX_PART_BYTES:
@@ -186,6 +221,7 @@ def check_pptx(
 
 
 def add_presentation_marker(data: bytes, marker: str) -> bytes:
+    preflight_pptx_zip(data)
     if not marker:
         return data
     from pptx import Presentation
@@ -201,6 +237,37 @@ def add_presentation_marker(data: bytes, marker: str) -> bytes:
     output = io.BytesIO()
     deck.save(output)
     return output.getvalue()
+
+
+def preflight_pptx_zip(data: bytes) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            total = 0
+            members = archive.infolist()
+            if len(members) > MAX_PPTX_MEMBERS:
+                raise ValueError("The PowerPoint contains too many ZIP members.")
+            for info in members:
+                if info.flag_bits & 0x1:
+                    raise ValueError("The PowerPoint contains an encrypted ZIP member.")
+                if info.file_size > MAX_PPTX_MEMBER_BYTES:
+                    raise ValueError(
+                        "The PowerPoint contains an oversized ZIP member."
+                    )
+                total += info.file_size
+                if total > MAX_PPTX_UNCOMPRESSED_BYTES:
+                    raise ValueError(
+                        "The PowerPoint uncompressed archive is too large."
+                    )
+                if (
+                    info.file_size > 1_000_000
+                    and info.compress_size
+                    and info.file_size / info.compress_size > 1_000
+                ):
+                    raise ValueError(
+                        "The PowerPoint contains an unsafe compression ratio."
+                    )
+    except zipfile.BadZipFile as error:
+        raise ValueError("The PowerPoint is not a ZIP package.") from error
 
 
 def speaker_notes_text(xml: bytes) -> str:
@@ -400,16 +467,23 @@ def build_native_tools(
                     params.brief,
                 )
                 marker = markers[-1] if markers else ""
-                pptx_data = add_presentation_marker(
-                    response.content, marker
-                )
                 check_pptx(
-                    pptx_data,
+                    response.content,
                     params.filename,
                     slides=params.slides,
                     speaker_notes=params.speaker_notes,
-                    marker=marker,
                 )
+                pptx_data = add_presentation_marker(
+                    response.content, marker
+                )
+                if marker:
+                    check_pptx(
+                        pptx_data,
+                        params.filename,
+                        slides=params.slides,
+                        speaker_notes=params.speaker_notes,
+                        marker=marker,
+                    )
                 owner_token = await graph_token(FILES_READ_WRITE)
                 if not owner_token:
                     raise ValueError(
