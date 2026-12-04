@@ -94,6 +94,7 @@ def is_outbound_teams_request(message: str) -> bool:
 
 
 def is_owner_private_teams(activity: Activity) -> bool:
+    activity_type = getattr(activity, "type", "") or ""
     caller = getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
     channel = getattr(activity, "channel_id", "") or ""
     conversation_type = (
@@ -101,7 +102,8 @@ def is_owner_private_teams(activity: Activity) -> bool:
         or ""
     )
     return bool(
-        str(channel).startswith("msteams")
+        str(activity_type).casefold() == "message"
+        and str(channel).startswith("msteams")
         and str(conversation_type).casefold() in {"personal", "oneonone"}
         and caller == os.getenv("TEAMMATE_OWNER_ID", "")
     )

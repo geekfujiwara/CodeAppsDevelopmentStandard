@@ -91,6 +91,7 @@ class OutboundTeamsRequestTests(unittest.TestCase):
         )
         verify = namespace["is_owner_private_teams"]
         activity = SimpleNamespace(
+            type="message",
             channel_id="msteams",
             conversation=SimpleNamespace(conversation_type="personal"),
             from_property=SimpleNamespace(aad_object_id="owner-id"),
@@ -104,6 +105,9 @@ class OutboundTeamsRequestTests(unittest.TestCase):
             self.assertFalse(verify(activity))
             activity.conversation.conversation_type = "personal"
             activity.channel_id = "agents:email"
+            self.assertFalse(verify(activity))
+            activity.channel_id = "msteams"
+            activity.type = "event"
             self.assertFalse(verify(activity))
 
     def test_history_presentation_gate_requires_an_image_reference(self):
