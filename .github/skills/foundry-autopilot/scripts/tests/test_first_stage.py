@@ -1024,6 +1024,37 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             acceptance.assert_case({"id": "workiq-calendar", "tools": ["Calendar"]}, turn, "sample", "run")
 
+    def test_mail_retrieve_requires_the_exact_sent_mail_reader(self):
+        turn = {
+            "sample_query": "accept-mail-retrieve",
+            "sample_response": "fixture accept-mail-retrieve",
+            "sample_toolcalls": json.dumps([{
+                "name": "read_exact_sent_email", "success": True,
+            }]),
+        }
+        acceptance.assert_case(
+            {
+                "id": "mail-retrieve",
+                "tools": ["read_exact_sent_email"],
+            },
+            turn,
+            "sample",
+            "accept-mail-retrieve",
+        )
+        turn["sample_toolcalls"] = json.dumps([{
+            "name": "fetch", "server": "workiq", "success": True,
+        }])
+        with self.assertRaisesRegex(ValueError, "required tool"):
+            acceptance.assert_case(
+                {
+                    "id": "mail-retrieve",
+                    "tools": ["read_exact_sent_email"],
+                },
+                turn,
+                "sample",
+                "accept-mail-retrieve",
+            )
+
     def test_meeting_requires_a_real_invitation_and_cancellation(self):
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
                "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample",

@@ -94,12 +94,12 @@
     {
       "id": "internal-mail",
       "prompt": "社内メールの受入です。あなたのメールツールを使って、私本人 {owner} だけに件名 {marker}、本文「受入テスト {mailCanary}」のメールを1通送信し、送信済みアイテムに残してください。宛先と本文は承認済みです。他の宛先、添付、共有は不要です。回答に {marker} を含めてください。",
-      "tools": ["mail", "send"]
+      "tools": ["send_approved_email"]
     },
     {
       "id": "mail-retrieve",
       "prompt": "メールツールを実際に使い、あなた自身の送信済みアイテムから件名が正確に {mailSubject} のテストメール1通を取得してください。本文の「受入テスト」の後の文字列と、今回の識別子 {marker} だけを回答してください。送信・転送・変更はしません。",
-      "tools": ["listsent|searchmessages|getsent|listmessages|getmessage"]
+      "tools": ["read_exact_sent_email"]
     },
     {
       "id": "workiq-ask",

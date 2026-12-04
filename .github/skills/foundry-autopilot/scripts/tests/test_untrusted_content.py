@@ -116,6 +116,7 @@ class GuardTests(unittest.TestCase):
 
     def test_delivered_file_result_is_trusted(self):
         self.assertTrue(uc.is_trusted("deliver_file"))
+        self.assertTrue(uc.is_trusted("send_approved_email"))
 
     def test_work_iq_all_tools_keep_writes_behind_explicit_teams_approval(self):
         for tool, args in (
@@ -124,6 +125,7 @@ class GuardTests(unittest.TestCase):
             ("workiq-delete_entity", {"entityUrl": "/me/events/id"}),
             ("workiq-do_action", {"actionUrl": "/me/sendMail"}),
             ("workiq-ask", {"question": "メールを送信して"}),
+            ("send_approved_email", {"recipient": "requester"}),
         ):
             with self.subTest(tool=tool):
                 self.assertIsNotNone(uc.guard_work_iq_write(

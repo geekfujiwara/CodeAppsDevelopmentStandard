@@ -2841,3 +2841,17 @@ roleにwriteが混ざる、または同名fileが過去linkのcontentを置換�
   rolesもexactly `{"read"}` の場合だけspecific-people linkを返す。
 - identityが空、複数、role追加、scopeがusers以外はHTTP 200でも失敗として扱う。
 - `presentation-brief` E2Eは `scope=users` のリンクから実PPTXを再取得して照合する。
+
+## 125. Work IQ sendMail のpolicy拒否後にモデルがfallbackせず、承認済みメールが止まる
+
+**症状**: `internal-mail` は `do_action /me/sendMail` が403/policy deniedで失敗した時点で終わり、
+Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作られない。
+
+**対処（恒久対策済み）**:
+
+- 承認済み社内メールは `send_approved_email` へ決定論的にルーティングする。
+  raw Work IQ `do_action /me/sendMail` はpre-tool hookでdenyし、同じ引数をwrapperへ渡す。
+- wrapperは認証済みowner・private 1対1・内部domain・明示承認を検証し、
+  Work IQを先に1回試す。明確なconsent/policy拒否だけ同じrecipient/subject/bodyでGraphへ1回fallbackする。
+- transport failure・未知の結果では送信を増やさない。fallback成功時だけ送信済み保存を完了扱いにし、
+  `internal-mail` と `mail-retrieve` が同じcanaryを独立照合する。
