@@ -583,13 +583,55 @@ def build_plan(static: dict, baseline: dict | None, target: Path) -> dict:
     return {**plan_body, "planHash": digest}
 
 
-def run_e2e(target: Path, env_path: Path, root: Path, runtime_version: str = "") -> dict:
-    script = root / "scripts" / "test_first_stage.py"
-    if not script.is_file():
+def run_e2e(
+    target: Path,
+    env_path: Path,
+    root: Path,
+    runtime_version: str = "",
+    *,
+    baseline: bool = False,
+) -> dict:
+    canonical_script = root / "scripts" / "test_first_stage.py"
+    consent_script = root / "scripts" / "check_teams_e2e_consent.py"
+    if not canonical_script.is_file() or not consent_script.is_file():
         raise ValueError("The current foundry-autopilot skill has no canonical E2E runner.")
+    consent = subprocess.run(
+        [
+            sys.executable,
+            str(consent_script),
+            "--env",
+            str(env_path),
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if consent.returncode != 0:
+        output = ((consent.stdout or "") + (consent.stderr or "")).strip()
+        return {
+            "measured": False,
+            "status": "blocked",
+            "returnCode": consent.returncode,
+            "report": str(
+                target / "regression" / "first-stage-results.json"
+            ),
+            "outputTail": output[-4_000:],
+            "consent": "not-ready",
+        }
+    target_script = target / "scripts" / "test_first_stage.py"
+    script = (
+        target_script
+        if baseline and target_script.is_file()
+        else canonical_script
+    )
     command = [
         sys.executable, str(script), "--target", str(target), "--env", str(env_path), "--execute",
     ]
+    if baseline and script.read_bytes() == canonical_script.read_bytes():
+        command.append("--baseline")
     if runtime_version.strip():
         command += ["--runtime-version", runtime_version.strip()]
     result = subprocess.run(
@@ -606,6 +648,7 @@ def run_e2e(target: Path, env_path: Path, root: Path, runtime_version: str = "")
         "report": str(report_path),
         "reportRunId": report.get("runId", ""),
         "outputTail": output[-4_000:],
+        "consent": "owner-principal-ready",
     }
 
 
@@ -996,7 +1039,11 @@ def main() -> int:
             })
         previous_report = load_json(report_path)
         baseline = run_e2e(
-            target, env_path, root, args.runtime_version or ""
+            target,
+            env_path,
+            root,
+            args.runtime_version or "",
+            baseline=True,
         ) if args.run_baseline_e2e else (
             previous_report.get("baselineE2E") if args.apply else None
         )

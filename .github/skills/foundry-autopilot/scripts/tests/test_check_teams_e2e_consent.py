@@ -70,6 +70,24 @@ class TeamsConsentTests(unittest.TestCase):
         self.assertTrue(result["adminConsentRequiredByScope"])
         self.assertFalse(result["userConsentCanSupplyMissing"])
 
+    def test_tenant_wide_grant_is_not_an_owner_only_e2e_client(self):
+        grants = [{
+            "consentType": "AllPrincipals",
+            "scope": " ".join(MODULE.REQUIRED_SCOPES),
+        }]
+        result = MODULE.assess_consent(
+            permissions=self.permissions(),
+            grants=grants,
+            owner_id="owner-id",
+        )
+        self.assertFalse(result["ready"])
+        self.assertFalse(result["ownerBound"])
+        self.assertTrue(result["tenantWideGrant"])
+        self.assertEqual(
+            sorted(result["missingScopes"]),
+            sorted(MODULE.REQUIRED_SCOPES),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

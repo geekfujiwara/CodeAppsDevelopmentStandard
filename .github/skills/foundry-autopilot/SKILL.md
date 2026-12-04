@@ -851,12 +851,12 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 **回帰テストと評価（Step 13）**
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
-- [ ] `check_teams_e2e_consent.py --env .env` が対象ownerだけのPrincipal grantと8個のUser delegated scopeをread-backし、Admin consentが必要なscopeを0件と確認した。missing User scopeは`--consent`の本人browser consentで補える
+- [ ] `check_teams_e2e_consent.py --env .env` が対象ownerだけのPrincipal grantと8個のUser delegated scopeをread-backし、Admin consentが必要なscopeを0件、`AllPrincipals` grantを0件と確認した。missing User scopeは`--consent`の本人browser consentで補える。E2E runner自身もowner-only topologyを再検査する
 - [ ] 初回E2Eが `assets/profile.png` と採用済みagent userのGraph写真を再取得し、648×648・画素RMS差・同一画像を検証した。写真は添付file、Entra source、生成の3経路のいずれかでscaffoldから準備されている
 - [ ] 同じTeams会話で、画像→PowerPoint、ニュース→PowerPoint、会話内Custom Skill作成→次turn利用の3 scenarioを連続実行し、単体ケースだけで合格扱いにしていない
-- [ ] Custom Skillはowner private 1対1で明示承認し、Dataverse read-back・trigger index・次turn activationを確認後にscenario用rowをcleanupした
+- [ ] Custom Skillはowner private 1対1で明示承認したときだけ作成・再読込される。非owner、channel、email、scheduled turnではbodyをsystem messageへ入れず、Dataverse read-back・trigger index・次turn activation後にscenario用rowをcleanupした
 - [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
-- [ ] 既存対象は `existing-audit` で baseline E2E と全19ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
+- [ ] 既存対象は `existing-audit` で、適用前だけ対象プロジェクトの旧runner / 旧suiteを使ったbaseline E2Eを測り、その後に現行runnerで21ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った。hash承認planだけを適用した
 - [ ] 既存のcustom差分は無断上書きせず、`--allow-managed-overwrite` の明示と `regression/existing-autopilot-backups/` を残した
 - [ ] 既存auditはoverlay全file、ToolingManifestのcustom MCP merge、Skill hash/state、managed prompt section、package pin、relative deploy scriptを照合した
 - [ ] 通常のFeedbackはE2E markerなしでも実行でき、決定論的row IDのread-back・再試行再利用・失敗rollbackを検証した

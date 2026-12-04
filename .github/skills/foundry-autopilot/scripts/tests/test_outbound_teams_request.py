@@ -7,10 +7,13 @@ could propose times but never confirm them with the other person.
 """
 
 import ast
+import os
 import re
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
+from unittest.mock import patch
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2]
@@ -66,6 +69,42 @@ class OutboundTeamsRequestTests(unittest.TestCase):
         source = TEMPLATE.read_text(encoding="utf-8")
         self.assertIn("include_teams=include_teams", source)
         self.assertIn("is_outbound_teams_request(message)", source)
+
+    def test_custom_skills_require_owner_private_teams(self):
+        tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "is_owner_private_teams"
+        )
+        namespace = {"os": os, "Activity": object}
+        exec(
+            compile(
+                ast.fix_missing_locations(
+                    ast.Module(body=[function], type_ignores=[])
+                ),
+                str(TEMPLATE),
+                "exec",
+            ),
+            namespace,
+        )
+        verify = namespace["is_owner_private_teams"]
+        activity = SimpleNamespace(
+            channel_id="msteams",
+            conversation=SimpleNamespace(conversation_type="personal"),
+            from_property=SimpleNamespace(aad_object_id="owner-id"),
+        )
+        with patch.dict(os.environ, {"TEAMMATE_OWNER_ID": "owner-id"}):
+            self.assertTrue(verify(activity))
+            activity.from_property.aad_object_id = "other-id"
+            self.assertFalse(verify(activity))
+            activity.from_property.aad_object_id = "owner-id"
+            activity.conversation.conversation_type = "channel"
+            self.assertFalse(verify(activity))
+            activity.conversation.conversation_type = "personal"
+            activity.channel_id = "agents:email"
+            self.assertFalse(verify(activity))
 
     def test_history_presentation_gate_requires_an_image_reference(self):
         tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))

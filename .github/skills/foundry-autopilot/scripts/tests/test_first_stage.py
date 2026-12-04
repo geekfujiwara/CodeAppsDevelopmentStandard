@@ -41,6 +41,39 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_existing_baseline_can_measure_old_cases_without_new_scenarios(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / "regression").mkdir()
+            (target / "regression" / "first-stage.json").write_text(
+                json.dumps({
+                    "cases": [
+                        {"id": "welcome", "prompt": "/help", "tools": []},
+                        {
+                            "id": "legacy-conversation",
+                            "prompt": "legacy",
+                            "tools": [],
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            (target / "first-stage.local.json").write_text(
+                json.dumps({"skillRoot": str(SCRIPTS.parent)}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "test_first_stage.py",
+                    "--target",
+                    str(target),
+                    "--baseline",
+                ],
+            ):
+                self.assertEqual(acceptance.main(), 0)
+
     def test_first_stage_prompts_are_natural_and_scenarios_are_consecutive(self):
         regression = SCRIPTS.parent / "templates" / "regression"
         cases = json.loads(

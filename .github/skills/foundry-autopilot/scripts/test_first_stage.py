@@ -1482,6 +1482,14 @@ def main() -> int:
     )
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--runtime-version", help="Expected active Foundry version for identity-bound tool evidence.")
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help=(
+            "Measure an existing target's pre-upgrade cases without requiring "
+            "the current scenarios or setup evidence."
+        ),
+    )
     args = parser.parse_args()
     target = args.target.resolve()
     scope = args.case or (
@@ -1499,14 +1507,29 @@ def main() -> int:
 
         env = load_dotenv(args.env or target / ".env")
         cases = json.loads((target / "regression" / "first-stage.json").read_text(encoding="utf-8"))["cases"]
-        scenarios = json.loads(
-            (target / "regression" / "scenarios.json").read_text(
-                encoding="utf-8"
-            )
-        )["scenarios"]
+        scenario_path = target / "regression" / "scenarios.json"
+        scenarios = (
+            json.loads(
+                scenario_path.read_text(encoding="utf-8")
+            )["scenarios"]
+            if scenario_path.is_file() and not args.baseline
+            else []
+        )
         ids = {case["id"] for case in cases}
-        require(REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES and len(cases) == len(ids),
-                "First-stage suite must contain every mandatory acceptance case, exactly once.")
+        require(bool(cases) and len(cases) == len(ids), "The acceptance case IDs must be unique.")
+        require(
+            args.baseline
+            or REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES,
+            "First-stage suite must contain every mandatory acceptance case, exactly once.",
+        )
+        require(
+            args.baseline or bool(scenarios),
+            "The current first-stage suite requires regression/scenarios.json.",
+        )
+        require(
+            not args.baseline or not args.scenario,
+            "--baseline measures the existing suite and cannot select a new scenario.",
+        )
         require(all(not case.get("enabledBy") for case in cases
                     if case["id"] in REQUIRED_CASES - {"image", "presentation-history"}),
                 "Mandatory acceptance cases cannot be disabled.")
@@ -1573,6 +1596,8 @@ def main() -> int:
         elif selected_scenario:
             selected = set(selected_scenario["steps"])
             cases = [case for case in cases if case["id"] in selected]
+        elif args.baseline:
+            cases = list(cases)
         else:
             cases = [case for case in cases if case["id"] in REQUIRED_CASES]
         require(not args.case or any(case["id"] == args.case for case in cases),
@@ -1597,6 +1622,21 @@ def main() -> int:
         os.environ.update(env)
         sys.path.insert(0, str(root.parent / "standard" / "scripts"))
         auth = importlib.import_module("auth_helper")
+        from check_teams_e2e_consent import inspect
+
+        with auth.get_session(GRAPH_SCOPE) as consent_graph:
+            consent = inspect(
+                consent_graph,
+                client_id=env["TEAMS_E2E_GRAPH_CLIENT_ID"],
+                owner_id=env["AGENT_OWNER_ID"],
+            )
+        require(
+            consent["ready"]
+            and consent["ownerBound"]
+            and not consent["tenantWideGrant"]
+            and not consent["adminConsentRequiredByScope"],
+            "The Teams E2E client must have complete owner-only delegated User consent.",
+        )
         test = Acceptance(env, auth, args.timeout)
         report["runId"] = test.run_id
         full_run = not args.case and not args.scenario
@@ -1631,7 +1671,7 @@ def main() -> int:
                 "custom-skill-use",
             }
         )
-        if full_run:
+        if full_run and not args.baseline:
             report["results"].append(
                 {
                     "id": "profile-photo",
@@ -1668,6 +1708,9 @@ def main() -> int:
             if result.get("id")
         }
         active_scenarios = (
+            []
+            if args.baseline
+            else
             scenarios
             if full_run
             else [selected_scenario]

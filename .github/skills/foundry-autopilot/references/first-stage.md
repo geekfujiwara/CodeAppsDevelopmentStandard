@@ -271,6 +271,7 @@ python .github\skills\foundry-autopilot\scripts\check_teams_e2e_consent.py `
 
 `--consent` が開くのは本人だけのOAuth同意で、Grant APIやdirectory roleを変更しない。
 `ready=true`、`adminConsentRequiredByScope=false`、`ownerBound=true` を確認する。
+`tenantWideGrant=false` も必須とし、`AllPrincipals` のgrantが1件でもあるclientはowner限定E2Eへ使わない。
 tenantのuser-consent policy自体が無効な場合、またはclient app側でAdmin scopeが静的登録されている場合だけ、
 admin同意が必要である。app-only権限を使うとTeams利用者委任にならないため、管理者を避ける代替にしない。
 同意と本人による初回ブラウザー認証を完了するまでは、準備待ちとして止める。
@@ -298,6 +299,9 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 - `news-to-presentation`: 先行turnで返した2つの公式URLが後続PPTXのrelationshipへ残り、同じ会話の文脈を使ったことを確認する。
 - `custom-skill-lifecycle`: ownerの明示承認でCustom SkillをDataverseへ作成し、次turnでtriggerからbodyを1件だけ水和して実行した後、scenario rowを削除する。
 
+Custom Skillの作成・activationはverified ownerと`msteams`のpersonal 1対1に限定する。
+非owner、channel、email、定期実行turnでは保存toolを渡さず、triggerが一致してもbodyをsystem messageへ注入しない。
+
 各プロンプトは利用者が自然に言う依頼文とし、識別子だけを返答に添えてもらう。
 「受入テスト」「このtoolを使え」「実際に実行」を通常の依頼へ混ぜない。
 
@@ -305,6 +309,11 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 `assets/profile.png` へコピーし、`mode=entra` は指定UPN（省略時は本人）から写真を取得して中央cropする。
 `mode=generate` は画像モデルで生成する。3経路とも採用済みagent userへJPEGを登録し、
 Graphからbytesを再取得して648×648・画素RMSを照合する。
+
+既存プロジェクトの `existing-audit` は、適用前 baseline で現行21ケースを無理に要求しない。
+ターゲット側の旧 `scripts/test_first_stage.py` / `regression/first-stage.json` をそのまま測定し、
+新しいrunner・scenario・profile gateはhash承認後の post-E2E から適用する。
+ターゲット側runnerが無ければ、現行runnerの `--baseline` で旧suiteのIDだけを実行する。
 
 生成されたランナーは `first-stage.local.json` のスキル配置を参照する。
 プロジェクト移動時は同じ版のスキルを配置してこのローカル参照を更新する。

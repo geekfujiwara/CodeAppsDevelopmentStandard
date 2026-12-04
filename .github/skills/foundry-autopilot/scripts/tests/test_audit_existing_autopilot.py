@@ -570,6 +570,35 @@ class ExistingAuditTests(unittest.TestCase):
                 (SCRIPTS / "test_first_stage.py").resolve(),
             )
 
+    def test_existing_baseline_uses_the_pre_upgrade_runner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            runner = target / "scripts" / "test_first_stage.py"
+            runner.parent.mkdir(parents=True)
+            runner.write_text("# pre-upgrade runner\n", encoding="utf-8")
+            with patch.object(
+                audit.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=0, stdout="", stderr=""
+                ),
+            ) as execute:
+                result = audit.run_e2e(
+                    target,
+                    target / ".env",
+                    SCRIPTS.parent,
+                    baseline=True,
+                )
+            self.assertTrue(result["measured"])
+            consent_command = execute.call_args_list[0].args[0]
+            runner_command = execute.call_args_list[1].args[0]
+            self.assertEqual(
+                Path(consent_command[1]).resolve(),
+                (SCRIPTS / "check_teams_e2e_consent.py").resolve(),
+            )
+            self.assertEqual(Path(runner_command[1]).resolve(), runner.resolve())
+            self.assertNotIn("--baseline", runner_command)
+
     def test_existing_container_deploy_uses_process_scoped_execution_policy(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)

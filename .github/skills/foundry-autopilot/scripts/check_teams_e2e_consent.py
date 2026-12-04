@@ -74,8 +74,7 @@ def assess_consent(
             == owner_id.casefold()
         ):
             owner_scopes |= scopes
-    effective = all_principal | owner_scopes
-    missing = sorted(set(REQUIRED_SCOPES) - effective)
+    missing = sorted(set(REQUIRED_SCOPES) - owner_scopes)
     admin_required = sorted(
         scope
         for scope in REQUIRED_SCOPES
@@ -99,12 +98,18 @@ def assess_consent(
         "unavailableScopes": unavailable,
         "ownerBound": bool(owner_scopes),
         "tenantWideGrant": bool(all_principal),
-        "ready": not missing and not unavailable,
+        "ready": (
+            not missing
+            and not unavailable
+            and bool(owner_scopes)
+            and not all_principal
+        ),
         "adminConsentRequiredByScope": bool(admin_required),
         "userConsentCanSupplyMissing": (
             bool(missing)
             and not admin_required
             and not unavailable
+            and not all_principal
         ),
     }
 
@@ -198,7 +203,12 @@ def main() -> int:
             graph, client_id=client_id, owner_id=owner_id
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if result["ready"] and not result["adminConsentRequiredByScope"]:
+    if (
+        result["ready"]
+        and result["ownerBound"]
+        and not result["tenantWideGrant"]
+        and not result["adminConsentRequiredByScope"]
+    ):
         return 0
     if (
         result["userConsentCanSupplyMissing"]

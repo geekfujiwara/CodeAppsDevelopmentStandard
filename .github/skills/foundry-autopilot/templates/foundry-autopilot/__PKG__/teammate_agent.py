@@ -93,6 +93,20 @@ def is_outbound_teams_request(message: str) -> bool:
     )
 
 
+def is_owner_private_teams(activity: Activity) -> bool:
+    caller = getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
+    channel = getattr(activity, "channel_id", "") or ""
+    conversation_type = (
+        getattr(getattr(activity, "conversation", None), "conversation_type", "")
+        or ""
+    )
+    return bool(
+        str(channel).startswith("msteams")
+        and str(conversation_type).casefold() in {"personal", "oneonone"}
+        and caller == os.getenv("TEAMMATE_OWNER_ID", "")
+    )
+
+
 def history_presentation_filename(message: str) -> Optional[str]:
     if not (
         re.search(r"先ほど|さっき|前の|同じ画像|previous|earlier|same image", message, re.I)
@@ -315,19 +329,14 @@ class TeammateAgent(AgentInterface):
             "{current_time}", current_time
         )
         custom_create_request = False
-        if self._custom_skills is not None and self._custom_skills.enabled:
+        if (
+            self._custom_skills is not None
+            and self._custom_skills.enabled
+            and is_owner_private_teams(activity)
+        ):
             from .custom_skills import is_create_request
 
-            caller_id = getattr(
-                getattr(activity, "from_property", None),
-                "aad_object_id",
-                "",
-            ) or ""
-            custom_create_request = bool(
-                caller_id
-                == os.getenv("TEAMMATE_OWNER_ID", "")
-                and is_create_request(raw_message)
-            )
+            custom_create_request = is_create_request(raw_message)
         if custom_create_request:
             activated_skill_text, activated_skills = "", []
             instructions += (
@@ -340,7 +349,7 @@ class TeammateAgent(AgentInterface):
             activated_skill_text, activated_skills = activate_requested(
                 message, self._skill_dirs
             )
-        if self._custom_skills is not None:
+        if self._custom_skills is not None and is_owner_private_teams(activity):
             try:
                 custom_text, custom_names = (
                     await self._custom_skills.activate_requested(raw_message)
@@ -890,7 +899,11 @@ class TeammateAgent(AgentInterface):
         ) or ""
         requester = (
             caller_id
-            if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID")
+            if (
+                not scheduled
+                and is_owner_private_teams(context.activity)
+                and caller_id == os.getenv("TEAMMATE_OWNER_ID")
+            )
             else ""
         )
         tools: list[Any] = [
