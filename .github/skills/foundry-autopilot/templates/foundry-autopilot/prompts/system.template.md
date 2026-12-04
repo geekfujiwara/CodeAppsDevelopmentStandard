@@ -182,3 +182,4 @@ ${SENSITIVE_DATA_POLICY}
   別sandboxの `/mnt/data/...` を `deliver_file` へ渡してはいけない。
 - 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。
 - 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。
+<!-- /foundry-autopilot-managed-capabilities -->

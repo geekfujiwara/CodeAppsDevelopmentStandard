@@ -46,6 +46,32 @@ def skill_root(target: Path) -> Path:
     )
 
 
+SCAFFOLD_PREPARATION_ENTRIES = {
+    ".env", ".env.example", ".git", ".github", ".gitignore", ".vscode",
+    "README.md", "LICENSE", "assets", "spec", "infra",
+    "decisions.json", "first-stage.decisions.json",
+}
+
+
+def require_prepared_scaffold_target(target: Path, decisions_file: Path) -> None:
+    if not target.exists():
+        return
+    allowed = set(SCAFFOLD_PREPARATION_ENTRIES)
+    if decisions_file.parent == target:
+        allowed.add(decisions_file.name)
+    unexpected = sorted(
+        path.name for path in target.iterdir()
+        if path.name not in allowed
+    )
+    if unexpected:
+        raise ValueError(
+            "The scaffold route is only for an empty or prepared target. "
+            "Existing generated/application files were found: "
+            + ", ".join(unexpected[:12])
+            + ". Use --route existing-audit for that project."
+        )
+
+
 def validate_decisions(decisions: dict) -> None:
     if decisions.get("hosting", "foundry-autopilot") != "foundry-autopilot":
         raise ValueError("First stage requires hosting=foundry-autopilot. No fallback is allowed.")
@@ -211,6 +237,8 @@ def main() -> int:
             return 0
 
         env_path = target / ".env"
+        if not args.resume:
+            require_prepared_scaffold_target(target, decisions_file)
 
         def run(script: str, *arguments: str, cwd: Path = target) -> None:
             env = {**os.environ, **scaffold.load_dotenv(env_path), "PYTHONIOENCODING": "utf-8"}
@@ -228,8 +256,6 @@ def main() -> int:
             if state and not args.resume:
                 raise ValueError("A first-stage run exists. Use --resume; do not silently republish.")
             if state.get("status") not in ("scaffolded", "deploying"):
-                if any(target.iterdir()) and not args.resume and not env_path.is_file():
-                    raise ValueError("Use an empty target or an explicitly prepared .env; existing files are protected.")
                 resource_group = decisions["resourceGroup"]
                 group_values = {"AZURE_RESOURCE_GROUP_MODE": resource_group["mode"]}
                 if resource_group.get("name"):

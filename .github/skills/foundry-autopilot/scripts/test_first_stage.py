@@ -169,6 +169,26 @@ def assert_html(content: str, marker: str) -> None:
         require(bool(re.search(pattern, content, re.I)), f"Document missing {label}.")
 
 
+def speaker_notes_text(xml: bytes) -> str:
+    root = ElementTree.fromstring(xml)
+    namespaces = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    values: list[str] = []
+    for shape in root.findall(".//p:sp", namespaces):
+        placeholder = shape.find("./p:nvSpPr/p:nvPr/p:ph", namespaces)
+        if placeholder is None:
+            continue
+        if (placeholder.get("type") or "body") != "body":
+            continue
+        values.extend(
+            node.text or ""
+            for node in shape.findall(".//a:t", namespaces)
+        )
+    return "\n".join(values).strip()
+
+
 def assert_presentation(
     data: bytes,
     marker: str,
@@ -203,9 +223,9 @@ def assert_presentation(
                 "The PowerPoint does not have speaker notes on every slide.",
             )
             for name in notes:
-                note_text = "".join(
-                    ElementTree.fromstring(archive.read(name)).itertext()
-                ).replace(marker, "")
+                note_text = speaker_notes_text(archive.read(name)).replace(
+                    marker, ""
+                )
                 require(
                     bool(note_text.strip()),
                     "A PowerPoint speaker-notes slide contains no explanation beyond the marker.",

@@ -2811,3 +2811,32 @@ specific-people linkでOneDriveへ保存し、Teamsへファイルlinkを投稿�
 同名fileは `conflictBehavior=replace` で再試行しても複製しない。
 `deliver_file` はagent container内にある実file pathだけに使い、`/mnt/data/...` を渡したらpreflightで拒否する。
 必須 `presentation-brief` E2Eが4枚・ノート・依頼者scope・OneDrive read-backを確認する。
+
+## 123. 既存監査の安全マージがhost patch・prompt suffix・skill rootを計画外で変更する
+
+**症状**: `existing-audit` のplanHashを承認してapplyすると、監査表に出ない
+`host_agent_server.py` patchが走る、managed markerより後ろのcustom promptが消える、
+または生成された `deploy.ps1` が移動後にskill rootを見つけられない。
+
+**対処（恒久対策済み）**:
+
+- `host_agent_server.py` は実ファイルをtemp copyへpatchしてexpected bytesを作り、
+  current/expected hash・conflictを通常のplan actionへ含める。
+  anchorがunsupportedならapplyを止め、`--allow-managed-overwrite`でも別hostへ書かない。
+- managed promptには終了markerを追加する。終了markerがある場合だけmanaged sectionを置換し、
+  suffixを保持する。旧markerに終了markerが無い場合は `mergeSafe=false` としてconflict承認を要求する。
+- existing-audit applyは `first-stage.local.json` の `skillRoot` をmanaged mergeとして永続化する。
+  deploy時のenv overrideだけで後続の単独deployを成功扱いにしない。
+
+## 124. OneDriveのspecific-people linkを「recipient未確認」でも成功扱いする
+
+**症状**: GraphのcreateLink/grant/read-backがHTTP成功なのに、recipient identityが空、
+roleにwriteが混ざる、または同名fileが過去linkのcontentを置換する。
+
+**対処（恒久対策済み）**:
+
+- uploadは `conflictBehavior=rename` とし、過去の共有linkが同じdrive itemの別contentを指さないようにする。
+- permission grant responseとread-backのrecipient identityを合わせ、exactly 1件かつ認証済みownerだけ、
+  rolesもexactly `{"read"}` の場合だけspecific-people linkを返す。
+- identityが空、複数、role追加、scopeがusers以外はHTTP 200でも失敗として扱う。
+- `presentation-brief` E2Eは `scope=users` のリンクから実PPTXを再取得して照合する。

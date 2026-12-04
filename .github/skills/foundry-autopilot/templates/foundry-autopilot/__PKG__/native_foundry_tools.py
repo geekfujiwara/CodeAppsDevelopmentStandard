@@ -23,6 +23,7 @@ from .untrusted_content import UntrustedContent
 logger = logging.getLogger(__name__)
 MAX_HTML_BYTES = 5_000_000
 MAX_PPTX_BYTES = 50_000_000
+MAX_PPTX_PART_BYTES = 5_000_000
 
 
 class PublicSearchParams(BaseModel):
@@ -103,7 +104,16 @@ def check_pptx(
 ) -> None:
     if not data or len(data) > MAX_PPTX_BYTES:
         raise ValueError("The PowerPoint artifact is empty or too large.")
+    from pptx import Presentation
+    from pptx.exc import PackageNotFoundError
+    from lxml.etree import XMLSyntaxError
+
     try:
+        deck = Presentation(io.BytesIO(data))
+        if len(deck.slides) != slides:
+            raise ValueError(
+                f"python-pptx could not open exactly {slides} slides."
+            )
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             names = archive.namelist()
             if (
@@ -120,7 +130,7 @@ def check_pptx(
                     f"The PowerPoint has {len(slide_names)} slides, expected {slides}."
                 )
             if any(
-                (archive.getinfo(name).file_size > 5_000_000)
+                (archive.getinfo(name).file_size > MAX_PPTX_PART_BYTES)
                 or not archive.read(name)
                 for name in slide_names
             ):
@@ -135,9 +145,11 @@ def check_pptx(
                         "The PowerPoint did not include speaker notes on every slide."
                     )
                 for name in notes:
-                    text = "".join(
-                        ElementTree.fromstring(archive.read(name)).itertext()
-                    )
+                    if archive.getinfo(name).file_size > MAX_PPTX_PART_BYTES:
+                        raise ValueError(
+                            "A PowerPoint speaker-notes part is too large."
+                        )
+                    text = speaker_notes_text(archive.read(name))
                     if marker:
                         text = text.replace(marker, "")
                     if not text.strip():
@@ -158,8 +170,19 @@ def check_pptx(
                         "The PowerPoint did not preserve the acceptance marker."
                     )
             archive.testzip()
-    except (OSError, zipfile.BadZipFile) as error:
-        raise ValueError(f"The generated {filename} is not a valid PPTX.") from error
+    except (
+        ElementTree.ParseError,
+        KeyError,
+        OSError,
+        PackageNotFoundError,
+        TypeError,
+        ValueError,
+        XMLSyntaxError,
+        zipfile.BadZipFile,
+    ) as error:
+        raise ValueError(
+            f"The generated {filename} is not a valid PPTX: {error}"
+        ) from error
 
 
 def add_presentation_marker(data: bytes, marker: str) -> bytes:
@@ -178,6 +201,26 @@ def add_presentation_marker(data: bytes, marker: str) -> bytes:
     output = io.BytesIO()
     deck.save(output)
     return output.getvalue()
+
+
+def speaker_notes_text(xml: bytes) -> str:
+    root = ElementTree.fromstring(xml)
+    namespaces = {
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+    }
+    values: list[str] = []
+    for shape in root.findall(".//p:sp", namespaces):
+        placeholder = shape.find("./p:nvSpPr/p:nvPr/p:ph", namespaces)
+        if placeholder is None:
+            continue
+        placeholder_type = placeholder.get("type") or "body"
+        if placeholder_type != "body":
+            continue
+        values.extend(
+            node.text or "" for node in shape.findall(".//a:t", namespaces)
+        )
+    return "\n".join(values).strip()
 
 
 def failed(tool: str, error: Exception) -> ToolResult:

@@ -45,6 +45,34 @@ TEST_ID = str(UUID(int=1))
 
 
 class NativeToolEvidenceTests(unittest.TestCase):
+    def test_file_delivery_preserves_prior_same_name_drive_items(self):
+        uploaded = Mock()
+        uploaded.raise_for_status.return_value = None
+        uploaded.json.return_value = {"id": "item"}
+        linked = Mock()
+        linked.raise_for_status.return_value = None
+        linked.json.return_value = {
+            "link": {
+                "scope": "organization",
+                "webUrl": "https://example.sharepoint.com/org",
+            }
+        }
+        client = Mock(
+            put=AsyncMock(return_value=uploaded),
+            post=AsyncMock(return_value=linked),
+        )
+        asyncio.run(file_delivery.save_and_link(
+            client, {}, "new.pptx", b"pptx"
+        ))
+        self.assertIn(
+            "conflictBehavior=rename",
+            client.put.await_args.args[0],
+        )
+        self.assertNotIn(
+            "conflictBehavior=replace",
+            client.put.await_args.args[0],
+        )
+
     def test_document_delivery_remembers_the_url_as_an_agent_authored_asset(self):
         tree = ast.parse(
             (PACKAGE / "teammate_agent.py").read_text(encoding="utf-8")
@@ -210,6 +238,29 @@ class NativeToolEvidenceTests(unittest.TestCase):
             marked, "news.pptx", slides=4, speaker_notes=True, marker=marker
         )
 
+    def test_powerpoint_marker_does_not_replace_substantive_speaker_notes(self):
+        from pptx import Presentation
+
+        deck = Presentation()
+        for _ in range(2):
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            slide.notes_slide.notes_text_frame.text = (
+                "accept-12345678901234567890123456789012-presentation-brief"
+            )
+        output = io.BytesIO()
+        deck.save(output)
+        with self.assertRaisesRegex(ValueError, "speaker-notes"):
+            native.check_pptx(
+                output.getvalue(),
+                "marker-only.pptx",
+                slides=2,
+                speaker_notes=True,
+                marker=(
+                    "accept-12345678901234567890123456789012-"
+                    "presentation-brief"
+                ),
+            )
+
     def test_dataverse_create_returns_the_actual_row_identifier(self):
         response = Mock()
         response.headers = {
@@ -255,6 +306,19 @@ class NativeToolEvidenceTests(unittest.TestCase):
         )
         self.assertIsNotNone(normal)
         self.assertEqual(normal.marker, "")
+
+    def test_feedback_requester_is_bound_to_the_verified_owner_identity(self):
+        self.assertEqual(
+            feedback.verified_requester(
+                "owner-id", "Owner", "owner-id", "owner@example.com"
+            ),
+            ("Owner", "owner@example.com"),
+        )
+        self.assertIsNone(
+            feedback.verified_requester(
+                "other-id", "Other", "owner-id", "owner@example.com"
+            )
+        )
 
     def test_feedback_create_uses_created_id_and_rolls_back_a_failed_readback(self):
         marker = "accept-12345678901234567890123456789012-feedback-intake"
@@ -852,13 +916,16 @@ class NativeToolEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly the authenticated requester"):
             asyncio.run(grant_requester_read(client, {}, "new-file", url, "requester"))
 
-    def test_grant_accepts_graph_readback_without_optional_identity_or_link_type(self):
+    def test_grant_accepts_readback_identity_from_the_grant_response(self):
         url = "https://example.sharepoint.com/requester"
         response = Mock(status_code=200)
         response.json.return_value = {
             "value": [{
                 "id": "specific-people-permission",
                 "link": {"scope": "users"},
+                "grantedToIdentitiesV2": [{
+                    "user": {"id": "requester"},
+                }],
             }]
         }
         verification = Mock()
@@ -876,6 +943,11 @@ class NativeToolEvidenceTests(unittest.TestCase):
             )),
             url,
         )
+        verification.json.return_value["roles"].append("write")
+        with self.assertRaisesRegex(ValueError, "read-only link"):
+            asyncio.run(grant_requester_read(
+                client, {}, "new-file", url, "requester"
+            ))
 
     def test_notice_uses_only_an_explicit_quoted_post_command(self):
         self.assertEqual(notice_text("依頼します。\n別投稿：「承認済みの通知」"), "承認済みの通知")

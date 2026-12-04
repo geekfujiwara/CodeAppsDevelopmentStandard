@@ -68,7 +68,19 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     package_dir = root / "src" / "sample"
     package_dir.mkdir(parents=True)
     (package_dir / "agent_interface.py").write_text("class AgentInterface: pass\n", encoding="utf-8")
-    (package_dir / "host_agent_server.py").write_text("# upstream host\n", encoding="utf-8")
+    (package_dir / "host_agent_server.py").write_text(
+        "\n".join((
+            "# patched host anchors",
+            "# acknowledge",
+            "# TEAMMATE_WELCOME_MESSAGE",
+            "# await help_handler(context, _)",
+            "# with work_iq_gateway_call(",
+            "# has_files(",
+            "# register_schedule_routes",
+            "# if is_email and not response:",
+        )) + "\n",
+        encoding="utf-8",
+    )
     (package_dir / "prompts").mkdir()
     variables = {
         **environment(),
@@ -133,6 +145,27 @@ class ExistingAuditTests(unittest.TestCase):
                 clear=True,
             ):
                 self.assertEqual(audit.root_from_target(target), SCRIPTS.parent)
+
+    def test_existing_apply_plan_persists_the_current_skill_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            (target / "first-stage.local.json").write_text(
+                json.dumps({"skillRoot": "C:/missing/old-machine/skill"}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                audit, "preview_host_file",
+                return_value=(package / "host_agent_server.py").read_bytes(),
+            ):
+                pairs = audit.managed_pairs(
+                    target, package, SCRIPTS.parent, variables, scaffold
+                )
+            local = json.loads(
+                pairs["first-stage.local.json"]["content"].decode("utf-8")
+            )
+        self.assertEqual(
+            local["skillRoot"], str(SCRIPTS.parent.resolve())
+        )
 
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
@@ -242,6 +275,74 @@ class ExistingAuditTests(unittest.TestCase):
         self.assertEqual(lines.count("Pillow>=10.0.0"), 1)
         self.assertEqual(lines.count("python-pptx>=1.0.2"), 1)
         self.assertIn("CUSTOM-EXTRA>=1", lines)
+
+    def test_host_patch_content_changes_are_bound_to_the_existing_plan_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            host = package / "host_agent_server.py"
+            with patch.object(
+                audit, "preview_host_file", return_value=b"# patched host\n"
+            ):
+                first = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+            host.write_text("# materially different host\n", encoding="utf-8")
+            with patch.object(
+                audit, "preview_host_file", return_value=b"# patched host\n"
+            ):
+                second = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+        relative = host.relative_to(target).as_posix()
+        self.assertIn(relative, {action["path"] for action in first["actions"]})
+        self.assertIn(relative, first["conflicts"])
+        baseline = {"measured": True, "status": "passed", "returnCode": 0}
+        self.assertNotEqual(
+            audit.build_plan(first, baseline, target)["planHash"],
+            audit.build_plan(second, baseline, target)["planHash"],
+        )
+
+    def test_unsupported_host_anchor_is_an_explicit_conflict_not_an_apply_opportunity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            with patch.object(
+                audit,
+                "preview_host_file",
+                side_effect=ValueError("unsupported anchor"),
+            ):
+                static = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+        unsupported, = [
+            action for action in static["actions"]
+            if action["kind"] == "unsupported-preview"
+        ]
+        self.assertFalse(unsupported["safe"])
+        self.assertIn(unsupported["path"], static["conflicts"])
+
+    def test_bounded_managed_prompt_preserves_custom_suffix(self):
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        current = (
+            b"Custom introduction\n\n"
+            + manifest["managedPromptSection"].encode()
+            + b"\n## Project-specific rule\nKeep this after the managed section.\n"
+        )
+        updated, safe = audit.merge_managed_prompt_status(current, manifest)
+        self.assertTrue(safe)
+        self.assertIn(b"Keep this after the managed section.", updated)
+        self.assertEqual(
+            updated.count(
+                b"<!-- foundry-autopilot-managed-capabilities -->"
+            ),
+            1,
+        )
+        old_unbounded = (
+            b"Custom prefix\n"
+            + manifest["managedPromptMarker"].encode()
+            + b"\nCustom instruction that has no end marker\n"
+        )
+        _, safe = audit.merge_managed_prompt_status(old_unbounded, manifest)
+        self.assertFalse(safe)
 
     def test_existing_incomplete_skill_directory_requires_backup_approval(self):
         with tempfile.TemporaryDirectory() as temporary:

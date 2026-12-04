@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -156,14 +157,28 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
         "content": expected_requirements,
         "mergeSafe": requirements_safe,
     }
+    host_path = package_dir / "host_agent_server.py"
+    host_pair = {
+        "source": host_path,
+        "destination": host_path,
+        "mergeSafe": False,
+    }
+    try:
+        host_pair["content"] = preview_host_file(host_path, scaffold)
+    except ValueError as error:
+        host_pair["content"] = host_path.read_bytes() if host_path.is_file() else b""
+        host_pair["previewError"] = str(error)
+    pairs[host_path.relative_to(target).as_posix()] = host_pair
     prompt_path = package_dir / "prompts" / "system.md"
     current_prompt = prompt_path.read_bytes() if prompt_path.is_file() else b""
-    merged_prompt = merge_managed_prompt(current_prompt, manifest)
+    merged_prompt, prompt_merge_safe = merge_managed_prompt_status(
+        current_prompt, manifest
+    )
     pairs[prompt_path.relative_to(target).as_posix()] = {
         "source": prompt_path,
         "destination": prompt_path,
         "content": merged_prompt,
-        "mergeSafe": True,
+        "mergeSafe": prompt_merge_safe,
     }
     deploy_path = target / "deploy.ps1"
     reuse_existing = (
@@ -176,6 +191,17 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
             package_dir, reuse_existing_foundry=reuse_existing
         ).encode(),
         "mergeSafe": False,
+    }
+    local_path = target / "first-stage.local.json"
+    local_values = load_json(local_path)
+    local_values["skillRoot"] = str(root.resolve())
+    pairs[local_path.relative_to(target).as_posix()] = {
+        "source": local_path,
+        "destination": local_path,
+        "content": json.dumps(
+            local_values, ensure_ascii=False, indent=2
+        ).encode() + b"\n",
+        "mergeSafe": True,
     }
     return pairs
 
@@ -267,15 +293,57 @@ def reconcile_requirements(current: bytes, required: list[str]) -> tuple[bytes, 
 
 
 def merge_managed_prompt(current: bytes, manifest: dict) -> bytes:
+    return merge_managed_prompt_status(current, manifest)[0]
+
+
+def merge_managed_prompt_status(current: bytes, manifest: dict) -> tuple[bytes, bool]:
     text = current.decode("utf-8-sig") if current else ""
     marker = str(manifest["managedPromptMarker"])
+    end_marker = "<!-- /foundry-autopilot-managed-capabilities -->"
     section = str(manifest["managedPromptSection"]).strip()
-    if marker in text:
-        prefix = text.split(marker, 1)[0].rstrip()
+    if end_marker in section:
+        managed = section
     else:
+        managed = section.rstrip() + "\n" + end_marker
+    if marker not in text:
         prefix = text.rstrip()
-    return (prefix + ("\n\n" if prefix else "") + marker + "\n"
-            + section.split(marker, 1)[-1].strip() + "\n").encode()
+        return (
+            prefix + ("\n\n" if prefix else "") + managed + "\n"
+        ).encode(), True
+    prefix, tail = text.split(marker, 1)
+    prefix = prefix.rstrip()
+    if end_marker not in tail:
+        return (
+            prefix + ("\n\n" if prefix else "") + managed + "\n"
+        ).encode(), False
+    suffix = tail.split(end_marker, 1)[1].lstrip("\r\n")
+    return (
+        prefix
+        + ("\n\n" if prefix else "")
+        + managed
+        + ("\n" + suffix if suffix else "\n")
+    ).encode(), True
+
+
+def preview_host_file(host: Path, scaffold) -> bytes:
+    if not host.is_file():
+        raise ValueError("Existing quickstart host_agent_server.py is missing.")
+    with tempfile.TemporaryDirectory() as temporary:
+        preview = Path(temporary) / host.name
+        shutil.copy2(host, preview)
+        patches = (
+            scaffold.patch_acknowledgement(preview),
+            scaffold.patch_welcome(preview),
+            scaffold.patch_work_iq_context(preview),
+            scaffold.patch_turn_handling(preview),
+            scaffold.patch_schedule_routes(preview),
+            scaffold.patch_silent_email(preview),
+        )
+        if not all(patches):
+            raise ValueError(
+                "The existing quickstart changed at an unsupported host patch anchor."
+            )
+        return preview.read_bytes()
 
 
 def audit_static(
@@ -290,6 +358,18 @@ def audit_static(
         destination = pair["destination"]
         current = destination.read_bytes() if destination.is_file() else b""
         expected = pair["content"]
+        if pair.get("previewError"):
+            action = {
+                "path": relative,
+                "kind": "unsupported-preview",
+                "safe": False,
+                "currentHash": file_hash(destination) if destination.is_file() else "",
+                "expectedHash": "preview-error",
+                "error": pair["previewError"],
+            }
+            actions.append(action)
+            conflicts.append(relative)
+            continue
         if comparable_bytes(destination, current) == comparable_bytes(destination, expected):
             continue
         current_hash = file_hash(destination)
@@ -544,6 +624,14 @@ def apply_plan(
             "Managed files were customized without a scaffold baseline. Re-review the plan and pass "
             "--allow-managed-overwrite only for the listed files."
         )
+    if any(
+        action.get("kind") == "unsupported-preview"
+        for action in plan["static"].get("actions", [])
+    ):
+        raise ValueError(
+            "The host patch anchors are not supported. No approved byte range can "
+            "be applied; stop and update the quickstart patch contract."
+        )
     backup_root = (
         target / "regression" / "existing-autopilot-backups"
         / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -552,6 +640,8 @@ def apply_plan(
     pairs = managed_pairs(target, package_dir, root, variables, scaffold)
     changed: list[str] = []
     for relative, pair in sorted(pairs.items()):
+        if pair.get("previewError"):
+            raise ValueError(pair["previewError"])
         destination = pair["destination"]
         expected = pair["content"]
         if (
@@ -573,22 +663,6 @@ def apply_plan(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(expected)
         changed.append(relative)
-
-    host = package_dir / "host_agent_server.py"
-    backup_file(target, host, backup_root)
-    patches = (
-        ("acknowledgement", scaffold.patch_acknowledgement(host)),
-        ("welcome", scaffold.patch_welcome(host)),
-        ("Work IQ context", scaffold.patch_work_iq_context(host)),
-        ("turn handling", scaffold.patch_turn_handling(host)),
-        ("schedule routes", scaffold.patch_schedule_routes(host)),
-        ("silent email", scaffold.patch_silent_email(host)),
-    )
-    failed_patches = [name for name, success in patches if not success]
-    if failed_patches:
-        raise ValueError(
-            "The existing quickstart changed at an unsupported anchor: " + ", ".join(failed_patches)
-        )
 
     skills_to_repair = sorted(set(
         plan["static"]["missingSkills"] + plan["static"]["skillDrift"]

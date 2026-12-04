@@ -357,10 +357,26 @@ class TeammateAgent(AgentInterface):
             message = f"{describe_files(files)}\n\n{message}"
         if recalled:
             message = f"{recalled.text}\n\n{message}"
-        from .feedback_intake import parse_feedback, record_feedback
+        from .feedback_intake import (
+            parse_feedback, record_feedback, verified_requester,
+        )
 
         feedback = parse_feedback(raw_message)
-        if feedback and str(channel).startswith("msteams") and activity is not None:
+        sender_id = getattr(
+            getattr(activity, "from_property", None), "aad_object_id", ""
+        ) or ""
+        feedback_requester = verified_requester(
+            sender_id,
+            getattr(getattr(activity, "from_property", None), "name", "") or "",
+            os.getenv("TEAMMATE_OWNER_ID", ""),
+            os.getenv("TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")),
+        )
+        if (
+            feedback
+            and str(channel).startswith("msteams")
+            and activity is not None
+            and feedback_requester is not None
+        ):
             from .eval_turns import acceptance_marker
 
             marker = feedback.marker or acceptance_marker(raw_message)
@@ -372,8 +388,8 @@ class TeammateAgent(AgentInterface):
                     feedback,
                     url=os.getenv("DATAVERSE_URL", ""),
                     prefix=os.getenv("PUBLISHER_PREFIX", ""),
-                    requester_name=getattr(activity.from_property, "name", "") or "",
-                    requester_email=os.getenv("TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")),
+                    requester_name=feedback_requester[0],
+                    requester_email=feedback_requester[1],
                 )
                 success = True
                 response = (
@@ -830,16 +846,25 @@ class TeammateAgent(AgentInterface):
         availability_only = False
         from . import reactions
         if not scheduled and (activity := context.activity):
-            from .feedback_intake import build_feedback_tool
-
-            tools.append(build_feedback_tool(
-                url=os.getenv("DATAVERSE_URL", ""),
-                prefix=os.getenv("PUBLISHER_PREFIX", ""),
-                requester_name=getattr(getattr(activity, "from_property", None), "name", "") or "",
-                requester_email=os.getenv(
+            from .feedback_intake import (
+                build_feedback_tool, verified_requester,
+            )
+            feedback_requester = verified_requester(
+                caller_id,
+                getattr(getattr(activity, "from_property", None), "name", "") or "",
+                os.getenv("TEAMMATE_OWNER_ID", ""),
+                os.getenv(
                     "TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")
                 ),
-            ))
+            )
+            if feedback_requester is not None:
+
+                tools.append(build_feedback_tool(
+                    url=os.getenv("DATAVERSE_URL", ""),
+                    prefix=os.getenv("PUBLISHER_PREFIX", ""),
+                    requester_name=feedback_requester[0],
+                    requester_email=feedback_requester[1],
+                ))
 
         if not scheduled and auth is not None and auth_handler_name:
             from .calendar_availability import (

@@ -41,6 +41,27 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_scaffold_route_rejects_an_existing_generated_project(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / ".env").write_text("AGENT_NAME=sample\n", encoding="utf-8")
+            (target / "src").mkdir()
+            (target / "src" / "agent.py").write_text("# existing\n", encoding="utf-8")
+            decisions = target / "decisions.json"
+            decisions.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "existing-audit"):
+                runner.require_prepared_scaffold_target(target, decisions)
+
+    def test_scaffold_route_accepts_only_preparation_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / ".env").write_text("AGENT_NAME=sample\n", encoding="utf-8")
+            (target / ".github").mkdir()
+            (target / "spec").mkdir()
+            decisions = target / "first-stage.decisions.json"
+            decisions.write_text("{}", encoding="utf-8")
+            runner.require_prepared_scaffold_target(target, decisions)
+
     def test_minimal_answers_need_no_cost_goal_or_feature_choices(self):
         runner.validate_decisions(answers())
         self.assertIn("フレンドリー", scaffold.communication_style(answers()))
