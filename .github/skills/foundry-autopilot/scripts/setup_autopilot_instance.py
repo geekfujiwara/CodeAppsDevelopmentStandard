@@ -6,7 +6,7 @@ missing without an error: no ChatMessage.Send and reactions never appear, no hub
 and conversation turns never reach the evaluation hub. This script runs every step in order:
 
   1. find the hired agent user (Graph) and record AGENTIC_USER_ID / AGENT_UPN / AGENT_INSTANCE_APP_ID
-  2. delegated scopes on the instance: Graph (chat, reactions, files) and Dataverse MCP
+  2. delegated scopes on the instance: Graph, principal-bound Work IQ, and Dataverse MCP
   3. connect_agent_dataverse.py   agent user in the environment, MCP client, role
   4. setup_agent_dataverse_user.py  the container identity's hub application user
   5. setup_evaluation_dataverse.py  hub tables and this teammate's row
@@ -37,6 +37,8 @@ import auth_helper  # noqa: E402
 GRAPH = "https://graph.microsoft.com"
 BAP = "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments"
 DATAVERSE_APP_ID = "00000007-0000-0000-c000-000000000000"
+WORK_IQ_APP_ID = "fdcc1f02-fc51-4226-8753-f668596af7f7"
+WORK_IQ_SCOPES = "WorkIQAgent.Ask WorkIQ.Read WorkIQ.Act"
 # ChatMessage.Send: reactions (setReaction is delegated-only). Chat.Read: pasted images.
 GRAPH_SCOPES = (
     "User.Read Chat.Create Chat.Read ChatMessage.Send Files.Read.All Files.ReadWrite "
@@ -103,6 +105,10 @@ def environment_id(dataverse_url: str) -> str:
     raise SystemExit(f"No Power Platform environment has the Dataverse URL {dataverse_url}")
 
 
+def is_work_iq_consent(step: list[str]) -> bool:
+    return WORK_IQ_APP_ID in step and "--principal-id" in step
+
+
 def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, env_id: str) -> list[list[str]]:
     py = sys.executable
     prefix = env.get("PUBLISHER_PREFIX", "")
@@ -111,8 +117,12 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     role = (["--existing-role", env["DATAVERSE_EXISTING_ROLE"]] if env.get("DATAVERSE_EXISTING_ROLE") else
             ["--role-name", f"{display} Reader", "--read-prefix", env.get("DATAVERSE_READ_PREFIX") or prefix])
     steps = [
-        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
-        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--instance-id", instance_app_id,
+        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
+         "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
+        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
+         "--instance-id", instance_app_id, "--resource-app-id", WORK_IQ_APP_ID,
+         "--scopes", WORK_IQ_SCOPES, "--principal-id", user["id"]],
+        [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path), "--instance-id", instance_app_id,
          "--resource-app-id", DATAVERSE_APP_ID, "--scopes", DATAVERSE_SCOPES],
         [py, str(SCRIPTS / "connect_agent_dataverse.py"), "--env-id", env_id, "--agent-user-id", user["id"],
          "--instance-app-id", instance_app_id, "--client-name", user.get("displayName") or display,
@@ -122,7 +132,8 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     ]
     photo = env_path.parent / "assets" / "profile.png"
     if photo.is_file():
-        steps.append([py, str(SCRIPTS / "set_agent_user_photo.py"), "--upn", user["userPrincipalName"], "--icon", str(photo)])
+        steps.append([py, str(SCRIPTS / "set_agent_user_photo.py"), "--env", str(env_path),
+                      "--upn", user["userPrincipalName"], "--icon", str(photo)])
     return steps
 
 
@@ -161,7 +172,7 @@ def main() -> int:
     for step in steps:
         print(f"\n== {Path(step[1]).name}")
         result = subprocess.run(step, cwd=str(SCRIPTS.parents[3]))
-        if result.returncode not in (0, 3):
+        if result.returncode != 0:
             print(f"FAILED ({result.returncode}). Fix the error above and re-run; every step is idempotent.", file=sys.stderr)
             return result.returncode
     print("\nDone. Next: send the teammate one Teams message, then run_regression_tests.py --check --execute")

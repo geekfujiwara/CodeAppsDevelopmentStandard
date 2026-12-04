@@ -16,6 +16,7 @@
     "workspaceName": "[concat(parameters('accountName'), '-logs')]",
     "insightsName": "[concat(parameters('accountName'), '-insights')]",
     "monitoringRoles": [
+      "acdd72a7-3385-48ef-bd42-f606fba81ae7",
       "3913510d-42f4-4e42-8a64-420c390055eb",
       "73c42c96-874c-492b-b04d-ab87d138a893",
       "dbc9c667-e97f-4491-aee6-90b9cf960190"
@@ -105,11 +106,11 @@
     {
       "type": "Microsoft.Authorization/roleAssignments",
       "apiVersion": "2022-04-01",
-      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('accountName')), variables('projectId'), 'model-access')]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('accountName')), variables('projectId'), 'foundry-access')]",
       "scope": "[concat('Microsoft.CognitiveServices/accounts/', parameters('accountName'))]",
       "dependsOn": ["[variables('projectId')]"],
       "properties": {
-        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a97b65f3-24c7-4388-baec-2e87135dc908')]",
+        "roleDefinitionId": "[parameters('ownerRoleDefinitionId')]",
         "principalId": "[reference(variables('projectId'), '2026-03-01', 'Full').identity.principalId]",
         "principalType": "ServicePrincipal"
       }

@@ -359,6 +359,61 @@ Invoke-RestMethod -Headers $h `
 
 Microsoft 365 のメール・予定表・ファイル・Teams を Work IQ 経由で扱う。Dataverse (§6) と同じ
 **エージェンティック ユーザーの委任トークン**方式で、MCP クライアントを使い回せる。
+この章の App Service 設定とは別に、Foundry では統合 Work IQ を利用者本人の委任で検証できる。
+
+### Foundry で統合 Work IQ の受け入れを検証する
+
+1. [テナント有効化](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/enable-work-iq)に従い、
+   Work IQ 第一者サービスプリンシパルと `WorkIQAgent.Ask` の公開を確認する。利用者の課金・ライセンス条件も確認する。
+   管理センターの **Agents → Tools → Work IQ MCP → Policy** は Entra 同意や Foundry 接続とは別のゲート。
+   この読み取り受入のために `Allow write actions` を有効にしない。
+2. `python .github\skills\foundry-autopilot\scripts\configure_work_iq.py --env .env` を実行する。
+   接続が無い場合は、既存接続を保持し、提示された対象 Foundry の計画にだけ
+   `--apply --expected-hash <hash>` を指定する。
+   [Microsoft の UserEntraToken 手順](https://github.com/microsoft/azure-skills/blob/main/skills/microsoft-foundry/foundry-agent/toolbox/references/tool-work-iq.md)
+   に従い、第一者 Work IQ audience に限定する。BYO クライアントの秘密やアプリ専用トークンは使わない。
+3. `.env` に `WORK_IQ_ACCEPTANCE=true` を設定して[第1段階](first-stage.md#step-4-採用後設定と実環境の受入を続行する)を実行する。
+   toolbox で公開するのは `fetch` と `fetch_blob` のみ。開発者本人のサインインを再利用し、
+   テストメール・ファイルを**実際に受け取った側**の権限で検証する。
+
+この方式では `/me` は受取人本人。Teams のエージェントに発行された委任トークンの `/me` はエージェント本人であり、
+両者を代用しない。受け入れで Work IQ の読み取りが通っても、管理センターの UI 状態や、
+Teams 実行主体が使う媒体別 MCP、Work IQ の書き込みの成功を推測しない。
+
+### Work IQ をエージェント自身の権限で使う
+
+空き状況など、利用者本人ではなく採用済み agent user の権限でよい場面は、Foundry の caller-context に依存しない。
+`setup_autopilot_instance.py` が `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` を
+agent user のみ（`consentType=Principal`）へ同意し、ToolingManifest の直接 Work IQ MCP に全13 tools を公開する。
+Teams 実行では予定の `fetch /me` + `do_action /me/calendar/getSchedule` を最初に使い、
+ツール同意・M365 ポリシー・管理センターの Block で使えない場合だけ Graph の空き状況フォールバックを使う。
+通常の初回 E2E は両経路のどちらを使ったかを Hub と Application Insights へ残す。
+
+管理操作の最小ロールは **AI Administrator**。読み取りは AI Reader（または Global Reader）、
+Global Administrator は広い代替である。M365 管理センターの **Agents → Tools → Work IQ MCP**
+で、サーバー availability、全13 tools、Policy の mutations を分けて確認する。Tools 一覧への存在は実行許可ではない。
+変更系は UI request を観測し、対象・payload・承認 hash・read-back を固定してから適用する。
+同じテナントで利用者本人のデータを直接代理取得する要件は別経路であり、agent user のトークンに置き換えない。
+
+### Teams の本人委任と全ツールのカタログ
+
+利用者自身のデータを利用者の権限で検索する要件がある場合だけ実施する。採用済みエージェントの権限での空き状況確認とは別経路。
+
+1. `configure_work_iq.py --runtime-catalog` の計画を確認し、`--apply --expected-hash <hash>` で
+   専用の実行カタログを設定する。受け入れ専用の読取 Toolbox は変えない。
+   `allowed_tools=[]` はサーバーが公開する全ツールを検出する設定であり、実行権限を拡張しない。
+   書き込みツールには `always` による確認要件を付けるが、実行側で個別の承認を強制しない限り呼ばない。
+2. 読み戻したカタログ版を `WORK_IQ_RUNTIME_TOOLBOX_VERSION` に設定する。
+   実行経路では [Foundry のリクエスト コンテキスト](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/use-toolbox-hosted-agent)
+   を現在のターンだけ引き継ぎ、認証済み 1 対 1 チャットと Work IQ の `/me` を照合する。
+   送信者と一致しない場合は Work IQ を呼ばない。
+3. プロジェクトの事前チェック・発行と採用後設定を行い、実 Teams の `--case workiq-ask --runtime-version <version>`
+   で、本人の合成メールだけを `ask` で取得できることを確認する。旧コンテナーやローカル認証での結果は代用不可。
+
+`no-caller-context` が出るチャネルではエージェント自身の資格情報や開発用トークンを代理利用しない。
+`configure_work_iq.py --teams-oauth-plan` で、既存接続を保持した [個別 OAuth2 接続](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/quickstart/foundry)
+の対象と委任スコープを確認する。管理者同意と本人の初回サインインは別のゲート。
+プロジェクト側の `tools/list` が通っても、Teams の本人委任が通らなければこの個別ケースは未合格。
 
 ### 7-1. 前提
 
@@ -466,7 +521,12 @@ Microsoft 365 管理センター → **Agents** → **Tools** → **Work IQ MCP*
 
 `getSchedule` / `findMeetingTimes` のような**アクション系のパスは allowlist に無い**。
 書き込みトグルは「作成・更新・削除を許すか」であって、「どのパスを呼べるか」とは独立している。
-#### 他人の空き時間は `ask` でしか取れない
+#### 統合 Work IQ 内で他人の空き時間を確認する場合
+
+**採用したエージェント自身の権限で確認する場合は、統合 Work IQ とは別に Microsoft Graph の `getSchedule` を使う。**
+エージェントの委任トークンを `/me` と既存の開発者 1 対 1 チャットで照合し、Exchange が公開する空き状況だけを返す。
+利用者 OAuth や Exchange の共有権限の追加はこの経路に不要。実 Teams からの検証は
+[第1段階の空き状況ケース](first-stage.md#step-4-採用後設定と実環境の受入を続行する)で行う。
 
 `getSchedule` が塞がれているなら GET の `calendarView` で代替できそうに見えるが、**これも通らない**。
 
@@ -510,8 +570,8 @@ Work IQ が Graph に投げるトークンに `Calendars.Read.Shared` が入っ�
 Only accepted meetings have been shown.
 ```
 
-`ask` は裏で Copilot 側の経路を使うため、MCP のパス allowlist にも Exchange 共有にも縛られない。
-**秘書系エージェントの空き時間照会は、最初から `ask` を正とする**。
+`ask` は Copilot 側の経路を使うため、`do_action` のパス allowlist に依存しないが、認可を広げるものではない。
+**統合 Work IQ の利用者委任で空き時間を照会する場合は `ask` を使う**。
 構造化データが要る場面（自分の予定）だけ `fetch /me/calendarView` を使う。
 
 `ask` の性質上、次の点はプロンプトで補う。

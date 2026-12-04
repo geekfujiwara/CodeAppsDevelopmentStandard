@@ -14,6 +14,7 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 
@@ -155,6 +156,39 @@ class SuiteTests(unittest.TestCase):
 
 
 class TestingCriteriaTests(unittest.TestCase):
+    def test_scheduled_evaluation_readback_requires_active_schedule_for_same_agent(self) -> None:
+        from unittest.mock import Mock
+
+        foundry = Mock()
+        data = {"enabled": True, "task": {"evalRun": {"data_source": {
+            "type": "azure_ai_trace_data_source_preview", "trace_source": {"agent_name": "sample"},
+        }}}}
+        foundry.beta.schedules.get.return_value.as_dict.return_value = data
+        evaluation.check_trace_schedule(foundry, "sample")
+        with self.assertRaises(ValueError):
+            evaluation.check_trace_schedule(foundry, "different")
+        data["enabled"] = False
+        with self.assertRaises(ValueError):
+            evaluation.check_trace_schedule(foundry, "sample")
+
+    def test_project_client_uses_shared_auth_cache(self) -> None:
+        credential = object()
+        client = object()
+        with (
+            patch("auth_helper.get_credential", return_value=credential) as get,
+            patch("azure.ai.projects.AIProjectClient", return_value=client) as build,
+        ):
+            self.assertIs(
+                evaluation.project_client("https://example.services.ai.azure.com/api/projects/test"),
+                client,
+            )
+
+        get.assert_called_once_with()
+        build.assert_called_once_with(
+            endpoint="https://example.services.ai.azure.com/api/projects/test",
+            credential=credential,
+        )
+
     def test_model_graded_evaluators_get_a_deployment(self) -> None:
         criteria = evaluation.testing_criteria(["builtin.task_adherence"], "judge-model")
         self.assertEqual(

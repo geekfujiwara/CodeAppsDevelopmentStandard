@@ -21,6 +21,7 @@
 | Agent 利用要求の承認 | `POST /fd/addins/api/agentActions/approve` | `AI Administrator` | private API、browser session |
 | Agent Entra permission の更新 | `POST /fd/addins/api/v2/AgentPermission/update` | `AI Administrator` | private API、browser session |
 | MCP コネクターの Registry 表示・公開対象 | M365 管理センター | `AI Administrator` | 読み取り通信のみ `observed/unsupported` |
+| Work IQ MCP の availability / Tools / Policy | M365 管理センター **Agents → Tools → Work IQ MCP** | `AI Administrator`（読み取り: `AI Reader` / Global Reader。Global Administrator は広い代替） | availability と Policy は UI 管理。write contract は UI request を同じ build で 2 回観測するまで `pending observation` |
 | Frontier 対象者の有効化 | `GET/POST /admin/api/settings/company/frontier/access` | 製品画面で確認 | private API、browser session |
 | Copilot メニューのプレビュー機能 | Copilot 管理画面 | 製品画面で確認 | 読み取り通信のみ `observed/unsupported` |
 
@@ -66,6 +67,13 @@ python .github/skills/admin/scripts/manage_m365_users.py account `
 | Tools | `GET /admin/api/agentssettings/agenttools` | なし | `200` |
 | Tools pending requests | `GET /admin/api/agentssettings/titles/requests/pending` | なし | `200` |
 | Power Platform resource query | `POST https://<tenant-region>.tenant.api.powerplatform.com/resourcequery/resources/query` | `api-version` | `200` |
+
+Work IQ の Tool 一覧に `ask` / `do_action` 等が表示されても、個別実行の許可を意味しない。
+runtime の 403 は tenant policy の証拠として扱い、availability / Tools / Policy の UI 状態と分けて記録する。
+標準の初回デプロイで狙う状態は、Work IQ MCP を Block せず、13 tools を全部 Allow、
+Policy の create / partial update / replace / delete / action を必要に応じて Allow にする。
+write request の private API は、VS Code 統合ブラウザで正常 UI request を2回観測し、
+契約 hash と read-back を固定するまで適用しない。
 
 書き込みは次を確認済み。ID は GET inventory から解決し、文書へ固定しない。
 

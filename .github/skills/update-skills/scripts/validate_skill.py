@@ -78,6 +78,8 @@ ALLOWLIST = {
     "3913510d-42f4-4e42-8a64-420c390055eb",  # Azure built-in Monitoring Metrics Publisher
     "73c42c96-874c-492b-b04d-ab87d138a893",  # Azure built-in Log Analytics Reader
     "dbc9c667-e97f-4491-aee6-90b9cf960190",  # Azure built-in Privileged Monitoring Data Reader
+    "acdd72a7-3385-48ef-bd42-f606fba81ae7",  # Azure built-in Reader
+    "236750cd-45ae-4939-ab12-b24b920ced93",  # Dataverse Basic User role template ID
     "8ebe5a00-799e-43f5-93ac-243d3dce84a7",  # Azure 組み込みロール Search Index Data Contributor のロール定義 ID（固定）
     "7ca78c08-252a-4471-8644-bb5ff32d4ba0",  # Azure 組み込みロール Search Service Contributor のロール定義 ID（固定）
     "9cee029c-6210-4654-90bb-17e6e9d36617",  # Power Platform CLI のパブリック クライアント ID（固定）

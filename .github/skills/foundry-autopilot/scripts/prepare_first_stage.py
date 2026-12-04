@@ -24,6 +24,7 @@ from urllib.parse import quote, urlsplit
 ARM = "https://management.azure.com"
 GRAPH = "https://graph.microsoft.com"
 PP = "https://api.powerapps.com"
+FOUNDRY = "https://ai.azure.com"
 COGNITIVE_VERSION = "2026-05-01"  # Same project API as discover_foundry_context.py.
 MODEL_VERSION = "2024-10-01"
 JAPAN = ("japaneast", "japanwest")
@@ -256,7 +257,9 @@ def enabled(value) -> bool:
 
 def chat_model(model: dict) -> bool:
     capabilities = {key.casefold(): value for key, value in model.get("capabilities", {}).items()}
-    return (enabled(capabilities.get("chatcompletion")) or enabled(capabilities.get("chatcompletions"))) and (
+    return (enabled(capabilities.get("chatcompletion"))
+            or enabled(capabilities.get("chatcompletions"))
+            or enabled(capabilities.get("chat_completion"))) and (
         "inference" not in capabilities or enabled(capabilities["inference"]))
 
 
@@ -519,6 +522,8 @@ def discover(api: Metadata, config: dict[str, str], args: argparse.Namespace) ->
         put("AZURE_OPENAI_ENDPOINT", deployment["endpoint"])
         put("AZURE_OPENAI_DEPLOYMENT", deployment["name"])
         put("EVALUATION_JUDGE_DEPLOYMENT", deployment["judge"])
+        if deployment.get("account_inference_endpoint") and config.get("COPILOT_MODEL_PROVIDER", "azure") == "azure":
+            put("COPILOT_MODEL_ENDPOINT", deployment["account_inference_endpoint"])
     return {"values": values, "model_candidates": candidates,
             "model_deployment": deployment.get("create") if deployment else None,
             "status": "ready" if deployment else "model-selection-required", "gaps": gaps}
@@ -582,6 +587,57 @@ def discover_model(api: Metadata, accounts: list[dict], root: str, config: dict[
     if pinned_name and any(canonical(item["name"]) == canonical(pinned_name) for item in all_deployments):
         raise ContextError(f"Pinned deployment is not a verified successful chat model. Candidates: "
                            f"{json.dumps(all_deployments)}")
+    if pinned_name:
+        aliases = []
+        for account in scoped:
+            service_roots = []
+            for kind in ("project", "openai"):
+                candidate = endpoint(account, kind)
+                if candidate and candidate not in service_roots:
+                    service_roots.append(candidate)
+            last_error: ContextError | None = None
+            successful = False
+            page: dict = {}
+            models_url = ""
+            for service_root in service_roots:
+                candidate_url = service_root + "/openai/v1/models"
+                try:
+                    page = api.get(candidate_url, FOUNDRY + "/.default")
+                    models_url = candidate_url
+                    successful = True
+                    break
+                except ContextError as error:
+                    last_error = error
+            if not successful:
+                if last_error:
+                    raise last_error
+                continue
+            for entry in page.get("data") or page.get("value") or []:
+                model_id = str(entry.get("id") or entry.get("name") or "").strip()
+                capabilities = entry.get("capabilities") or {}
+                if canonical(model_id) != canonical(pinned_name):
+                    continue
+                if str(entry.get("status") or "").casefold() not in ("", "succeeded", "active"):
+                    continue
+                if not chat_model({"capabilities": capabilities}):
+                    continue
+                aliases.append({
+                    "name": model_id,
+                    "model": model_id,
+                    "version": str(entry.get("version") or ""),
+                    "format": "OpenAI",
+                    "sku": "",
+                    "endpoint": endpoint(account, "openai"),
+                    "account_inference_endpoint": models_url.removesuffix("/openai/v1/models"),
+                    "id": f"{models_url}#{quote(model_id, safe='')}",
+                })
+        if aliases:
+            selected = select("AZURE_OPENAI_DEPLOYMENT / account-level model alias", aliases)
+            for requested, field in ((args.model, "model"), (args.model_version, "version"),
+                                     (args.model_sku, "sku")):
+                if requested and selected.get(field):
+                    verify(f"existing model alias {field}", requested, selected.get(field, ""))
+            return with_judge(selected), []
     locations = (args.model_location,) if args.model_location else JAPAN
     candidates = []
     for location in locations:

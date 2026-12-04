@@ -1,0 +1,651 @@
+"""Offline contracts for the existing Autopilot audit-and-upgrade route."""
+from __future__ import annotations
+
+import importlib.util
+import ast
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import scaffold_ai_teammate as scaffold
+import install_agent_skills as skill_installer
+
+SPEC = importlib.util.spec_from_file_location(
+    "audit_existing_autopilot", SCRIPTS / "audit_existing_autopilot.py"
+)
+audit = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = audit
+assert SPEC.loader is not None
+SPEC.loader.exec_module(audit)
+
+
+def environment() -> dict[str, str]:
+    return {
+        "AGENT_NAME": "sample-agent",
+        "AGENT_DISPLAY_NAME": "Sample Agent",
+        "DATAVERSE_URL": "https://example.crm.dynamics.com/",
+        "PUBLISHER_PREFIX": "pfx",
+        "FOUNDRY_PROJECT_ENDPOINT": (
+            "https://example.services.ai.azure.com/api/projects/example"
+        ),
+        "WORK_IQ_RUNTIME_TOOLBOX_VERSION": "2",
+    }
+
+
+def decisions() -> dict:
+    return {
+        "projectRoute": "existing-audit",
+        "agentName": "sample-agent",
+        "displayName": "Sample Agent",
+        "emailEnabled": True,
+        "externalEmailEnabled": False,
+        "imageGenerationEnabled": True,
+        "communicationStyle": {
+            "internal": {"tone": "friendly", "emoji": True},
+            "external": {"tone": "formal", "emoji": False},
+        },
+    }
+
+
+SKILL_CHECK = {
+    "passed": True, "returnCode": 0,
+    "outputHash": "check-hash", "outputTail": "ok",
+}
+
+
+def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
+    root.joinpath(".env").write_text(
+        "\n".join(f"{key}={value}" for key, value in environment().items()) + "\n",
+        encoding="utf-8",
+    )
+    package_dir = root / "src" / "sample"
+    package_dir.mkdir(parents=True)
+    (package_dir / "agent_interface.py").write_text("class AgentInterface: pass\n", encoding="utf-8")
+    (package_dir / "host_agent_server.py").write_text(
+        "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
+        + """
+TEAMMATE_WELCOME_MESSAGE = ""
+async def acknowledge(message, context):
+    return "ack"
+
+async def help_handler(context, state):
+    return None
+
+async def process(user_message, context, req, self):
+    ack = await acknowledge(user_message, context) if acknowledge else None
+    await help_handler(context, _)
+    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):
+        pass
+    if not has_files(context.activity):
+        return
+    if is_email and not response:
+        return
+    register_schedule_routes(app, self)
+    if request.path == SCHEDULE_ROUTE:
+        return await handler(request)
+""",
+        encoding="utf-8",
+    )
+    (package_dir / "prompts").mkdir()
+    variables = {
+        **environment(),
+        **scaffold.policy_variables(decisions()),
+        "AGENT_NAMESPACE": "SampleAgent",
+        "AGENT_ROLE": "同僚",
+        "AGENT_PERSONALITY": "頼れる態度",
+        "IMPLEMENTATION_MODE": "full",
+        "AGENT_HOSTING": "foundry-autopilot",
+        "FEATURE_BLOCKS": ",".join(scaffold.ALL_BLOCKS),
+    }
+    pairs = audit.managed_pairs(
+        root, package_dir, SCRIPTS.parent, variables, scaffold
+    )
+    for pair in pairs.values():
+        pair["destination"].parent.mkdir(parents=True, exist_ok=True)
+        pair["destination"].write_bytes(pair["content"])
+
+    manifest = scaffold.capability_manifest(SCRIPTS.parent)
+    local_skills = SCRIPTS.parent / "templates" / "foundry-autopilot" / "agent-skills"
+    for folder in local_skills.iterdir():
+        if folder.is_dir() and (folder / "SKILL.md").is_file():
+            shutil.copytree(folder, package_dir / "skills" / folder.name)
+    for overlay in (local_skills / "overlays").glob("*.md"):
+        skill = package_dir / "skills" / overlay.stem / "SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text(
+            f"---\nname: {overlay.stem}\n---\n\n"
+            f"{skill_installer.OVERLAY_MARKER}\n"
+            f"{overlay.read_text(encoding='utf-8-sig').strip()}\n",
+            encoding="utf-8",
+        )
+    for index in range(manifest["minimumInstalledSkills"] - len(manifest["canonicalSkills"])):
+        name = f"base-skill-{index}"
+        skill = package_dir / "skills" / name / "SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+    (package_dir / "skills" / skill_installer.STATE_FILE).write_text(
+        json.dumps({"skills": sorted(
+            path.parent.name for path in (package_dir / "skills").glob("*/SKILL.md")
+        )}) + "\n", encoding="utf-8",
+    )
+    (root / "scaffold-plan.json").write_text(json.dumps({
+        "agentName": "sample-agent", "displayName": "Sample Agent",
+        "namespace": "SampleAgent", "role": "同僚", "personality": "頼れる態度",
+        "implementationMode": "full", "blocks": list(scaffold.ALL_BLOCKS),
+        "hosting": "foundry-autopilot", "projectRoute": "scaffold",
+    }), encoding="utf-8")
+    return root, environment(), variables, package_dir
+
+
+class ExistingAuditTests(unittest.TestCase):
+    def test_host_preview_rejects_marker_comments_without_executable_patch_calls(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            host.write_text(
+                "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(scaffold.validate_host_patches(host))
+
+    def test_moved_project_resolves_audit_skill_root_from_environment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / "first-stage.local.json").write_text(
+                json.dumps({"skillRoot": "C:/missing/old-machine/skill"}), encoding="utf-8"
+            )
+            with patch.dict(
+                "os.environ",
+                {"FOUNDRY_AUTOPILOT_SKILL_ROOT": str(SCRIPTS.parent)},
+                clear=True,
+            ):
+                self.assertEqual(audit.root_from_target(target), SCRIPTS.parent)
+
+    def test_existing_apply_plan_persists_the_current_skill_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            (target / "first-stage.local.json").write_text(
+                json.dumps({"skillRoot": "C:/missing/old-machine/skill"}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                audit, "preview_host_file",
+                return_value=(package / "host_agent_server.py").read_bytes(),
+            ):
+                pairs = audit.managed_pairs(
+                    target, package, SCRIPTS.parent, variables, scaffold
+                )
+            local = json.loads(
+                pairs["first-stage.local.json"]["content"].decode("utf-8")
+            )
+        self.assertEqual(
+            local["skillRoot"], str(SCRIPTS.parent.resolve())
+        )
+
+    def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 19)
+        self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
+        self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
+        self.assertIn("create_presentation_from_conversation", manifest["managedPromptSection"])
+        self.assertIn("record_feedback", manifest["managedPromptSection"])
+        package_files = {
+            path.name
+            for path in (
+                SCRIPTS.parent / "templates" / "foundry-autopilot" / "__PKG__"
+            ).iterdir()
+            if path.is_file()
+        }
+        self.assertEqual(set(manifest["managedPackageFiles"]), package_files)
+
+    def test_clean_existing_project_has_no_static_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            result = audit.audit_static(target, env, variables, package, SCRIPTS.parent, scaffold)
+        self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["hostPreview"]["supported"])
+        self.assertTrue(result["hostPreview"]["currentHash"])
+        self.assertTrue(result["hostPreview"]["expectedHash"])
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(all(result["capabilityChecks"].values()))
+
+    def test_scaffold_records_a_managed_baseline_for_future_safe_upgrades(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target, _env, _variables, package = setup_clean_target(Path(temporary))
+            plan = scaffold.build_plan({
+                **decisions(),
+                "hosting": "foundry-autopilot",
+                "projectRoute": "scaffold",
+                "implementationMode": "full",
+                "preset": "full",
+            }, target)
+            files = scaffold.write_managed_file_manifest(plan)
+            recorded = audit.load_json(target / scaffold.MANAGED_FILE_MANIFEST)
+            expected_hash = audit.file_hash(package / "teammate_agent.py")
+        self.assertIn("src/sample/teammate_agent.py", files)
+        self.assertEqual(
+            recorded["files"]["src/sample/teammate_agent.py"],
+            expected_hash,
+        )
+
+    def test_missing_managed_file_is_a_safe_existing_project_addition(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            missing = package / "feedback_intake.py"
+            missing.unlink()
+            result = audit.audit_static(target, env, variables, package, SCRIPTS.parent, scaffold)
+        action = next(item for item in result["actions"] if item["path"].endswith("feedback_intake.py"))
+        self.assertEqual(action["kind"], "add")
+        self.assertTrue(action["safe"])
+
+    def test_tooling_manifest_merges_custom_servers_but_flags_stale_managed_server(self):
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        template = (
+            SCRIPTS.parent / "templates" / "foundry-autopilot" / "__PKG__"
+            / "ToolingManifest.json"
+        ).read_bytes()
+        desired = json.loads(template)
+        custom = {
+            "mcpServers": [
+                *desired["mcpServers"][:6],
+                {"mcpServerName": "custom-server", "url": "https://example.com/mcp"},
+            ]
+        }
+        merged_bytes, safe = audit.merge_tooling_manifest(
+            json.dumps(custom).encode(), template
+        )
+        merged = json.loads(merged_bytes)
+        self.assertTrue(safe)
+        self.assertIn("custom-server", {
+            item["mcpServerName"] for item in merged["mcpServers"]
+        })
+        self.assertIn("workiq", {
+            item["mcpServerName"] for item in merged["mcpServers"]
+        })
+
+        stale = dict(custom)
+        stale["mcpServers"] = [
+            *custom["mcpServers"],
+            {"mcpServerName": "workiq", "allowedTools": ["ask"]},
+        ]
+        _, safe = audit.merge_tooling_manifest(json.dumps(stale).encode(), template)
+        self.assertFalse(safe)
+
+    def test_prompt_and_requirements_are_content_checked_and_deduplicated(self):
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        prompt = b"Custom introduction\n" + manifest["managedPromptSection"].encode()
+        stale = prompt.replace(b"record_feedback", b"old_feedback_tool")
+        updated = audit.merge_managed_prompt(stale, manifest)
+        self.assertIn(b"Custom introduction", updated)
+        self.assertIn(b"record_feedback", updated)
+        self.assertNotIn(b"old_feedback_tool", updated)
+
+        current = (
+            "python-pptx>=0.6.21\nPillow>=9.0\n"
+            "Pillow>=10.0.0\nCUSTOM-EXTRA>=1\n"
+        ).encode()
+        reconciled, safe = audit.reconcile_requirements(
+            current, ["Pillow>=10.0.0", "python-pptx>=1.0.2"]
+        )
+        self.assertFalse(safe)
+        lines = reconciled.decode().splitlines()
+        self.assertEqual(lines.count("Pillow>=10.0.0"), 1)
+        self.assertEqual(lines.count("python-pptx>=1.0.2"), 1)
+        self.assertIn("CUSTOM-EXTRA>=1", lines)
+
+    def test_host_patch_content_changes_are_bound_to_the_existing_plan_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            host = package / "host_agent_server.py"
+            with patch.object(
+                audit, "preview_host_file", return_value=b"# patched host\n"
+            ):
+                first = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+            host.write_text("# materially different host\n", encoding="utf-8")
+            with patch.object(
+                audit, "preview_host_file", return_value=b"# patched host\n"
+            ):
+                second = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+        relative = host.relative_to(target).as_posix()
+        self.assertIn(relative, {action["path"] for action in first["actions"]})
+        self.assertIn(relative, first["conflicts"])
+        baseline = {"measured": True, "status": "passed", "returnCode": 0}
+        self.assertNotEqual(
+            audit.build_plan(first, baseline, target)["planHash"],
+            audit.build_plan(second, baseline, target)["planHash"],
+        )
+
+    def test_apply_rechecks_the_exact_host_hash_before_any_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            plan = audit.build_plan(
+                static,
+                {"measured": True, "status": "passed", "returnCode": 0},
+                target,
+            )
+            host = package / "host_agent_server.py"
+            host.write_text(
+                host.read_text(encoding="utf-8") + "\n# changed later\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "changed after"):
+                audit.apply_plan(
+                    target,
+                    target / ".env",
+                    SCRIPTS.parent,
+                    scaffold,
+                    plan,
+                    allow_managed_overwrite=True,
+                    decisions_path=None,
+                )
+
+    def test_unsupported_host_anchor_is_an_explicit_conflict_not_an_apply_opportunity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            with patch.object(
+                audit,
+                "preview_host_file",
+                side_effect=ValueError("unsupported anchor"),
+            ):
+                static = audit.audit_static(
+                    target, env, variables, package, SCRIPTS.parent, scaffold
+                )
+        unsupported, = [
+            action for action in static["actions"]
+            if action["kind"] == "unsupported-preview"
+        ]
+        self.assertFalse(unsupported["safe"])
+        self.assertIn(unsupported["path"], static["conflicts"])
+
+    def test_bounded_managed_prompt_preserves_custom_suffix(self):
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        current = (
+            b"Custom introduction\n\n"
+            + manifest["managedPromptSection"].encode()
+            + b"\n## Project-specific rule\nKeep this after the managed section.\n"
+        )
+        updated, safe = audit.merge_managed_prompt_status(current, manifest)
+        self.assertTrue(safe)
+        self.assertIn(b"Keep this after the managed section.", updated)
+        self.assertEqual(
+            updated.count(
+                b"<!-- foundry-autopilot-managed-capabilities -->"
+            ),
+            1,
+        )
+        old_unbounded = (
+            b"Custom prefix\n"
+            + manifest["managedPromptMarker"].encode()
+            + b"\nCustom instruction that has no end marker\n"
+        )
+        _, safe = audit.merge_managed_prompt_status(old_unbounded, manifest)
+        self.assertFalse(safe)
+
+    def test_existing_incomplete_skill_directory_requires_backup_approval(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            skill_dir = package / "skills" / "feedback-intake"
+            (skill_dir / "SKILL.md").unlink()
+            (skill_dir / "custom-note.txt").write_text("keep me", encoding="utf-8")
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            self.assertIn(skill_dir.relative_to(target).as_posix(), static["conflicts"])
+            self.assertFalse(static["capabilityChecks"]["canonical-skills"])
+            plan = audit.build_plan(
+                static, {"measured": True, "status": "failed", "returnCode": 2}, target
+            )
+            with (
+                patch.object(audit.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=0, stdout="", stderr=""
+                )),
+                patch.object(scaffold, "patch_acknowledgement", return_value=True),
+                patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_work_iq_context", return_value=True),
+                patch.object(scaffold, "patch_turn_handling", return_value=True),
+                patch.object(scaffold, "patch_schedule_routes", return_value=True),
+                patch.object(scaffold, "patch_silent_email", return_value=True),
+                patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
+            ):
+                with self.assertRaisesRegex(ValueError, "customized"):
+                    audit.apply_plan(
+                        target, target / ".env", SCRIPTS.parent, scaffold, plan,
+                        allow_managed_overwrite=False, decisions_path=None,
+                    )
+                applied = audit.apply_plan(
+                    target, target / ".env", SCRIPTS.parent, scaffold, plan,
+                    allow_managed_overwrite=True, decisions_path=None,
+                )
+            backed = (
+                Path(applied["backupRoot"])
+                / "src/sample/skills/feedback-intake/custom-note.txt"
+            )
+            self.assertEqual(backed.read_text(encoding="utf-8"), "keep me")
+
+    def test_old_main_layout_gains_missing_runtime_module_and_work_iq_tooling(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            (package / "teams_notice.py").unlink()
+            custom = {
+                "mcpServers": [{
+                    "mcpServerName": "custom-server",
+                    "url": "https://custom.example/mcp",
+                }]
+            }
+            (package / "ToolingManifest.json").write_text(
+                json.dumps(custom), encoding="utf-8"
+            )
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            self.assertNotIn("src/sample/teams_notice.py", static["conflicts"])
+            self.assertNotIn("src/sample/ToolingManifest.json", static["conflicts"])
+            plan = audit.build_plan(
+                static, {"measured": True, "status": "failed", "returnCode": 2}, target
+            )
+            with (
+                patch.object(scaffold, "patch_acknowledgement", return_value=True),
+                patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_work_iq_context", return_value=True),
+                patch.object(scaffold, "patch_turn_handling", return_value=True),
+                patch.object(scaffold, "patch_schedule_routes", return_value=True),
+                patch.object(scaffold, "patch_silent_email", return_value=True),
+                patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
+            ):
+                applied = audit.apply_plan(
+                    target, target / ".env", SCRIPTS.parent, scaffold, plan,
+                    allow_managed_overwrite=False, decisions_path=None,
+                )
+            tooling = audit.load_json(package / "ToolingManifest.json")
+            names = {item["mcpServerName"] for item in tooling["mcpServers"]}
+            self.assertTrue({"custom-server", "workiq", "dataverse"} <= names)
+            self.assertTrue((package / "teams_notice.py").is_file())
+            self.assertEqual(
+                applied["postApply"]["status"], "ready",
+                json.dumps(applied["postApply"], ensure_ascii=False, indent=2),
+            )
+            compile(
+                (package / "teams_notice.py").read_text(encoding="utf-8"),
+                "teams_notice.py",
+                "exec",
+            )
+            teammate_tree = ast.parse(
+                (package / "teammate_agent.py").read_text(encoding="utf-8")
+            )
+            relative_imports = {
+                node.module for node in ast.walk(teammate_tree)
+                if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module
+            }
+            managed_stems = {
+                Path(name).stem
+                for name in scaffold.capability_manifest(
+                    SCRIPTS.parent
+                )["managedPackageFiles"]
+                if Path(name).suffix == ".py"
+            }
+            self.assertIn("teams_notice", relative_imports)
+            self.assertTrue((relative_imports & managed_stems) <= {
+                path.stem for path in package.glob("*.py")
+            })
+
+    def test_customized_existing_file_requires_explicit_overwrite_and_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            teammate = package / "teammate_agent.py"
+            teammate.write_text(teammate.read_text(encoding="utf-8") + "\n# custom\n", encoding="utf-8")
+            static = audit.audit_static(target, env, variables, package, SCRIPTS.parent, scaffold)
+            self.assertIn("src/sample/teammate_agent.py", static["conflicts"])
+            plan = audit.build_plan(
+                static, {"measured": True, "status": "failed", "returnCode": 2}, target
+            )
+            with (
+                patch.object(audit.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=0, stdout="", stderr=""
+                )),
+                patch.object(scaffold, "patch_acknowledgement", return_value=True),
+                patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_work_iq_context", return_value=True),
+                patch.object(scaffold, "patch_turn_handling", return_value=True),
+                patch.object(scaffold, "patch_schedule_routes", return_value=True),
+                patch.object(scaffold, "patch_silent_email", return_value=True),
+            ):
+                with self.assertRaisesRegex(ValueError, "customized"):
+                    audit.apply_plan(
+                        target, target / ".env", SCRIPTS.parent, scaffold, plan,
+                        allow_managed_overwrite=False, decisions_path=None,
+                    )
+                applied = audit.apply_plan(
+                    target, target / ".env", SCRIPTS.parent, scaffold, plan,
+                    allow_managed_overwrite=True, decisions_path=None,
+                )
+            self.assertIn("src/sample/teammate_agent.py", applied["changed"])
+            self.assertTrue(any(Path(applied["backupRoot"]).rglob("teammate_agent.py")))
+
+    def test_plan_hash_is_stable_for_the_same_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            static = {"status": "gaps-found", "actions": [{"path": "a.py"}]}
+            baseline = {"measured": True, "status": "failed", "returnCode": 2}
+            self.assertEqual(
+                audit.build_plan(static, baseline, target)["planHash"],
+                audit.build_plan(static, baseline, target)["planHash"],
+            )
+
+    def test_e2e_always_uses_the_current_canonical_runner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            stale_runner = target / "scripts" / "test_first_stage.py"
+            stale_runner.parent.mkdir(parents=True)
+            stale_runner.write_text("# stale\n", encoding="utf-8")
+            with patch.object(audit.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout="", stderr=""
+            )) as execute:
+                audit.run_e2e(target, target / ".env", SCRIPTS.parent)
+            command = execute.call_args.args[0]
+            self.assertEqual(
+                Path(command[1]).resolve(),
+                (SCRIPTS / "test_first_stage.py").resolve(),
+            )
+
+    def test_existing_container_deploy_uses_process_scoped_execution_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            deploy = target / "deploy.ps1"
+            deploy.write_text("# reviewed plan\n", encoding="utf-8")
+            with patch.object(audit.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0
+            )) as execute:
+                audit.deploy_existing_container(
+                    target, deploy, {"AGENT_NAME": "sample"}, SCRIPTS.parent
+                )
+            command = execute.call_args.args[0]
+            self.assertIn("-ExecutionPolicy", command)
+            self.assertEqual(command[command.index("-ExecutionPolicy") + 1], "Bypass")
+            self.assertEqual(
+                execute.call_args.kwargs["env"]["FOUNDRY_AUTOPILOT_SKILL_ROOT"],
+                str(SCRIPTS.parent),
+            )
+
+    def test_post_e2e_requires_apply_and_runs_after_an_apply_only_update(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            static["skillInstallerCheck"] = SKILL_CHECK
+            static["capabilityChecks"]["skill-installer-check"] = True
+            baseline = {"measured": True, "status": "passed", "returnCode": 0}
+            plan = audit.build_plan(static, baseline, target)
+            audit.write_report(target, plan)
+
+            with (
+                patch.object(sys, "argv", [
+                    "audit_existing_autopilot.py", "--target", str(target),
+                    "--env", str(target / ".env"), "--post-e2e",
+                ]),
+                patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
+                patch.object(audit, "root_from_target", return_value=SCRIPTS.parent),
+            ):
+                self.assertEqual(audit.main(), 2)
+
+            with (
+                patch.object(sys, "argv", [
+                    "audit_existing_autopilot.py", "--target", str(target),
+                    "--env", str(target / ".env"), "--apply",
+                    "--expected-plan-hash", plan["planHash"], "--post-e2e",
+                ]),
+                patch.object(audit, "apply_plan", return_value={
+                    "changed": ["deploy.ps1"],
+                    "backupRoot": "",
+                    "postApply": {"status": "ready"},
+                }),
+                patch.object(audit, "run_e2e", return_value={
+                    "measured": True, "status": "passed", "returnCode": 0,
+                }) as post_e2e,
+                patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
+                patch.object(audit, "root_from_target", return_value=SCRIPTS.parent),
+            ):
+                self.assertEqual(audit.main(), 0)
+            post_e2e.assert_called_once()
+
+    def test_apply_rejects_a_plan_hash_that_does_not_match_the_saved_or_live_plan(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(Path(temporary))
+            static = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            static["skillInstallerCheck"] = SKILL_CHECK
+            static["capabilityChecks"]["skill-installer-check"] = True
+            plan = audit.build_plan(
+                static, {"measured": True, "status": "passed", "returnCode": 0}, target
+            )
+            audit.write_report(target, plan)
+            with (
+                patch.object(sys, "argv", [
+                    "audit_existing_autopilot.py", "--target", str(target),
+                    "--env", str(target / ".env"), "--apply",
+                    "--expected-plan-hash", "wrong-plan-hash",
+                ]),
+                patch.object(audit, "apply_plan") as apply,
+                patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
+            ):
+                self.assertEqual(audit.main(), 2)
+            apply.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

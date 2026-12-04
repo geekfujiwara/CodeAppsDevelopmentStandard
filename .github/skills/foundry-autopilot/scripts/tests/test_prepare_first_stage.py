@@ -6,12 +6,14 @@ import base64
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import importlib.util
+import gc
 import io
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import uuid
@@ -407,6 +409,37 @@ class DiscoveryTests(unittest.TestCase):
         self.data[stage.ARM + MODEL_ID + "/models"]["value"][0]["model"]["lifecycleStatus"] = "Deprecated"
         self.assertEqual(self.discover()["values"]["AZURE_OPENAI_DEPLOYMENT"], "brain")
 
+    def test_existing_account_level_model_alias_is_reused_when_pinned(self):
+        self.no_existing_model()
+        self.config["AZURE_OPENAI_DEPLOYMENT"] = "brain-alias"
+        self.data[OPENAI_ENDPOINT + "/openai/v1/models"] = {
+            "data": [{
+                "id": "brain-alias",
+                "status": "succeeded",
+                "capabilities": {"inference": True, "chat_completion": True},
+            }]
+        }
+
+        result = self.discover()
+
+        self.assertEqual(result["values"]["AZURE_OPENAI_DEPLOYMENT"], "brain-alias")
+        self.assertEqual(result["values"]["EVALUATION_JUDGE_DEPLOYMENT"], "brain-alias")
+        self.assertEqual(result["values"]["COPILOT_MODEL_ENDPOINT"], OPENAI_ENDPOINT)
+        self.assertIsNone(result["model_deployment"])
+
+    def test_account_level_model_alias_must_be_chat_capable(self):
+        self.no_existing_model()
+        self.config["AZURE_OPENAI_DEPLOYMENT"] = "brain-alias"
+        self.data[OPENAI_ENDPOINT + "/openai/v1/models"] = {
+            "data": [{
+                "id": "brain-alias",
+                "status": "succeeded",
+                "capabilities": {"inference": True, "embeddings": True},
+            }]
+        }
+
+        self.assertEqual(self.discover()["status"], "model-selection-required")
+
     def test_multiple_chat_models_require_endpoint_or_deployment_pin(self):
         self.data[stage.ARM + MODEL_ID + "/deployments"]["value"].append(deployment("another"))
         with self.assertRaisesRegex(stage.ContextError, "another"):
@@ -648,7 +681,17 @@ class FileAndCliTests(unittest.TestCase):
         self.directory = Path.cwd() / (".first-stage-tests-" + uuid.uuid4().hex)
         self.directory.mkdir()
         self.path = self.directory / ".env"
-        self.addCleanup(shutil.rmtree, self.directory)
+        self.addCleanup(self.remove_directory)
+
+    def remove_directory(self):
+        gc.collect()
+        for _attempt in range(10):
+            try:
+                shutil.rmtree(self.directory)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        shutil.rmtree(self.directory)
 
     def write(self, text):
         self.path.write_text(text, encoding="utf-8")

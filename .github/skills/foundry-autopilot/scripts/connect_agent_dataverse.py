@@ -39,7 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scrip
 import auth_helper  # noqa: E402
 
 BAP = "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments"
-BASE_ROLES = ("Basic User", "Agent 365 Tools Role")
+BASIC_USER_ROLE_TEMPLATE_ID = "236750cd-45ae-4939-ab12-b24b920ced93"
+TOOLS_ROLE = "Agent 365 Tools Role"
 SEARCH_PRIVILEGE = "prvReadDVTableSearch"
 
 
@@ -109,6 +110,22 @@ def add_user(env_id: str, agent_user_id: str) -> None:
     )
     if not response.ok:
         raise RuntimeError(f"addUser returned {response.status_code}: {response.text[:400]}")
+
+
+def roles_to_assign(dv: Dataverse, business_unit: str, reader: str) -> list[dict]:
+    filters = [("Basic User", f"_roletemplateid_value eq {BASIC_USER_ROLE_TEMPLATE_ID}")]
+    for name in (TOOLS_ROLE, reader):
+        escaped = name.replace("'", "''")
+        filters.append((name, f"name eq '{escaped}'"))
+    roles = []
+    for label, criterion in filters:
+        rows = dv.get_all(
+            f"roles?$select=roleid,name&$filter=_businessunitid_value eq {business_unit} and {criterion}"
+        )
+        if len(rows) != 1:
+            raise RuntimeError(f"Expected one '{label}' role in the root business unit; found {len(rows)}.")
+        roles.append(rows[0])
+    return roles
 
 
 def ensure_read_role(dv: Dataverse, name: str, prefixes: list[str], business_unit: str, check: bool) -> tuple[str | None, int]:
@@ -209,24 +226,28 @@ def main() -> int:
                 missing |= role_id is None
 
         if user:
-            assigned = {r["name"] for r in dv.get_all(
-                f"systemusers({user['systemuserid']})/systemuserroles_association?$select=name")}
-            names = [*BASE_ROLES, role_name]
-            for name in names:
-                if name in assigned:
+            assigned = {r["roleid"] for r in dv.get_all(
+                f"systemusers({user['systemuserid']})/systemuserroles_association?$select=roleid")}
+            if args.check and missing:
+                return 3
+            roles = roles_to_assign(dv, root_bu, role_name)
+            for role in roles:
+                name = role["name"]
+                if role["roleid"] in assigned:
                     continue
                 if args.check:
                     print(f"  MISSING role assignment: {name}")
                     missing = True
                     continue
-                roles = dv.get_all(f"roles?$select=roleid&$filter=name eq '{name}' and _businessunitid_value eq {root_bu}")
-                if not roles:
-                    raise RuntimeError(f"role '{name}' does not exist in the root business unit")
                 dv.post(f"systemusers({user['systemuserid']})/systemuserroles_association/$ref",
-                        {"@odata.id": f"{dv.api}/roles({roles[0]['roleid']})"})
+                        {"@odata.id": f"{dv.api}/roles({role['roleid']})"})
                 print(f"  + role assigned: {name}")
             if not missing:
-                print(f"  OK roles: {', '.join(names)}")
+                verified = {r["roleid"] for r in dv.get_all(
+                    f"systemusers({user['systemuserid']})/systemuserroles_association?$select=roleid")}
+                if not {role["roleid"] for role in roles} <= verified:
+                    raise RuntimeError("The user's role assignments did not verify after setup.")
+                print(f"  OK roles: {', '.join(role['name'] for role in roles)}")
     except (RuntimeError, requests.HTTPError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

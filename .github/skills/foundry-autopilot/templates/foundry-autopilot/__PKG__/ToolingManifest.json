@@ -37,6 +37,28 @@
 			"audience": "ea9ffc3e-8a23-4a7d-836d-234d7c7565c1"
 		},
 		{
+			"mcpServerName": "workiq",
+			"url": "https://workiq.svc.cloud.microsoft/mcp",
+			"scope": "WorkIQAgent.Ask WorkIQ.Read WorkIQ.Act",
+			"tokenScope": "api://workiq.svc.cloud.microsoft/.default",
+			"allowedTools": [
+				"ask",
+				"call_function",
+				"create_entity",
+				"delete_entity",
+				"discover",
+				"do_action",
+				"fetch",
+				"fetch_blob",
+				"get_schema",
+				"list_agents",
+				"retrieve",
+				"search_paths",
+				"update_entity"
+			],
+			"requiresToken": true
+		},
+		{
 			"mcpServerName": "dataverse",
 			"url": "{DATAVERSE_URL}/api/mcp",
 			"scope": "mcp.tools",

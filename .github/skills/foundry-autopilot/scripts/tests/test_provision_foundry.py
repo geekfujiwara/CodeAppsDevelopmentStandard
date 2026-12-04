@@ -4,6 +4,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -119,8 +120,11 @@ class ProvisionFoundryTests(unittest.TestCase):
         roles = [item for item in template["resources"]
                  if item["type"] == "Microsoft.Authorization/roleAssignments"]
         self.assertEqual(len(roles), 4)
-        self.assertEqual(len(template["variables"]["monitoringRoles"]), 3)
-        self.assertIn("a97b65f3-24c7-4388-baec-2e87135dc908", json.dumps(roles))
+        self.assertEqual(len(template["variables"]["monitoringRoles"]), 4)
+        self.assertIn("acdd72a7-3385-48ef-bd42-f606fba81ae7",
+                      template["variables"]["monitoringRoles"])
+        self.assertIn("[parameters('ownerRoleDefinitionId')]", json.dumps(roles))
+        self.assertNotIn("a97b65f3-24c7-4388-baec-2e87135dc908", json.dumps(roles))
         self.assertNotIn("listKeys", json.dumps(template))
 
     def test_owned_foundation_can_be_redeployed_without_new_names(self):
@@ -264,7 +268,11 @@ class ProvisionFoundryTests(unittest.TestCase):
             env = Path(directory) / ".env"
             env.write_text("# preserved\nUNRELATED_SECRET=never-log-this\n", encoding="utf-8")
             output = io.StringIO()
-            with patch.object(infra, "standard_auth", auth), redirect_stdout(output):
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(infra, "standard_auth", auth),
+                redirect_stdout(output),
+            ):
                 self.assertEqual(infra.main(["--env", str(env), "--agent-name", "sample-colleague",
                                              "--resource-group-mode", "new", "--execute"]), 0)
             self.assertIn("UNRELATED_SECRET=never-log-this", env.read_text())

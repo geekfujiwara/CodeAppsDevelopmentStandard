@@ -17,12 +17,13 @@ import json
 import logging
 import re
 import uuid
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
 from copilot import CopilotClient, PermissionHandler, ProviderConfig, SessionEventType
 
 from .model_provider import build_provider_options, build_system_message, build_tool_filters
-from .untrusted_content import UntrustedContent, guard_tool_use, is_trusted
+from .untrusted_content import UntrustedContent, guard_tool_use, guard_work_iq_write, is_trusted
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,11 @@ class CopilotBrain:
         self._provider_type = provider_type
         self._model_endpoint = model_endpoint
         self._skill_directories = [str(path) for path in skill_directories]
+        self._known_skills = sorted({
+            skill.parent.name
+            for directory in self._skill_directories
+            for skill in Path(directory).glob("*/SKILL.md")
+        })
         self._custom_tools = list(custom_tools)
         self._turn_timeout_seconds = turn_timeout_seconds
         self._client: CopilotClient | None = None
@@ -92,11 +98,14 @@ class CopilotBrain:
         # which would otherwise deadlock waiting for idle.
         self._lock = asyncio.Lock()
         self.last_tool_calls: list[str] = []
+        self.last_tool_success: list[bool | None] = []
         # Summed per turn from assistant.usage; one turn makes several model calls.
         self.last_usage: dict[str, Any] = {}
         # Read by the hooks at call time, so a new fence per turn needs no new session.
         self._fence = UntrustedContent()
         self._channel = ""
+        self._calendar_work_iq_verified = False
+        self._user_message = ""
 
     async def close(self) -> None:
         for session, _ in self._sessions.values():
@@ -125,18 +134,23 @@ class CopilotBrain:
         channel: str = "",
         attachments: list[dict[str, Any]] | None = None,
         external: Sequence[tuple[str, str]] = (),
+        tool_revision: str = "",
     ) -> str:
         async with self._lock:
             self._fence = UntrustedContent()
             self._channel = channel
+            self._calendar_work_iq_verified = False
+            self._user_message = message
             session = await self._session_for(
                 conversation_id=conversation_id,
                 instructions=instructions,
                 bearer_token=bearer_token,
                 mcp_servers=mcp_servers,
                 tools=tools,
+                tool_revision=tool_revision,
             )
             self.last_tool_calls = []
+            self.last_tool_success = []
             self.last_usage = {}
             prompt = self._fence.frame(message)
             # Text from outside (a mail body) goes after the request, inside this turn's fence.
@@ -168,6 +182,7 @@ class CopilotBrain:
         bearer_token: str,
         mcp_servers: dict[str, dict[str, Any]],
         tools: Sequence[Any] = (),
+        tool_revision: str = "",
     ):
         if self._client is None:
             self._client = CopilotClient()
@@ -196,6 +211,7 @@ class CopilotBrain:
             hooks={
                 "on_pre_tool_use": self._pre_tool_use,
                 "on_post_tool_use": self._post_tool_use,
+                "on_post_tool_use_failure": self._post_tool_use_failure,
             },
             streaming=False,
         )
@@ -210,6 +226,7 @@ class CopilotBrain:
             instructions,
             mcp_servers,
             [getattr(tool, "name", "") for tool in custom_tools],
+            tool_revision,
         )
         cached = self._sessions.get(conversation_id)
         if cached is not None and cached[1] == fingerprint:
@@ -240,7 +257,40 @@ class CopilotBrain:
 
     async def _pre_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
-        reason = guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
+        from .calendar_writes import calendar_write_recovery_tool
+
+        recovery_tool = calendar_write_recovery_tool(tool_name, data.get("toolArgs"))
+        if recovery_tool and self._channel.casefold().startswith("msteams"):
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"Use {recovery_tool} for approved calendar writes. That deterministic tool attempts "
+                    "the same Work IQ operation first and handles a definite policy denial in the same call."
+                ),
+            }
+        if tool_name.casefold() == "skill":
+            markers = re.findall(
+                r"\baccept-[0-9a-f]{32}-[a-z][a-z0-9-]{0,40}\b", self._user_message
+            )
+            marker = markers[-1] if markers else ""
+            serialized = json.dumps(data.get("toolArgs") or {}, ensure_ascii=False, default=str)
+            matches = [name for name in self._known_skills
+                       if re.search(rf"(?<![a-z0-9-]){re.escape(name)}(?![a-z0-9-])", serialized)]
+            if marker:
+                logger.info(
+                    "Skill execution evidence: %s skill=%s",
+                    marker, matches[0] if len(matches) == 1 else "unresolved",
+                )
+        if (tool_name.casefold() == "get_calendar_availability"
+                and self._calendar_work_iq_verified):
+            logger.info("Calendar Graph fallback denied because Work IQ already verified the read.")
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Work IQ Ask already completed this calendar availability read.",
+            }
+        reason = guard_work_iq_write(
+            tool_name, data.get("toolArgs"), message=self._user_message, channel=self._channel
+        ) or guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
         if reason is None:
             return None
         logger.warning("Tool call %s refused by guard (channel=%s)", tool_name, self._channel)
@@ -248,10 +298,23 @@ class CopilotBrain:
 
     async def _post_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
+        if work_iq_ask_verified(tool_name, data.get("toolResult"), data.get("toolArgs")):
+            self._calendar_work_iq_verified = True
         if is_trusted(tool_name):
             return None
         logger.info("Fenced output of %s", tool_name)
         return {"modifiedResult": self._fence.wrap_tool_result(tool_name, data.get("toolResult"))}
+
+    async def _post_tool_use_failure(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
+        guidance = work_iq_fallback_guidance(
+            data.get("toolName", ""), data.get("toolArgs"), data.get("error", "")
+        )
+        logger.info(
+            "Tool failure recovery: tool=%s fallback=%s",
+            data.get("toolName", ""),
+            "required" if guidance else "none",
+        )
+        return {"additionalContext": guidance} if guidance else None
 
     async def _run_turn(
         self,
@@ -270,6 +333,7 @@ class CopilotBrain:
 
         unsubscribe = session.on(_on_event)
         answer = ""
+        pending_tools: dict[str, int] = {}
         try:
             await session.send(message, attachments=attachments or None)
             while True:
@@ -281,9 +345,15 @@ class CopilotBrain:
                     await reporter.send(getattr(event.data, "intent", "") or "")
                 elif event.type == SessionEventType.TOOL_EXECUTION_START:
                     name = getattr(event.data, "tool_name", "") or "(unknown)"
+                    pending_tools[event.data.tool_call_id] = len(self.last_tool_calls)
                     self.last_tool_calls.append(name)
+                    self.last_tool_success.append(None)
                     logger.info("Copilot SDK tool: %s", name)
                     await reporter.send(_describe_tool_call(event.data))
+                elif event.type == SessionEventType.TOOL_EXECUTION_COMPLETE:
+                    index = pending_tools.pop(event.data.tool_call_id, None)
+                    if index is not None:
+                        self.last_tool_success[index] = event.data.success
                 elif event.type == SessionEventType.ASSISTANT_USAGE:
                     _add_usage(self.last_usage, event.data)
                 elif event.type in (SessionEventType.SESSION_IDLE, SessionEventType.ASSISTANT_IDLE):
@@ -298,6 +368,10 @@ class CopilotBrain:
             except Exception:  # noqa: BLE001 - best effort
                 pass
         return answer.strip()
+
+    @property
+    def calendar_work_iq_verified(self) -> bool:
+        return self._calendar_work_iq_verified
 
 
 class _ProgressReporter:
@@ -396,6 +470,92 @@ def _add_usage(total: dict[str, Any], data: Any) -> None:
         total[key] = total.get(key, 0) + int(getattr(data, key, 0) or 0)
 
 
+def responses_mcp_tool(server: dict[str, Any], bearer: str | None) -> dict[str, Any] | None:
+    name = server.get("mcpServerName") or server.get("name") or ""
+    url = server.get("url", "")
+    if not url or (not bearer and server.get("requiresToken") is True):
+        return None
+    tool: dict[str, Any] = {
+        "type": "mcp",
+        "server_label": name,
+        "server_url": url,
+        "server_description": f"MCP server: {name}",
+        "require_approval": "never",
+    }
+    if isinstance(server.get("allowedTools"), list):
+        tool["allowed_tools"] = list(server["allowedTools"])
+    if bearer:
+        tool["headers"] = {"Authorization": f"Bearer {bearer}"}
+    return tool
+
+
+def work_iq_ask_verified(tool_name: str, result: Any, arguments: Any = None) -> bool:
+    name = tool_name.casefold().replace("_", "-")
+    if "workiq" not in name or not name.endswith("-ask") or result is None:
+        return False
+    if isinstance(result, dict) and (
+        result.get("isError") is True
+        or isinstance(result.get("error"), (str, dict))
+    ):
+        return False
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    if not text.strip():
+        return False
+    denial = (
+        "access denied", "not authorized", "unauthorized", "forbidden",
+        "consent required", "consentneeded", "no-caller-context",
+        "policy blocked", "workiq policy", "aadsts",
+        "could not determine", "could not verify", "couldn't verify", "could not access",
+        "unable to determine", "unable to verify", "未確認", "確認できず", "確認できません",
+        "取得できず", "取得できません",
+    )
+    folded = text.casefold()
+    if any(item in folded for item in denial):
+        return False
+    question = arguments.get("question", "") if isinstance(arguments, dict) else ""
+    required_hours = {
+        value[:2] for value in re.findall(r"(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)", question)
+    }
+    return not required_hours or all(re.search(rf"(?<!\d){hour}:[0-5]\d", text) for hour in required_hours)
+
+
+def work_iq_fallback_guidance(tool_name: str, arguments: Any, error: str) -> str | None:
+    name = (tool_name or "").casefold()
+    failure = (error or "").casefold()
+    if not any(term in failure for term in (
+        "policy", "forbidden", "access denied", "denied", "403", "consent", "unauthorized",
+        "blocked", "not allowed", "not permitted", "permission", "disallowed",
+    )):
+        return None
+    args = arguments if isinstance(arguments, dict) else {}
+    path = " ".join(str(args.get(key) or "") for key in (
+        "parentUrl", "entityUrl", "actionUrl", "question",
+    )).casefold()
+    known_work_iq_path = any(value in path for value in (
+        "/me/calendar", "/me/events", "/me/sendmail", "/me/messages", "/me/chats",
+    ))
+    if "workiq" not in name and not known_work_iq_path:
+        return None
+    if "/me/calendar" in path or "/me/events" in path or "/users/" in path and "calendar" in path:
+        return (
+            "Work IQ was blocked by M365 policy after the caller's explicit approval. "
+            "Use the same approved event values with the corresponding mcp_CalendarTools "
+            "create/list/update/cancel tool in this turn. Do not report a final failure first, "
+            "and do not broaden the attendees or dates."
+        )
+    if "/me/sendmail" in path or "/me/messages" in path:
+        return (
+            "Work IQ was blocked by M365 policy after the caller approved the mail operation. "
+            "Use the corresponding mcp_MailTools operation with the exact same recipients and body."
+        )
+    if "/me/chats" in path:
+        return (
+            "Work IQ was blocked by M365 policy. Use the corresponding mcp_TeamsServer operation "
+            "only for the same approved chat and exact message."
+        )
+    return None
+
+
 def mcp_servers_from_responses_tools(tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Reshape Responses-API ``{"type": "mcp", ...}`` tools into SDK server configs."""
     servers: dict[str, dict[str, Any]] = {}
@@ -408,6 +568,8 @@ def mcp_servers_from_responses_tools(tools: list[dict[str, Any]]) -> dict[str, d
         server: dict[str, Any] = {"type": "http", "url": url}
         if tool.get("headers"):
             server["headers"] = tool["headers"]
+        if tool.get("allowed_tools"):
+            server["tools"] = list(tool["allowed_tools"])
         if tool.get("server_description"):
             server["display_name"] = tool["server_description"]
         servers[label] = server
@@ -425,8 +587,9 @@ def _fingerprint(
     instructions: str,
     mcp_servers: dict[str, dict[str, Any]],
     tool_names: list[str],
+    tool_revision: str = "",
 ) -> str:
     payload = json.dumps(
-        [bearer_token, instructions, mcp_servers, sorted(tool_names)], sort_keys=True, default=str
+        [bearer_token, instructions, mcp_servers, sorted(tool_names), tool_revision], sort_keys=True, default=str
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

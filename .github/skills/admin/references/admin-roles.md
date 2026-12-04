@@ -19,6 +19,7 @@
 | ユーザー有効化・無効化 | Microsoft Graph / Microsoft 365 管理センター | **User Administrator** + `User.EnableDisableAccount.All` + `User.Read.All` | [ユーザー更新](https://learn.microsoft.com/graph/api/user-update) |
 | 非アクティブ候補の棚卸 | Microsoft Graph | レポートを読める管理ロール + `AuditLog.Read.All`、Entra ID P1/P2 | [signInActivity](https://learn.microsoft.com/graph/api/resources/signinactivity) |
 | Copilot エージェントの公開・配布 | Microsoft 365 管理センター | **AI Administrator** | [エージェント管理](https://learn.microsoft.com/microsoft-365/admin/manage/manage-agents-integrated-apps) |
+| Work IQ MCP の availability / Tools / Policy の管理 | Microsoft 365 管理センター | **AI Administrator**（読み取りは **AI Reader / Global Reader**。Global Administrator は広い代替） | [Work IQ MCP policy governance](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)、[Work IQ access](https://learn.microsoft.com/power-platform/admin/business-applications-work-iq/manage-ai-experience-access) |
 
 ## 重要な制約
 

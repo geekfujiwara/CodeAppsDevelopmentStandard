@@ -2506,7 +2506,10 @@ Foundry deployment が無い、作成中、または別 provider 形式で、初
 
 **対処（恒久対策済み）**: `publish_foundry_autopilot.py` が主モデルを
 provider ごとの期待 format（Azure = OpenAI、Anthropic = Anthropic）で検証し、
-`Succeeded` でない deployment は発行前に止める。Anthropic 主モデルでは別の
+`Succeeded` でない deployment は発行前に止める。Azure OpenAI では、ARM に名前付き
+deployment が無くても account の `/openai/v1/models` に `succeeded`・chat capable な
+model alias があれば既存モデルとして利用できる。画像生成は account-level alias を許可せず、
+実 deployment を ARM で確認する。Anthropic 主モデルでは別の
 `EVAL_JUDGE_DEPLOYMENT` を必須にし、進捗通知と採点だけはその OpenAI deployment を使う。
 `model_provider.py` は provider-specific な `ProviderConfig` を組み立てる。
 
@@ -2539,6 +2542,18 @@ subscription scope に `Cognitive Services Usages Reader` を追加する。
 ロール改名中の互換は `Foundry User` → `Azure AI User` のフォールバックで処理し、
 runtime instance には project と画像 API の account の両 scope へ `Foundry User` を付ける。
 
+## 105. 第1段階の npm / CLI 出力で cp932 codec error が出る
+
+**症状**: Hub 依存の npm install までは成功しても、直後に
+`'cp932' codec can't encode character '\ufffd'` で第1段階が止まる。
+子プロセス自体の API 呼び出しは成功している場合がある。
+
+**原因**: `run_first_stage.py` が子プロセスへ `PYTHONIOENCODING=utf-8` を渡していても、
+親プロセスの stdout / stderr は Windows の cp932 のまま残り、置換文字を print できない。
+
+**対処（恒久対策済み）**: `run_first_stage.py` 起動直後に stdout / stderr を
+UTF-8 / `errors="replace"` へ再構成し、子プロセスを cp932 へ戻さない。
+
 ## 104. hosted agent の Copilot SDK で shell / edit / write が公開される（恒久対策）
 
 **症状**: MCP や画像生成以外にもローカルの `bash` / `edit` / `write` をモデルが選べ、
@@ -2550,3 +2565,279 @@ runtime instance には project と画像 API の account の両 scope へ `Foun
 **対処（恒久対策済み）**: Autopilot は `skill` と `task_complete` の安全な
 built-in、全 MCP、turn ごとの custom tools だけを `available_tools` に列挙する。
 shell / edit / write の wildcard は使わず、system message は `customize` で SDK の既定ガードを保持する。
+
+## 106. 採用後の設定がローカライズ済み Dataverse で `Basic User` を見つけられない
+
+UI 表示名はロケールにより変わる。同じロールを作り直したり、管理者ロールで代用したりしない。
+[connect_agent_dataverse.py](../scripts/connect_agent_dataverse.py) は Microsoft Learn の固定 `RoleTemplateId`
+からルート部署のロールを解決し、ユーザーへの割り当てを ID で読み戻す。
+Graph の委任同意と写真は両方とも、別の Azure CLI サインインではなく共通認証で実行する。
+
+## 107. Teams への Graph 送信は成功するのに、モデル呼び出しが `reasoning.effort` で失敗する
+
+送信の 201 とコンテナ受理の 202 では会話成功を判断しない。Application Insights の `invoke_agent` と SDK エラーを見て、
+同じモデル・同じパラメーターでプロジェクト経由とアカウント経由を比較する。
+アカウントレベルのモデルでは、一覧にあるだけではプロジェクト経由の Copilot SDK と互換とは限らない。
+検証した Foundry アカウントを `COPILOT_MODEL_ENDPOINT` に使用し、既存の Blueprint は再発行しない。
+セッションが旧 version に固定されている場合は、合成テスト専用のものだけを確実に特定し、
+業務セッションを一括削除しない。
+
+## 108. インライン画像や Markdown の装飾で、Teams と Hub の照合が誤判定になる
+
+番号付きリストやインラインの HTML タグは表示上の差分として正規化するが、識別子・時刻・内容は保持する。
+ツールの開始イベントや任意の添付は成功の証跡にならない。
+[test_first_stage.py](../scripts/test_first_stage.py) はツールの完了イベントを確認し、
+画像は同じターンの Teams メッセージから取得して実データをデコードする。
+個別結果は全体 E2E の結果に上書きしない。
+
+## 109. 組織内リンクを発行できても、受取人が OneDrive の成果物を開けない
+
+保存やリンク発行の成功は配信完了ではない。テスト担当者の委任トークンでリンクを解決してから、
+同じファイルをダウンロードし、内容と共有範囲を確認する。テストのために匿名リンクを使ったり、
+テナント全体の権限を広げたりしない。HTML 生成ツールは、会話で認証された利用者が構成済み owner と
+一致するときだけ新規ファイルに read を付ける。宛先はモデル引数から受け取らない。
+この場合は `createLink(scope=users)` と `/shares/{encoded-sharing-url}/permission/grant` で
+リンク自体に付与する。付与直後の応答に受取人が出なくても、ファイル上の permission を読み戻して
+受取人の Entra オブジェクト ID と read 権限が一致するまでは投稿しない。
+owner ID のコンテナ設定名は `TEAMMATE_OWNER_ID` とする。`AGENT_*` と `FOUNDRY_*` は予約名。
+共有リンクは文字列の一部も変更できないため、Teams では配信ツールが `createLink` の URL を直接投稿する。
+E2E はモデルの応答や Hub の URL で代用せず、そのターンにエージェント本人から届いたリンクを受取人として開く。
+
+送信側で対象者の `users` リンクを読み戻せても、受取人のテスト用 Graph クライアントから
+`shares` と `content` が 403 になる場合がある。対象者の権限は広げない。承認済みの
+[統合 Work IQ のユーザー委任接続](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を用意できるなら、
+同じ利用者として `/shares/{token}/driveItem` と `/shares/{token}?$expand=permission` を取得し、
+**同じ共有リンク**の `fetch_blob` のバイト数・実内容・共有範囲まで検証する。
+短期ダウンロード URL の取得だけでは成功ではない。URL はログにも証跡にも残さない。
+
+## 110. 既存 Teams チャットで受入テスト時だけ挨拶が二重に届く
+
+`POST /chats` を毎回実行すると、既存チャットでも Teams のイベントと `/help` の応答が重なる場合がある。
+`Acceptance.connect` で `chatType` と参加者の Entra ID 2 件を照合し、既存の 1 対 1 を再利用する。
+合格条件を「どちらか 1 件が届く」に緩めず、今回の `/help` に対する重複は検出する。
+
+## 111. 拾うべき識別子が Teams と Application Insights で一致しない
+
+会議の取り消しやメールの取り出しは、今回の印と過去に作った対象の印を同じ依頼に含める。
+`Acceptance.case` は今回の印を最初に置く。過去の印で Hub や App Insights を代用しない。
+参加者・時刻・差出人を含めた受信結果とツール実行の成功は引き続き別々に判定する。
+
+## 112. M365 管理センターの Work IQ ツール一覧に出ても、実 Teams で必要な予定確認ができない
+
+**症状**:
+
+- Work IQ の `tools/list` に `ask` / `do_action` / `create_entity` 等の全ツールが出る。
+- Entra の `WorkIQAgent.Ask` も同意済みなのに、`do_action /me/calendar/getSchedule` は
+  `403 Access denied by WorkIQ policy` になる。
+- `ask` は呼べても、確認対象の一部だけ分かり、もう一方は「未確認」になる。
+
+**原因**: Tool 一覧、Entra 同意、M365 の signed-in user 権限、tenant policy は別ゲートである。
+一覧に表示されるだけでは、path / operation が許可されたことにならない。`ask` のツール実行完了も、
+回答の必要項目まで確認できた証拠ではない。さらに Foundry の hosted-agent caller-context は、
+Teams の利用者本人の Work IQ 委任トークンとは限らない。
+
+**正常フロー**:
+
+1. M365 管理センターの **Agents → Tools → Work IQ MCP** で availability、Tools 制限、Policy を分けて読む。
+   管理変更の最小ロールは **AI Administrator**、読み取りは AI Reader / Global Reader、
+   Global Administrator は広い代替とする。
+2. 変更系 UI の request は VS Code 統合ブラウザで同じ build の正常フローを 2 回観測し、
+   target / path / method / body allowlist / read-back を固定するまで private API を送らない。
+3. agent user の権限でよい処理は、`WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` をその agent user だけに
+   `consentType=Principal` で付与し、ToolingManifest は M365 管理センターで許可した13 tools に合わせる。
+4. 空き状況は Work IQ の `fetch /me` と `do_action /me/calendar/getSchedule` の実結果から検証する。
+   `未確認`・`取得できず`・policy / consent / 403 を
+   成功扱いせず、Graph の read-only `getSchedule` フォールバックを許可する。
+5. Work IQ が必要項目を全て返したら、同じターンで Graph fallback を呼ばない。Copilot SDK hook が拒否する。
+
+**フォールバック条件**: VS Code 統合ブラウザがない、保存済み Edge プロファイルを利用できない、
+必要な M365 管理権限がない、または read-back 後も tenant policy が Work IQ を拒否する場合。
+このときだけ agent user の private 1 対 1 と内部ドメインを再確認し、イベント詳細を渡さない Graph
+`getSchedule` を使う。応答では `route=workiq` / `route=graph-fallback`、fallback 理由、
+対象 Foundry version と Hub のツール結果を分離して記録する。
+
+**恒久対策済み**:
+`grant_agent_graph_scopes.py` の `--principal-id`、
+`setup_autopilot_instance.py` の agent user 限定 Work IQ 同意、
+`responses_mcp_tool()` の token gate / 13-tool allowlist、
+`work_iq_ask_verified()` の部分回答・policy denial 判定、
+`test_first_stage.py` の Work IQ-first / fallback E2E で毎回検証する。
+
+## 113. 会話履歴を付けた後の識別子が、今回の受入ターンではなく直前ターンになる
+
+**症状**: 作成・取消・PPTX・後続 Skill の処理そのものは成功しているのに、
+`runtime_evidence()` や Skill evidence だけがタイムアウトする。
+Application Insights では前の `accept-...-workiq-calendar` 等が記録されている。
+
+**原因**: `ConversationAssets.recall()` が過去のテキストを新しい依頼より前へ付けるため、
+`re.search()` の最初の識別子が旧ターンになる。
+
+**対処（恒久対策済み）**: `acceptance_marker()` は全一致の末尾を現在の識別子として返す。
+Skill execution、Calendar evidence、`Acceptance turn completed` はこの関数か同じ末尾選択を使う。
+生成 runtime と template の両方を `test_eval_turns.py` で実行し、片方だけ `re` import や helper が欠けることも止める。
+
+## 114. Work IQ の `create_entity` / `delete_entity` が拒否された後、モデルが Calendar fallback を呼ばない
+
+**症状**: Hub には `server=workiq, name=create_entity, success=false` が残る。
+post-tool failure hook が `fallback=required` でも、同じターンで Calendar MCP が実行されない。
+
+**原因**: MCP の server と tool が別フィールドで届き、hook の tool 名だけでは Work IQ を識別できない場合がある。
+また `additionalContext` は必須実行ではなく、モデルの次回判断に依存する。
+
+**対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
+Work IQ の `create_entity` / `delete_entity`、identity read-back、明確な consent / policy 拒否、
+Graph fallback、結果照合を1回の handler 内で完結させる。transport failure のように副作用不明な場合は
+fallback せず失敗とする。raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。
+
+## 115. Teams の履歴画像は見えるのに、Code Interpreter から原本 JPEG を読めない
+
+**症状**: 履歴 recall は縮小プレビューと `/home/session/...` の作業パスを渡すが、
+別 sandbox の `code_interpreter` は「ファイルがない」と返す。検索や Python 実行自体は成功している。
+
+**原因**: agent コンテナーのローカル path は Foundry の Code Interpreter sandbox と共有されない。
+画像 preview を見ることと、コード実行環境から原本を開くことは別である。
+
+**対処（恒久対策済み）**: 通常の履歴回収は低コスト preview のままにし、PPTX 要求は
+host 側の `create_presentation_from_conversation` へ決定論的にルーティングする。
+原本ファイルを hosted agent 内で `python-pptx` が開き、3枚以上を生成し、PPTX OOXML の media hash と
+元画像 SHA-256 の byte 完全一致、marker、共有 scope、`fetch_blob` を E2E で照合する。
+base64 を履歴 JSON や最終応答へ展開しない。
+
+## 116. 承認済み Feedback は作成されたのに、read-back で host が `AttributeError` になる
+
+**症状**: Dataverse `POST` は 204、同じ row の GET は 200 だが、
+`requestedbyemail` が `null` で `casefold()` 例外になる。
+
+**原因**: hosted container は予約名の `AGENT_OWNER_UPN` ではなく、
+発行スクリプトが転記した `TEAMMATE_OWNER_UPN` を持つ。空文字を送ると Dataverse は null を返す。
+
+**対処（恒久対策済み）**: `record_feedback` は hosted 名を優先しローカル互換だけ fallback する。
+read-back は `str(value or "")` で扱い、requester email / name / choice / status / row 数を検証する。
+作成だけで成功にせず、同じ E2E 直後に開発者クライアントで row を削除して `removed=true` を確認する。
+
+## 117. 19ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
+
+**症状**: 個別ケースは全部通るが、長時間 full E2E の Application Insights resource lookup だけ
+`401 Unauthorized` になる。
+
+**原因**: `test_first_stage.py` が run 開始時の `requests.Session` を最後まで使い、
+共有 cache の token を refresh していなかった。短い個別 run では期限内だった。
+
+**対処（恒久対策済み）**: session ごとに scope / client ID を保持し、401 のときだけ
+`auth_helper.get_token()` でサイレント再取得して1回再送する。CI や対話なしの再認証に落ちない。
+Work IQ の ARM check は毎回新しい context manager を使う。
+
+## 118. Skill 名を明示しない困りごとでは、履歴が増えた後に `skill` tool を選ばない
+
+**症状**: 「会議を終えた。話があちこち」という自然な相談で、model が `skill` を呼ぶ回と、
+呼ばずに一般的な返答だけにする回がある。
+
+**原因**: `activate_requested()` が明示された Skill 名だけを検出していた。
+自然語 trigger は model の任意判断に委ねられていた。
+
+**対処（恒久対策済み）**: SKILL frontmatter の `triggers` を literal・case-insensitive で照合し、
+名前なしでも同梱 SKILL.md を system message へ決定論的に注入する。
+E2E は tool call の有無だけでなく、Application Insights の Skill execution evidence と
+送信・更新を伴わない具体的な提案内容を検証する。
+
+## 119. 既存 Autopilot へ scaffold をそのまま重ね、カスタム変更と新機能が不明に混ざる
+
+**症状**: 空でないターゲットへ `scaffold_ai_teammate.py --force` を使うと、
+同じ機能でも改変済みファイル・プロンプト・upstream patch が一度に置換される。
+どのファイルが従来生成物で、どれが利用者のカスタムか分からなくなり、再現できない。
+
+**対処（恒久対策済み）**: 導入経路を `projectRoute` で分ける。
+新規は `scaffold` で空または新規 target を生成し、
+`.scaffold-managed-files.json` に管理対象ファイルの正規化 hash を保存する。
+既存は `audit_existing_autopilot.py` を使い、baseline Teams E2E と
+Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 19 cases / prompt marker を先に診断する。
+更新は planHash が一致したときだけ行い、管理対象の旧 hash と現行 hash が一致しないファイルは
+conflict として停止する。レビュー済みカスタム置換は `--allow-managed-overwrite` を明示し、
+`regression/existing-autopilot-backups/` へバックアップする。
+`capability-manifest.json` は overlay の全 package file を列挙し、`ToolingManifest.json` は
+custom MCP server を保持しながら管理対象 server をmergeする。存在するが `SKILL.md` を欠くdirectoryや
+hash drift のあるSkillは「未導入」と扱って削除せず、明示承認後に丸ごとbackupしてからinstallerを呼ぶ。
+`--only` の部分installも既存 `.installed.json` の一覧を縮小しない。
+
+## 120. Feedback の通常利用に E2E test marker が必要になり、POST 後の read-back 失敗で孤児行が残る
+
+**症状**: `record_feedback` は `accept-...-feedback-intake` が無いと検証エラーになる。
+通常の承認済み依頼でも登録できない。また Dataverse POST は成功したが、作成IDが取れず
+同じ依頼の再試行で2件になる。
+
+**対処（恒久対策済み）**: marker は任意metadataにし、通常利用ではタイトル・概要・要件・承認・
+認証済みrequesterだけで処理する。row ID は requesterと承認内容のhashから決定論的UUIDとして
+primary key に設定し、作成後はそのIDでread-backする。POSTの結果が不明なら同じIDを読んで
+完全一致するrowだけ成功として再利用し、read-back不一致時は作成したIDをrollbackする。
+
+## 121. 社員検索が評価Hubや `list_agents` に流れ、Work IQ でも「委任アクセスなし」「0件」となる
+
+**症状**: 「他の担当者はいる?」「MODという社員はいる?」に対し、AIチームメイト一覧や評価Hubだけを検索し、
+実社員のディレクトリを調べない。Application Insights に
+`MCP server workiq omitted because no delegated token is available` が出る。
+
+**原因**:
+
+1. 発行時の `optionalPermissionScopes` に Agent 365 MCP だけが入り、
+   Work IQ resource app の `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` が無かった。
+2. アプリのtool説明が `list_agents` と人の検索を区別しておらず、自然語依頼が社内agent一覧へ流れた。
+3. tool欠落を「該当0件」と同じ扱いにし、検索未完了を表現しなかった。
+
+**対処（恒久対策済み）**:
+
+- `publish_foundry_autopilot.py` は Work IQ resource app と3 delegated scopesを必須として発行する。
+  resource app がテナントに無い場合はpreflightで停止する。
+- `setup_autopilot_instance.py` は Work IQ agent-user-only consentを必須工程にし、失敗をcalendar fallbackへ黙って落とさない。
+- `search_company_people` が Work IQ の `/me?$select=id` で採用済みagent identityを照合してから、
+  active Member の `/users?$search="displayName:<query>"` を1回だけ読む。
+- tool failureを「社員が存在しない」と言い換えず、未完了として返す。社員検索に `list_agents` /
+  Dataverse / 評価Hub / Graph fallbackを使わない。
+- 必須E2E `workiq-people` は、独立したWork IQ fixtureで解決した1人とTeams応答、
+  `search_company_people` success、runtime version、Application Insights route/countを照合する。
+
+## 122. PowerPointは作成済みでもOneDriveへ保存できず、`/mnt/data` のpathだけが残る
+
+**症状**: modelは「編集可能なPowerPointを作成した」と返すが、次に
+`deliver_file` が失敗する。Teamsには「保存に失敗したのでお渡しできない」とだけ返る。
+
+**原因**: Foundry Toolbox の `code_interpreter` は別containerへPPTXを作る。
+modelへ返った `/mnt/data/<file>.pptx` はagent runtimeのlocal fileではないため、
+`deliver_file` の `resolve_deliverable()` で実在しない。
+
+**対処（恒久対策済み）**: 通常のPowerPointは `create_powerpoint_document` を使う。
+tool内部でmanaged code interpreterを呼び、container file citationから実PPTXをGETして
+ZIP・指定枚数・全スライドの発表者ノートを検証する。続けて依頼者のobject IDを指定した
+specific-people linkでOneDriveへ保存し、Teamsへファイルlinkを投稿する。
+同名fileは `conflictBehavior=rename` とし、Graphが返した実filenameを使う。
+過去に渡したlinkのdrive itemを上書きしない。
+`deliver_file` はagent container内にある実file pathだけに使い、`/mnt/data/...` を渡したらpreflightで拒否する。
+必須 `presentation-brief` E2Eが4枚・ノート・依頼者scope・OneDrive read-backを確認する。
+
+## 123. 既存監査の安全マージがhost patch・prompt suffix・skill rootを計画外で変更する
+
+**症状**: `existing-audit` のplanHashを承認してapplyすると、監査表に出ない
+`host_agent_server.py` patchが走る、managed markerより後ろのcustom promptが消える、
+または生成された `deploy.ps1` が移動後にskill rootを見つけられない。
+
+**対処（恒久対策済み）**:
+
+- `host_agent_server.py` は実ファイルをtemp copyへpatchしてexpected bytesを作り、
+  current/expected hash・conflictを通常のplan actionへ含める。
+  anchorがunsupportedならapplyを止め、`--allow-managed-overwrite`でも別hostへ書かない。
+- managed promptには終了markerを追加する。終了markerがある場合だけmanaged sectionを置換し、
+  suffixを保持する。旧markerに終了markerが無い場合は `mergeSafe=false` としてconflict承認を要求する。
+- existing-audit applyは `first-stage.local.json` の `skillRoot` をmanaged mergeとして永続化する。
+  deploy時のenv overrideだけで後続の単独deployを成功扱いにしない。
+
+## 124. OneDriveのspecific-people linkを「recipient未確認」でも成功扱いする
+
+**症状**: GraphのcreateLink/grant/read-backがHTTP成功なのに、recipient identityが空、
+roleにwriteが混ざる、または同名fileが過去linkのcontentを置換する。
+
+**対処（恒久対策済み）**:
+
+- uploadは `conflictBehavior=rename` とし、過去の共有linkが同じdrive itemの別contentを指さないようにする。
+- permission grant responseとread-backのrecipient identityを合わせ、exactly 1件かつ認証済みownerだけ、
+  rolesもexactly `{"read"}` の場合だけspecific-people linkを返す。
+- identityが空、複数、role追加、scopeがusers以外はHTTP 200でも失敗として扱う。
+- `presentation-brief` E2Eは `scope=users` のリンクから実PPTXを再取得して照合する。

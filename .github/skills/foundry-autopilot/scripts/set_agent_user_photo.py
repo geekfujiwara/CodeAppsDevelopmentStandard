@@ -26,9 +26,7 @@ from __future__ import annotations
 
 import argparse
 import io
-import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -44,27 +42,12 @@ def load_env(path: Path) -> None:
     """Load KEY=VALUE pairs from a .env file without overriding real env vars."""
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-def az(*args: str) -> str:
-    """Run an az command and return stdout, raising with stderr on failure."""
-    result = subprocess.run(
-        ["az", *args], capture_output=True, text=True, shell=(os.name == "nt")
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"az {' '.join(args)} failed:\n{result.stderr.strip()}")
-    return result.stdout.strip()
-
-
-def az_json(*args: str):
-    out = az(*args, "-o", "json")
-    return json.loads(out) if out else None
 
 
 def resolve_icon(icon: str | None) -> Path:
@@ -76,19 +59,16 @@ def resolve_icon(icon: str | None) -> Path:
     raise SystemExit(f"Icon not found: {icon}")
 
 
-def resolve_agent_user(upn: str | None, instance_name: str | None) -> dict:
+def resolve_agent_user(graph: requests.Session, upn: str | None, instance_name: str | None) -> dict:
     """Find the agentic user backing the instance."""
-    if upn:
-        flt = f"userPrincipalName eq '{upn}'"
-    else:
-        flt = f"displayName eq '{instance_name}'"
-    users = (
-        az_json(
-            "rest", "--method", "GET", "--uri",
-            f"{GRAPH}/users?$filter={flt}&$select=id,displayName,userPrincipalName",
-        )
-        or {}
-    ).get("value", [])
+    field, value = ("userPrincipalName", upn) if upn else ("displayName", instance_name or "")
+    escaped = value.replace("'", "''")
+    response = graph.get(f"{GRAPH}/users", params={
+        "$filter": f"{field} eq '{escaped}'", "$select": "id,displayName,userPrincipalName",
+        "$top": 2,
+    }, timeout=30)
+    response.raise_for_status()
+    users = response.json()["value"]
     if not users:
         raise SystemExit(
             "Agentic user not found. Create the instance in the Microsoft 365 admin "
@@ -124,43 +104,32 @@ def main() -> int:
     if not upn and not instance_name:
         parser.error("--upn or --instance-name is required (or set AGENT_DISPLAY_NAME).")
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
+    from auth_helper import get_session
+
     try:
-        user = resolve_agent_user(upn, instance_name)
-        token = az("account", "get-access-token", "--resource",
-                   "https://graph.microsoft.com", "--query", "accessToken", "-o", "tsv")
-    except RuntimeError as exc:
-        print(exc, file=sys.stderr)
+        with get_session("https://graph.microsoft.com/.default") as graph:
+            user = resolve_agent_user(graph, upn, instance_name)
+            print(f"agentic user : {user['displayName']} <{user['userPrincipalName']}>")
+            photo_url = f"{GRAPH}/users/{user['id']}/photo"
+            if not args.check:
+                icon = resolve_icon(args.icon)
+                print(f"icon         : {icon}")
+                response = graph.put(f"{photo_url}/$value", headers={"Content-Type": "image/jpeg"},
+                                     data=to_jpeg(icon), timeout=60)
+                response.raise_for_status()
+            response = graph.get(photo_url, timeout=30)
+            if args.check and response.status_code == 404:
+                print("MISSING: no profile photo is set. Rerun without --check to upload one.")
+                return 1
+            response.raise_for_status()
+            meta = response.json()
+            print(f"{'OK' if args.check else 'Uploaded'}: "
+                  f"{meta['width']}x{meta['height']} {meta.get('@odata.mediaContentType')}")
+    except requests.RequestException as exc:
+        print(f"Profile photo request failed: {exc}", file=sys.stderr)
         return 1
 
-    print(f"agentic user : {user['displayName']} <{user['userPrincipalName']}>")
-    auth = {"Authorization": f"Bearer {token}"}
-    photo_url = f"{GRAPH}/users/{user['id']}/photo"
-
-    if args.check:
-        resp = requests.get(photo_url, headers=auth, timeout=30)
-        if resp.status_code == 404:
-            print("MISSING: no profile photo is set. Rerun without --check to upload one.")
-            return 1
-        resp.raise_for_status()
-        meta = resp.json()
-        print(f"OK: {meta.get('width')}x{meta.get('height')} {meta.get('@odata.mediaContentType')}")
-        return 0
-
-    icon = resolve_icon(args.icon)
-    print(f"icon         : {icon}")
-    resp = requests.put(
-        f"{photo_url}/$value",
-        headers={**auth, "Content-Type": "image/jpeg"},
-        data=to_jpeg(icon),
-        timeout=60,
-    )
-    if not resp.ok:
-        print(f"Upload failed ({resp.status_code}): {resp.text}", file=sys.stderr)
-        return 1
-
-    meta = requests.get(photo_url, headers=auth, timeout=30).json()
-    print(f"Uploaded: {meta.get('width')}x{meta.get('height')} {meta.get('@odata.mediaContentType')}")
-    print("Teams and Outlook cache avatars; allow time or restart the client to see it.")
     return 0
 
 

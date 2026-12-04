@@ -16,14 +16,60 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except AttributeError:
+        pass
+
 
 def skill_root(target: Path) -> Path:
+    candidates: list[Path] = []
+    configured = (os.environ.get("FOUNDRY_AUTOPILOT_SKILL_ROOT") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
     local = target / "first-stage.local.json"
-    root = (Path(json.loads(local.read_text(encoding="utf-8"))["skillRoot"])
-            if local.is_file() else Path(__file__).resolve().parents[1])
-    if not (root / "scripts" / "scaffold_ai_teammate.py").is_file():
-        raise ValueError("Skill installation not found; restore first-stage.local.json skillRoot.")
-    return root
+    if local.is_file():
+        value = json.loads(local.read_text(encoding="utf-8")).get("skillRoot")
+        if isinstance(value, str):
+            candidates.append(Path(value))
+    candidates.append(Path(__file__).resolve().parents[1])
+    candidates.append(target / ".github" / "skills" / "foundry-autopilot")
+    for parent in (target, *target.parents):
+        candidates.append(parent / ".github" / "skills" / "foundry-autopilot")
+    for root in candidates:
+        if (root / "scripts" / "scaffold_ai_teammate.py").is_file():
+            return root
+    raise ValueError(
+        "Skill installation not found. Set FOUNDRY_AUTOPILOT_SKILL_ROOT, "
+        "or provide the repository's .github/skills/foundry-autopilot directory."
+    )
+
+
+SCAFFOLD_PREPARATION_ENTRIES = {
+    ".env", ".env.example", ".git", ".github", ".gitignore", ".vscode",
+    "README.md", "LICENSE", "assets", "spec", "infra",
+    "decisions.json", "first-stage.decisions.json",
+}
+
+
+def require_prepared_scaffold_target(target: Path, decisions_file: Path) -> None:
+    if not target.exists():
+        return
+    allowed = set(SCAFFOLD_PREPARATION_ENTRIES)
+    if decisions_file.parent == target:
+        allowed.add(decisions_file.name)
+    unexpected = sorted(
+        path.name for path in target.iterdir()
+        if path.name not in allowed
+    )
+    if unexpected:
+        raise ValueError(
+            "The scaffold route is only for an empty or prepared target. "
+            "Existing generated/application files were found: "
+            + ", ".join(unexpected[:12])
+            + ". Use --route existing-audit for that project."
+        )
 
 
 def validate_decisions(decisions: dict) -> None:
@@ -31,6 +77,10 @@ def validate_decisions(decisions: dict) -> None:
         raise ValueError("First stage requires hosting=foundry-autopilot. No fallback is allowed.")
     if decisions.get("runtime", "copilot-sdk") != "copilot-sdk":
         raise ValueError("First stage requires runtime=copilot-sdk.")
+    if decisions.get("projectRoute", "scaffold") not in ("scaffold", "existing-audit"):
+        raise ValueError("projectRoute must be scaffold or existing-audit.")
+    if decisions.get("projectRoute", "scaffold") == "existing-audit":
+        return
     for key in ("externalEmailEnabled", "imageGenerationEnabled"):
         if type(decisions.get(key)) is not bool:
             raise ValueError(f"Missing boolean answer: {key}")
@@ -96,8 +146,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--decisions", type=Path)
+    parser.add_argument("--route", choices=("scaffold", "existing-audit"))
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--apply", action="store_true", help="Apply an existing-audit plan by exact hash.")
+    parser.add_argument("--expected-plan-hash")
+    parser.add_argument("--allow-managed-overwrite", action="store_true")
+    parser.add_argument("--deploy-existing", action="store_true")
+    parser.add_argument("--confirm-existing-template", action="store_true")
+    parser.add_argument("--post-e2e", action="store_true")
     parser.add_argument("--model", help="New chat model selected from the live catalogue")
     parser.add_argument("--model-version")
     parser.add_argument("--model-sku")
@@ -109,15 +166,62 @@ def main() -> int:
         sys.path.insert(0, str(root / "scripts"))
         scaffold = importlib.import_module("scaffold_ai_teammate")
         decisions_file = (args.decisions or target / "first-stage.decisions.json").resolve()
+        saved_decisions = scaffold.load_decisions(decisions_file) if decisions_file.is_file() else {}
+        route = args.route or saved_decisions.get("projectRoute", "scaffold")
+        if route == "existing-audit":
+            if args.resume:
+                raise ValueError("--resume belongs to the scaffold route; existing-audit uses --apply.")
+            if (args.deploy_existing or args.post_e2e) and not args.apply:
+                raise ValueError(
+                    "--deploy-existing and --post-e2e require the existing-audit --apply route."
+                )
+            if args.deploy_existing and not args.confirm_existing_template:
+                raise ValueError(
+                    "--deploy-existing requires --confirm-existing-template."
+                )
+            audit = root / "scripts" / "audit_existing_autopilot.py"
+            command = [
+                sys.executable, str(audit), "--target", str(target),
+                "--env", str(target / ".env"),
+            ]
+            if decisions_file.is_file():
+                command += ["--decisions", str(decisions_file)]
+            if args.apply:
+                command += ["--apply"]
+                if not args.expected_plan_hash:
+                    raise ValueError("--apply for existing-audit requires --expected-plan-hash.")
+                command += ["--expected-plan-hash", args.expected_plan_hash]
+                if args.allow_managed_overwrite:
+                    command.append("--allow-managed-overwrite")
+                if args.deploy_existing:
+                    command.append("--deploy")
+                if args.confirm_existing_template:
+                    command.append("--confirm-existing-template")
+                if args.post_e2e:
+                    command.append("--post-e2e")
+                if args.model_version:
+                    command += ["--runtime-version", args.model_version]
+            else:
+                command.append("--check")
+                if not args.plan:
+                    command.append("--run-baseline-e2e")
+                if args.model_version:
+                    command += ["--runtime-version", args.model_version]
+            result = subprocess.run(command, cwd=target if target.exists() else None, check=False)
+            return result.returncode
         decisions = scaffold.load_decisions(decisions_file)
         validate_decisions(decisions)
-        decisions.update(hosting="foundry-autopilot", runtime="copilot-sdk", goal="d")
+        decisions.update(
+            hosting="foundry-autopilot", runtime="copilot-sdk", goal="d",
+            projectRoute="scaffold",
+        )
         decisions.setdefault("emailEnabled", True)
         scaffold.build_plan(decisions, target)
         scaffold.communication_style(decisions)
         if args.plan:
             existing_foundry = decisions.get("foundryProject")
-            print(json.dumps({"hosting": "foundry-autopilot", "goal": "d",
+            print(json.dumps({"projectRoute": "scaffold",
+                              "hosting": "foundry-autopilot", "goal": "d",
                               "infrastructure": (
                                   "existing-foundry-project" if existing_foundry else "new-public"
                               ),
@@ -133,6 +237,8 @@ def main() -> int:
             return 0
 
         env_path = target / ".env"
+        if not args.resume:
+            require_prepared_scaffold_target(target, decisions_file)
 
         def run(script: str, *arguments: str, cwd: Path = target) -> None:
             env = {**os.environ, **scaffold.load_dotenv(env_path), "PYTHONIOENCODING": "utf-8"}
@@ -150,8 +256,6 @@ def main() -> int:
             if state and not args.resume:
                 raise ValueError("A first-stage run exists. Use --resume; do not silently republish.")
             if state.get("status") not in ("scaffolded", "deploying"):
-                if any(target.iterdir()) and not args.resume and not env_path.is_file():
-                    raise ValueError("Use an empty target or an explicitly prepared .env; existing files are protected.")
                 resource_group = decisions["resourceGroup"]
                 group_values = {"AZURE_RESOURCE_GROUP_MODE": resource_group["mode"]}
                 if resource_group.get("name"):
@@ -204,7 +308,12 @@ def main() -> int:
                 write_state(target, "scaffolded")
             write_state(target, "deploying")
             decision_values = scaffold.runtime_settings(scaffold.build_plan(decisions, target), decisions)
+            decision_values["WORK_IQ_ACCEPTANCE"] = "true"
             apply_decision_env(env_path, decision_values)
+            run("configure_work_iq.py", "--env", str(env_path))
+            if scaffold.load_dotenv(env_path).get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
+                run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
+            run("provision_foundry_toolbox.py", "--env", str(env_path), "--execute")
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
             if decisions["imageGenerationEnabled"]:
                 run("provision_image_model.py", "--env", str(env_path), "--execute", "--shared-auth")
@@ -225,7 +334,8 @@ def main() -> int:
 
         evidence = approval(target)
         sys.path.insert(0, str(root.parent / "standard" / "scripts"))
-        os.environ.update(scaffold.load_dotenv(env_path))
+        environment = scaffold.load_dotenv(env_path)
+        os.environ.update(environment)
         auth = importlib.import_module("auth_helper")
         graph = auth.get_session("https://graph.microsoft.com/.default")
         response = graph.get(f"https://graph.microsoft.com/beta/users/{evidence['hiredUserId']}", timeout=60)
@@ -233,6 +343,9 @@ def main() -> int:
         user = response.json()
         if not user.get("identityParentId") or not user.get("userPrincipalName"):
             raise ValueError("The hired account is not an agent user.")
+        if environment.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
+            run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
+        run("provision_foundry_toolbox.py", "--env", str(env_path), "--check")
         run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
         run("test_first_stage.py", "--env", str(env_path), "--target", str(target), "--execute")
@@ -338,7 +451,11 @@ def deploy_hub(root: Path, target: Path, env: dict[str, str]) -> None:
 
 def select_hub(payload: object, display_name: str, pinned_id: str) -> str:
     if isinstance(payload, dict):
-        payload = payload.get("apps", payload.get("value"))
+        if payload.get("success") is False:
+            raise ValueError(
+                f"Code Apps inventory reported failure: {payload.get('errorMessage') or 'unknown error'}"
+            )
+        payload = payload.get("apps", payload.get("value", payload.get("items")))
     if not isinstance(payload, list):
         raise ValueError("Unrecognized Code Apps inventory JSON; verify existing Hub configuration before deployment.")
     matches = []
@@ -347,6 +464,8 @@ def select_hub(payload: object, display_name: str, pinned_id: str) -> str:
             raise ValueError("Invalid Code Apps inventory record.")
         properties = item.get("properties") or item
         name = properties.get("displayName")
+        if not name and isinstance(item.get("appId"), str):
+            name = item.get("name")
         identifier = item.get("appId") or item.get("name")
         if not isinstance(name, str) or not isinstance(identifier, str):
             raise ValueError("Code Apps inventory must expose displayName and appId/name; refusing an ambiguous inventory.")

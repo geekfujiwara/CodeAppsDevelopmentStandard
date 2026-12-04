@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import json
 import os
 import re
@@ -25,7 +27,10 @@ RUNTIME_MARKERS = {"copilot-sdk": "RTCOPILOT", "agents-sdk": "RTAGENTS"}
 # Agents SDK app on App Service (both runtimes available), foundry-autopilot puts a Python
 # container on Foundry and publishes it as an M365 Autopilot, which only has a Copilot SDK brain.
 HOSTINGS = ("foundry-autopilot", "self-hosted")
+PROJECT_ROUTES = ("scaffold", "existing-audit")
 HOSTING_RUNTIME_LOCK = {"foundry-autopilot": "copilot-sdk"}
+CAPABILITY_MANIFEST = "capability-manifest.json"
+MANAGED_FILE_MANIFEST = ".scaffold-managed-files.json"
 ROLE_BLOCKS = {
     "R1": ("B1", "B2", "B3", "B4", "B6", "B8", "B15"),
     "R2": ("B2", "B3", "B4", "B5", "B6", "B8", "B10", "B15"),
@@ -123,6 +128,7 @@ class ScaffoldPlan:
     preset: str
     runtime: str
     hosting: str
+    project_route: str
     blocks: tuple[str, ...]
     evaluation_app: bool
     target: Path
@@ -138,6 +144,7 @@ class ScaffoldPlan:
             "preset": self.preset,
             "runtime": self.runtime,
             "hosting": self.hosting,
+            "projectRoute": self.project_route,
             "blocks": list(self.blocks),
             "evaluationApp": self.evaluation_app,
             "target": str(self.target),
@@ -265,6 +272,9 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
     hosting = str(decisions.get("hosting", "foundry-autopilot"))
     if hosting not in HOSTINGS:
         raise ValueError(f"hosting must be one of: {', '.join(HOSTINGS)}")
+    project_route = str(decisions.get("projectRoute", "scaffold"))
+    if project_route not in PROJECT_ROUTES:
+        raise ValueError(f"projectRoute must be one of: {', '.join(PROJECT_ROUTES)}")
     foundry = decisions.get("foundryProject")
     if foundry is not None:
         if hosting != "foundry-autopilot" or not isinstance(foundry, dict):
@@ -304,6 +314,7 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
         preset=preset,
         runtime=runtime,
         hosting=hosting,
+        project_route=project_route,
         blocks=resolve_blocks(decisions),
         evaluation_app=True,
         target=target.resolve(),
@@ -543,6 +554,10 @@ OVERLAY_REQUIREMENTS = f"""
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
 github-copilot-sdk>=1.0.13
+# Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
+mcp>=2.0.0
+Pillow>=10.0.0
+python-pptx>=1.0.2
 # Foundry state store for schedules (B11); only Invocations sessions use it.
 azure-ai-agentserver-core==2.2.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
@@ -580,6 +595,58 @@ ACK_ANCHOR = re.compile(
     r"[ \t]+await context\.send_activity\(Activity\(type=\"typing\"\)\)\n",
     re.MULTILINE,
 )
+HOST_PATCH_MARKERS = {
+    "acknowledgement": "# foundry-autopilot: acknowledgement-v1",
+    "welcome": "# foundry-autopilot: welcome-v1",
+    "work-iq": "# foundry-autopilot: work-iq-context-v1",
+    "turn-handling": "# foundry-autopilot: turn-handling-v1",
+    "schedule": "# foundry-autopilot: schedule-v1",
+    "silent-email": "# foundry-autopilot: silent-email-v1",
+}
+
+
+def with_host_marker(content: str, marker: str) -> str:
+    if marker in content:
+        return content
+    return marker + "\n" + content.lstrip("\ufeff")
+
+
+def validate_host_patches(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    content = path.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(content, filename=str(path))
+    except SyntaxError:
+        return False
+    calls = {
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    function_names = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    required_calls = {
+        "acknowledge",
+        "work_iq_gateway_call",
+        "has_files",
+        "register_schedule_routes",
+        "help_handler",
+    }
+    required_fragments = (
+        "TEAMMATE_WELCOME_MESSAGE",
+        "if is_email and not response:",
+        "if request.path == SCHEDULE_ROUTE:",
+    )
+    return (
+        all(marker in content for marker in HOST_PATCH_MARKERS.values())
+        and required_calls <= calls
+        and "help_handler" in function_names
+        and all(fragment in content for fragment in required_fragments)
+    )
 
 
 def patch_acknowledgement(path: Path) -> bool:
@@ -591,7 +658,14 @@ def patch_acknowledgement(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["acknowledgement"]
     if "acknowledge" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _replacement(match: re.Match[str]) -> str:
@@ -609,7 +683,93 @@ def patch_acknowledgement(path: Path) -> bool:
     patched, count = ACK_ANCHOR.subn(_replacement, content, count=1)
     if count == 0:
         return False
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
+    return True
+
+
+WELCOME_HANDLERS = '''        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            name = os.getenv("TEAMMATE_DISPLAY_NAME", "").strip() or "AI チームメイト"
+            welcome = os.getenv("TEAMMATE_WELCOME_MESSAGE", "").strip() or (
+                f"こんにちは、{name}です。予定の調整、メール、資料作りをお手伝いします。"
+                "今日片づけたいことをひとつ教えてください。"
+            )
+            await context.send_activity(welcome)
+
+        self.agent_app.conversation_update("membersAdded", **handler_config)(help_handler)
+        self.agent_app.message("/help", **handler_config)(help_handler)
+'''
+WELCOME_ANCHOR = re.compile(
+    r"(?ms)^        async def help_handler\(context: TurnContext, _: TurnState\) -> None:\n"
+    r"(?:(?!^        self\.agent_app)[\s\S])*?Hi there!(?:(?!^        self\.agent_app)[\s\S])*?"
+    r'^        self\.agent_app\.conversation_update\("membersAdded", \*\*handler_config\)\(help_handler\)\n'
+    r'^        self\.agent_app\.message\("/help", \*\*handler_config\)\(help_handler\)\n'
+)
+HIRE_WELCOME_ANCHOR = re.compile(
+    r'(?m)^            if action == "add":\n'
+    r'                await context\.send_activity\(\n'
+    r'                    "Thank you for hiring me!.*\n'
+    r'                    "your professional journey!"\n'
+    r'                \)\n'
+)
+
+
+def patch_welcome(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["welcome"]
+    if "TEAMMATE_WELCOME_MESSAGE" in content and "await help_handler(context, _)" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
+        return True
+    patched, help_count = WELCOME_ANCHOR.subn(lambda _match: WELCOME_HANDLERS, content, count=1)
+    patched, hire_count = HIRE_WELCOME_ANCHOR.subn(
+        '            if action == "add":\n                await help_handler(context, _)\n', patched, count=1,
+    )
+    if not help_count or not hire_count:
+        return False
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
+    return True
+
+
+def patch_work_iq_context(path: Path) -> bool:
+    content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["work-iq"]
+    if "with work_iq_gateway_call(" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
+        return True
+    import_anchor = "from .request_correlation import (\n"
+    call_anchor = (
+        '                    response = await start_agent_process(\n'
+        '                        req, req.app["agent_app"], req.app["adapter"]\n'
+        '                    )\n'
+    )
+    if content.count(import_anchor) != 1 or content.count(call_anchor) != 1:
+        return False
+    content = content.replace(import_anchor, "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
+                              + import_anchor, 1)
+    content = content.replace(
+        call_anchor,
+        "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
+        + "".join("    " + line for line in call_anchor.splitlines(keepends=True)),
+        1,
+    )
+    path.write_text(
+        with_host_marker(content, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -639,7 +799,14 @@ def patch_turn_handling(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["turn-handling"]
     if "has_files(" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _empty(match: re.Match[str]) -> str:
@@ -677,7 +844,9 @@ def patch_turn_handling(path: Path) -> bool:
         "from .incoming_files import has_files\n",
         1,
     )
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -698,7 +867,14 @@ def patch_schedule_routes(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["schedule"]
     if "register_schedule_routes" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True  # already patched
 
     def _route(match: re.Match[str]) -> str:
@@ -724,7 +900,9 @@ def patch_schedule_routes(path: Path) -> bool:
         "from .schedule_host import ROUTE as SCHEDULE_ROUTE, register_schedule_routes\n",
         1,
     )
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -741,7 +919,14 @@ def patch_silent_email(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["silent-email"]
     if "if is_email and not response:" in content:
+        if marker not in content:
+            path.write_text(
+                with_host_marker(content, marker),
+                encoding="utf-8",
+                newline="\n",
+            )
         return True
 
     def _guard(match: re.Match[str]) -> str:
@@ -751,7 +936,9 @@ def patch_silent_email(path: Path) -> bool:
     patched, count = EMAIL_REPLY_ANCHOR.subn(_guard, content, count=1)
     if not count:
         return False
-    path.write_text(patched, encoding="utf-8", newline="\n")
+    path.write_text(
+        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+    )
     return True
 
 
@@ -849,14 +1036,26 @@ if ($ContainerOnly -and $Publish) {{ throw "-ContainerOnly and -Publish cannot b
 if ($ContainerOnly -ne $ConfirmExistingTemplate) {{ throw "-ContainerOnly requires -ConfirmExistingTemplate after verifying the existing M365 Agent template" }}
 $envFile = Join-Path $PSScriptRoot ".env"
 $env:PYTHONIOENCODING = "utf-8"
+$skillRoot = $env:FOUNDRY_AUTOPILOT_SKILL_ROOT
+$local = Join-Path $PSScriptRoot "first-stage.local.json"
+if (-not $skillRoot -and (Test-Path $local)) {{
+    $skillRoot = (Get-Content $local -Raw | ConvertFrom-Json).skillRoot
+}}
+if (-not $skillRoot -or -not (Test-Path (Join-Path $skillRoot "scripts"))) {{
+    throw "Foundry Autopilot skill root is not available. Set FOUNDRY_AUTOPILOT_SKILL_ROOT or refresh first-stage.local.json."
+}}
+$provisionScript = Join-Path $skillRoot "scripts/provision_foundry.py"
+$publishScript = Join-Path $skillRoot "scripts/publish_foundry_autopilot.py"
+$buildScript = Join-Path $skillRoot "scripts/build_autopilot_image.py"
+$scriptsDir = Join-Path $skillRoot "scripts"
 $ReuseExistingFoundry = {reuse_existing_foundry}
 if (-not $ContainerOnly -and -not $ReuseExistingFoundry) {{
-    python "{provision}" --env $envFile --template (Join-Path $PSScriptRoot "infra/foundry-public.json") --execute
+    python $provisionScript --env $envFile --template (Join-Path $PSScriptRoot "infra/foundry-public.json") --execute
     if ($LASTEXITCODE -ne 0) {{ throw "New public Foundry infrastructure failed; existing security settings were not changed" }}
 }}
-python "{publish}" --check --env $envFile
+python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed before image build" }}
-$settings = python -c "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from prepare_first_stage import read_env; values = read_env(Path(sys.argv[2])); print(json.dumps({{key: values.get(key, '') for key in ('ACR_LOGIN_SERVER', 'AGENT_IMAGE_NAME')}}))" "{scripts}" $envFile
+$settings = python -c "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from prepare_first_stage import read_env; values = read_env(Path(sys.argv[2])); print(json.dumps({{key: values.get(key, '') for key in ('ACR_LOGIN_SERVER', 'AGENT_IMAGE_NAME')}}))" $scriptsDir $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "Reading verified build settings failed" }}
 $values = $settings | ConvertFrom-Json
 $tag = Get-Date -Format "yyyyMMddHHmmss"
@@ -869,7 +1068,7 @@ try {{
         az acr build --registry $registry --image "${{image}}:$tag" --file foundry-infra/Dockerfile . | Out-Null
         if ($LASTEXITCODE -ne 0) {{ throw "az acr build failed" }}
     }} else {{
-        python "{build}" --env $envFile --source $package --tag $tag
+        python $buildScript --env $envFile --source $package --tag $tag
         if ($LASTEXITCODE -ne 0) {{ throw "ACR shared-auth build failed" }}
     }}
 }} finally {{
@@ -877,29 +1076,33 @@ try {{
 }}
 $env:AGENT_IMAGE_TAG = $tag
 $env:PYTHONIOENCODING = "utf-8"
-python "{publish}" --check --env $envFile
+python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed" }}
 $mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template", "--recycle-sessions") }} else {{ @("--execute", "--bump-version") }}
-python "{publish}" @mode --env $envFile
+python $publishScript @mode --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "publish failed" }}
 Write-Output "Submitted tag $tag. Verify Type=Agent template in M365 and hiring in Teams before reporting completion."
 '''
 
 
+def deploy_script_content(
+    package_dir: Path, *, reuse_existing_foundry: bool = False
+) -> str:
+    return DEPLOY_SCRIPT.format(
+        package=package_dir.name,
+        reuse_existing_foundry="$true" if reuse_existing_foundry else "$false",
+    )
+
+
 def write_deploy_script(
     target: Path, package_dir: Path, *, reuse_existing_foundry: bool = False
 ) -> None:
-    publish = Path(__file__).resolve().parent / "publish_foundry_autopilot.py"
-    build = Path(__file__).resolve().parent / "build_autopilot_image.py"
-    provision = Path(__file__).resolve().parent / "provision_foundry.py"
     infrastructure = target / "infra" / "foundry-public.json"
     infrastructure.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(Path(__file__).resolve().parents[1] / "templates/foundry-public/azuredeploy.json",
                  infrastructure)
-    content = DEPLOY_SCRIPT.format(
-        package=package_dir.name, publish=publish, build=build, provision=provision,
-        scripts=provision.parent,
-        reuse_existing_foundry="$true" if reuse_existing_foundry else "$false",
+    content = deploy_script_content(
+        package_dir, reuse_existing_foundry=reuse_existing_foundry
     )
     (target / "deploy.ps1").write_text(content, encoding="utf-8", newline="\n")
 
@@ -907,12 +1110,13 @@ def write_deploy_script(
 def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, object]) -> None:
     destination = plan.target / "scripts"
     destination.mkdir(exist_ok=True)
-    for name in ("run_first_stage.py", "test_first_stage.py"):
+    for name in ("run_first_stage.py", "test_first_stage.py", "audit_existing_autopilot.py"):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
     (plan.target / "first-stage.local.json").write_text(
         json.dumps({"skillRoot": str(skill_root.resolve())}, indent=2) + "\n", encoding="utf-8"
     )
     saved_decisions = dict(decisions)
+    saved_decisions.setdefault("projectRoute", plan.project_route)
     if (plan.target / "assets" / "profile.png").is_file():
         saved_decisions["profileImage"] = {"mode": "file", "path": "assets/profile.png"}
     (plan.target / "first-stage.decisions.json").write_text(
@@ -920,10 +1124,16 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     )
     shutil.copy2(skill_root / "templates" / "regression" / "first-stage.json",
                  plan.target / "regression" / "first-stage.json")
+    shutil.copy2(
+        skill_root / "templates" / "foundry-autopilot" / CAPABILITY_MANIFEST,
+        plan.target / "regression" / "foundry-autopilot-capability-manifest.json",
+    )
     ignore_file = plan.target / ".gitignore"
     content = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
     entries = (".env", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
-               "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json")
+               "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
+               "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
+               "regression/existing-autopilot-backups/")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
@@ -1007,6 +1217,10 @@ def scaffold_foundry_autopilot(
             '上流が変わった可能性があります。"Working on your request..." を手で '
             "acknowledge() 呼び出しに置き換えてください（→ references/progress-updates.md §7）。"
         )
+    if not patch_welcome(package_dir / "host_agent_server.py"):
+        raise ValueError("The upstream hire and /help greeting handlers changed; update their patch before deployment.")
+    if not patch_work_iq_context(package_dir / "host_agent_server.py"):
+        raise ValueError("The upstream Activity entry point changed; update the Work IQ caller-context patch.")
     if not patch_turn_handling(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py の空メッセージ判定・例外表示を差し替えられませんでした。"
@@ -1021,6 +1235,11 @@ def scaffold_foundry_autopilot(
         print(
             "  ! host_agent_server.py のメール返信を「空なら送らない」にできませんでした。"
             "メールを無効にしても空の返信が出ます。"
+        )
+    if not validate_host_patches(package_dir / "host_agent_server.py"):
+        raise ValueError(
+            "The generated quickstart host is not AST-verified after all managed "
+            "patches; do not deploy it."
         )
     # The quickstart ships its own README; keep both rather than silently replacing theirs.
     write_deploy_script(
@@ -1067,6 +1286,12 @@ def scaffold(
     decisions_dir: Path | None = None,
 ) -> None:
     decisions = decisions or {}
+    if plan.project_route != "scaffold":
+        raise ValueError(
+            "projectRoute=existing-audit must use audit_existing_autopilot.py; "
+            "do not bootstrap an existing target with a fresh scaffold."
+        )
+    decisions.setdefault("projectRoute", plan.project_route)
     skill_root = Path(__file__).resolve().parents[1]
     if plan.target.resolve() == skill_root.resolve() or skill_root in plan.target.resolve().parents:
         raise ValueError("Target must not be inside the foundry-autopilot skill directory")
@@ -1152,6 +1377,55 @@ def scaffold(
     (plan.target / "scaffold-plan.json").write_text(
         json.dumps(plan.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    if plan.hosting == "foundry-autopilot":
+        write_managed_file_manifest(plan)
+
+
+def capability_manifest(skill_root: Path | None = None) -> dict[str, object]:
+    root = skill_root or Path(__file__).resolve().parents[1]
+    path = root / "templates" / "foundry-autopilot" / CAPABILITY_MANIFEST
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict) or not isinstance(value.get("managedPackageFiles"), list):
+        raise ValueError("Foundry Autopilot capability manifest is invalid.")
+    return value
+
+
+def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
+    manifest = capability_manifest()
+    package_dir = skills_root(plan)
+    paths = [
+        package_dir / str(name)
+        for name in manifest.get("managedPackageFiles", [])
+    ]
+    paths.extend(plan.target / "scripts" / str(name)
+                 for name in manifest.get("managedTargetScripts", []))
+    paths.append(package_dir / "requirements.txt")
+    paths.append(package_dir / "prompts" / "system.md")
+    paths.append(plan.target / "deploy.ps1")
+    paths.append(plan.target / "regression" / "first-stage.json")
+    paths.append(plan.target / "regression" / "foundry-autopilot-capability-manifest.json")
+    return paths
+
+
+def write_managed_file_manifest(plan: ScaffoldPlan) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    for path in managed_target_paths(plan):
+        if path.is_file():
+            relative = path.relative_to(plan.target).as_posix()
+            data = path.read_bytes()
+            if path.suffix.lower() in {".py", ".json", ".md", ".txt", ".yml", ".yaml", ".ps1"}:
+                data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            hashes[relative] = hashlib.sha256(data).hexdigest()
+    value = {
+        "version": 1,
+        "projectRoute": plan.project_route,
+        "hosting": plan.hosting,
+        "files": hashes,
+    }
+    (plan.target / MANAGED_FILE_MANIFEST).write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return hashes
 
 
 def parse_args() -> argparse.Namespace:
@@ -1186,8 +1460,8 @@ def skills_root(plan: ScaffoldPlan) -> Path:
 
 def install_skills(target: Path, env: dict[str, str], env_file: Path | None = None) -> None:
     """A teammate with no skills still answers, just without any of the procedures its role
-    implies, so the default is to start complete rather than to start empty. Skipped silently
-    when the release cannot be reached: scaffolding offline is still useful."""
+    implies, so the default is to stop before publication rather than silently deploy an empty or
+    stale skill set."""
     script = Path(__file__).resolve().parent / "install_agent_skills.py"
     env_path = env_file or (target / ".env")
     command = [sys.executable, str(script), "--target", str(target), "--env", str(env_path)]
@@ -1202,10 +1476,9 @@ def install_skills(target: Path, env: dict[str, str], env_file: Path | None = No
     if result.returncode == 0:
         print((result.stdout or "").strip())
     else:
-        print(
-            f"WARN: skills were not installed ({(result.stderr or '').strip() or 'unknown error'}).\n"
-            f"      Run: python scripts/install_agent_skills.py --target {target}",
-            file=sys.stderr,
+        raise RuntimeError(
+            f"skills were not installed ({(result.stderr or result.stdout).strip() or 'unknown error'}). "
+            f"Run: python scripts/install_agent_skills.py --target {target}"
         )
 
 
@@ -1247,7 +1520,7 @@ def main() -> int:
         scaffold(plan, env, args.force, decisions, args.decisions.resolve().parent)
         print(
             f"OK: scaffolded {plan.agent_name} at {plan.target} "
-            f"(hosting={plan.hosting}, runtime={plan.runtime})"
+            f"(route={plan.project_route}, hosting={plan.hosting}, runtime={plan.runtime})"
         )
         if not args.no_skills:
             install_skills(skills_root(plan), env, env_file=plan.target / ".env")

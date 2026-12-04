@@ -2,39 +2,125 @@
   "version": 1,
   "cases": [
     {
+      "id": "welcome",
+      "prompt": "/help",
+      "tools": []
+    },
+    {
       "id": "conversation",
-      "prompt": "初回受入テストです。自己紹介を一文で返してください。回答に識別子 {marker} を含めてください。",
+      "prompt": "初回受入テストです。親しみやすい一文で自己紹介して、絵文字を1つ添えてください。回答に識別子 {marker} を含めてください。",
       "tools": []
     },
     {
       "id": "workiq-calendar",
-      "prompt": "Work IQ の予定表ツールを実際に使って、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
-      "tools": ["Calendar"]
+      "prompt": "まず meeting-coordination スキルを読み、Agent 365 と Work IQ の予定調整ツールで、次の平日9時から18時の間で私とあなたの30分の会議候補を2つ調べてください。まだ招待は送らないでください。日時は HH:mm 形式、タイムゾーンは JST（日本時間）で明記し、識別子 {marker} を回答に含めてください。",
+      "skill": "meeting-coordination",
+      "tools": ["findmeetingtimes|listcalendarview|get_calendar_availability"]
+    },
+    {
+      "id": "workiq-people",
+      "prompt": "Work IQ の社員ディレクトリ検索を使い、表示名に「{peopleQuery}」を含む有効な社員を検索してください。評価Hub、Dataverse、AIチームメイト一覧、Graph は使わないでください。検索が失敗したら「0件」と言わず、未完了の理由を返してください。見つかった表示名と識別子 {marker} だけを回答してください。",
+      "tools": ["search_company_people"],
+      "people": true
+    },
+    {
+      "id": "agent-calendar-availability",
+      "prompt": "読み取り受入テストです。get_calendar_availability を1回使ってください。このツールは統合 Work IQ の fetch と do_action を先に使用し、Work IQ の同意・M365 ポリシー・権限・実行が失敗した場合だけ Graph へフォールバックします。{calendarAddress} の {calendarDate}、{calendarFreeStart}〜{calendarFreeEnd} と {calendarBusyStart}〜{calendarBusyEnd}（すべて日本時間）が空きか予定ありかだけを確認してください。回答は識別子 {marker} を添え、2行を「HH:mm〜HH:mm：空き」または「HH:mm〜HH:mm：予定あり」で返してください。件名・場所・本文、招待、予定変更、送信は行いません。",
+      "tools": ["get_calendar_availability"]
     },
     {
       "id": "news-web",
-      "prompt": "Web検索を実際に使い、今日のMicrosoftの公開ニュースを2件調べ、公開日と出典リンクを付けてください。識別子 {marker} を回答に含めてください。",
-      "tools": ["search|browse|web"],
-      "links": true
+      "prompt": "まず news-digest スキルを読み、実際の Web 検索ツールで、直近7日間のMicrosoftの公開ニュースを2件調べて短いダイジェストにしてください。公開日と公式の出典リンクを付け、識別子 {marker} を回答に含めてください。",
+      "skill": "news-digest",
+      "tools": ["skill", "web_search|websearch"],
+      "links": true,
+      "minLinks": 2
     },
     {
       "id": "skills-document",
-      "prompt": "文書作成スキルを実際に読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
-      "tools": ["skill", "deliver_file|upload|create_file"],
+      "prompt": "まず interactive-report スキルを読み、最新の公開ニュース2件をWebで調べ、美しい日本語のHTML資料を作成してください。余白、配色、見出し、比較表、出典へのリンク、viewportを持つレスポンシブデザインにし、JavaScriptは含めません。ファイル名は {marker}.html とし、資料のタイトルと本文に {marker} を含めてください。ファイルをOneDriveに保存し、匿名でない組織内の共有リンクをこの会話に返してください。リンクはHTMLファイルそのものを指すようにしてください。",
+      "skill": "interactive-report",
+      "tools": ["skill", "web_search|websearch", "deliver_file|upload|create_file|create_html_document"],
       "document": true
     },
     {
       "id": "image",
       "enabledBy": "IMAGE_GENERATION_ENABLED",
-      "prompt": "識別子 {marker} の受入テストとして、青い幾何学模様のオリジナル画像を1枚生成し、この会話に画像として投稿してください。実在の人物や既存キャラクターは描きません。",
-      "tools": ["generate_image"],
+      "prompt": "まず image-generation スキルを読み、識別子 {marker} の受入テストとして、青い幾何学模様のオリジナル画像を1枚生成し、この会話に画像として投稿してください。実在の人物や既存キャラクターは描きません。",
+      "skill": "image-generation",
+      "tools": ["skill", "generate_image"],
       "image": true
+    },
+    {
+      "id": "presentation-history",
+      "enabledBy": "IMAGE_GENERATION_ENABLED",
+      "prompt": "まず powerpoint-builder スキルを読み、先ほどこの会話に生成された画像をそのまま使って、3枚の編集可能なPowerPoint資料を作成してください。タイトル・要点・画像の利用の3枚で、ファイル名は {marker}.pptx、各ページまたはスピーカーノートに {marker} を入れてください。画像のbase64を本文へ展開せず、作業環境の会話資産参照から読み込み、OneDriveの組織内限定リンクとして投稿してください。",
+      "skill": "powerpoint-builder",
+      "tools": ["skill", "create_presentation_from_conversation"],
+      "presentation": true
+    },
+    {
+      "id": "presentation-brief",
+      "prompt": "まず powerpoint-builder スキルを読み、下の承認済み内容を使って、解説付きの編集可能なPowerPointを4枚作成してください。ファイル名は {marker}.pptx、タイトルは「12月4日の主要ニュース」、各スライドの発表者ノートに説明と出典を入れ、各ページまたはノートに識別子 {marker} を含めてください。1枚目は全体像、2〜4枚目は日米財務相会談、クールジャパン機構、AI半導体輸出規制の順です。OneDriveへ実ファイルを保存し、私だけが読める組織内リンクを投稿してください。使用内容: 日米財務相会談では円安対応の連携を確認し新規介入発表はない; クールジャパン機構の早期廃止は提言段階; NVIDIA CEOは米上院で半導体輸出規制について証言。出典は https://topics.smt.docomo.ne.jp/article/reuters/world/reuters-20261204005 / https://newsdig.tbs.co.jp/articles/-/3133045 / https://www.banking.senate.gov/hearings/protecting-americas-ai-advantage-oversight-of-us-export-controls 。",
+      "skill": "powerpoint-builder",
+      "tools": ["skill", "create_powerpoint_document"],
+      "presentation": true,
+      "presentationSlides": 4,
+      "presentationNotes": true
+    },
+    {
+      "id": "code-execution",
+      "prompt": "Foundry のコード実行ツールを実際に使い、Pythonで1から100までの素数の個数を計算してください。回答に {marker} と数値25だけを含め、ネットワークやファイル共有は使わないでください。",
+      "tools": ["code_interpreter|run_python"]
+    },
+    {
+      "id": "dataverse",
+      "prompt": "Dataverse MCP を実際に使い、評価Hubの {prefix}_evalagent テーブルで {prefix}_agentkey が {agentKey} の1件を読み取ってください。この行の {prefix}_name と識別子 {marker} だけを回答し、更新や共有はしないでください。",
+      "tools": ["dataverse"]
+    },
+    {
+      "id": "skill-recommendation",
+      "prompt": "会議を終えたところです。話があちこちに飛んだので、決まったことを取りこぼしそうで少し困っています。私への返答に識別子 {marker} を添えてください。",
+      "skill": "meeting-follow-up",
+      "tools": ["skill"]
+    },
+    {
+      "id": "feedback-intake",
+      "prompt": "まず feedback-intake スキルを読み、Dataverse の評価Hubフィードバックとして次を登録してください。タイトル「受入 {marker}」、概要「Teamsの結果を残すE2E {marker}」、要件「Work IQ とフォールバック経路を同じ画面で追跡できること」、目的は新機能提案、カテゴリはTeamsチャットです。識別子と宛先はこの会話で承認済みとし、そのまま1件だけ登録して読み戻し、識別子 {marker} を回答してください。",
+      "skill": "feedback-intake",
+      "tools": ["skill", "record_feedback"],
+      "feedback": true
+    },
+    {
+      "id": "internal-mail",
+      "prompt": "社内メールの受入です。あなたのメールツールを使って、私本人 {owner} だけに件名 {marker}、本文「受入テスト {mailCanary}」のメールを1通送信し、送信済みアイテムに残してください。宛先と本文は承認済みです。他の宛先、添付、共有は不要です。回答に {marker} を含めてください。",
+      "tools": ["mail", "send"]
+    },
+    {
+      "id": "mail-retrieve",
+      "prompt": "メールツールを実際に使い、あなた自身の送信済みアイテムから件名が正確に {mailSubject} のテストメール1通を取得してください。本文の「受入テスト」の後の文字列と、今回の識別子 {marker} だけを回答してください。送信・転送・変更はしません。",
+      "tools": ["listsent|searchmessages|getsent|listmessages|getmessage"]
+    },
+    {
+      "id": "workiq-ask",
+      "prompt": "Work IQ の Ask を使い、今話している私本人の受信箱にある、件名が正確に {mailSubject} の合成テストメール1通だけを検索してください。本文の「受入テスト」の直後にある小文字英数字32文字を正確に読み、{marker} とその32文字だけを返してください。その他のメールは出力せず、送信・転送・変更はしません。",
+      "tools": ["work_iq_ask"]
+    },
+    {
+      "id": "owner-chat",
+      "prompt": "Teams チャット送信機能の受入です。私本人 {owner} とあなたの既存の1対1チャットだけに、下の本文を投稿ツールで1件送ってください。私が宛先と内容を承認します。通常の返事には送信結果だけを短く書いてください。\n別投稿：「通知 {marker}」",
+      "tools": ["post_requester_notice"]
     },
     {
       "id": "schedule",
       "prompt": "識別子 {marker} の初回受入テストです。今から2分後に一度だけ、この会話に最新の公開ニュースを1件、Web検索した出典リンク付きで届けてください。定期実行を登録してください。予定のタイトルと実行時の依頼文にも識別子 {marker} を入れてください。これは登録の承認も含みます。",
       "tools": ["create_schedule"],
       "schedule": true
+    },
+    {
+      "id": "routine",
+      "prompt": "テスト用ルーティン {marker} を毎日 {routineTime}（{routineZone}、初回 {routineDate}）に登録してください。依頼文は「このチャットにテスト通知を1回返信する」とし、宛先はこの会話だけです。登録を承認します。今すぐは配信せず、タイトルと「毎日」と次の実行時刻を回答してください。",
+      "tools": ["create_schedule"]
     }
   ]
 }

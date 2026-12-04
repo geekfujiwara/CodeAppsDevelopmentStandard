@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scaffold_ai_teammate.py"
 SKILL_ROOT = SCRIPT_PATH.parent.parent
@@ -83,7 +86,34 @@ class FoundryDeployScriptTests(unittest.TestCase):
         self.assertIn("Verify Type=Agent template", script)
 
 
+class SkillInstallationTests(unittest.TestCase):
+    def test_skill_install_failure_stops_scaffold_publication(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            scaffold_ai_teammate.subprocess, "run",
+            return_value=SimpleNamespace(returncode=2, stdout="", stderr="network unavailable"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "skills were not installed"):
+                scaffold_ai_teammate.install_skills(
+                    Path(temporary), {}, Path(temporary) / ".env"
+                )
+
+
 class HostingTests(unittest.TestCase):
+    def test_new_projects_default_to_the_scaffold_route(self) -> None:
+        plan = scaffold_ai_teammate.build_plan(base_decisions(), Path("unused"))
+        self.assertEqual(plan.project_route, "scaffold")
+        self.assertEqual(plan.as_dict()["projectRoute"], "scaffold")
+
+    def test_existing_audit_route_is_rejected_by_the_new_project_scaffolder(self) -> None:
+        plan = scaffold_ai_teammate.build_plan(
+            base_decisions(projectRoute="existing-audit"), Path("unused")
+        )
+        self.assertEqual(plan.project_route, "existing-audit")
+        with self.assertRaisesRegex(ValueError, "audit_existing_autopilot"):
+            scaffold_ai_teammate.scaffold(
+                plan, dict(FULL_ENV), force=True, decisions={"projectRoute": "existing-audit"}
+            )
+
     def test_default_hosting_is_foundry_autopilot(self) -> None:
         decisions = base_decisions()
         decisions.pop("hosting")
@@ -107,6 +137,8 @@ class HostingTests(unittest.TestCase):
         agent_source = (package / "teammate_agent.py").read_text(encoding="utf-8")
         self.assertIn("EvaluationWorker", agent_source)
         self.assertIn("self._evaluation_worker.start()", agent_source)
+        self.assertIn('assets.remember_url(url, actor="agent"', agent_source)
+        self.assertIn("history_presentation_filename(raw_message)", agent_source)
 
     def test_foundry_autopilot_rejects_an_explicit_conflicting_runtime(self) -> None:
         # Silently "fixing" this would ship an agent whose brain is not the one that was asked for.
@@ -194,7 +226,8 @@ class AcknowledgementPatchTests(unittest.TestCase):
         # Writing the acknowledgement costs a model call; the chat must show life before then.
         _, patched = self.patch(self.UPSTREAM)
         self.assertLess(
-            patched.index('Activity(type="typing")'), patched.index("acknowledge")
+            patched.index('Activity(type="typing")'),
+            patched.index("ack = await acknowledge"),
         )
 
     def test_rerunning_the_scaffold_does_not_patch_twice(self) -> None:
@@ -206,6 +239,65 @@ class AcknowledgementPatchTests(unittest.TestCase):
     def test_a_changed_upstream_reports_failure_instead_of_silently_passing(self) -> None:
         applied, _ = self.patch("async def on_message(context):\n    return None\n")
         self.assertFalse(applied)
+
+
+class WelcomePatchTests(unittest.IsolatedAsyncioTestCase):
+    UPSTREAM = '''class Host:
+    def setup(self):
+        handler_config = {}
+
+        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            await context.send_activity("👋 **Hi there!** I'm **TeammateAgent**")
+
+        self.agent_app.conversation_update("membersAdded", **handler_config)(help_handler)
+        self.agent_app.message("/help", **handler_config)(help_handler)
+
+        @self.agent_app.activity("installationUpdate")
+        async def on_installation_update(context: TurnContext, _: TurnState) -> None:
+            action = context.activity.action
+            if action == "add":
+                await context.send_activity(
+                    "Thank you for hiring me! Looking forward to assisting you in "
+                    "your professional journey!"
+                )
+'''
+
+    async def test_hire_member_add_and_help_share_the_configured_greeting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            host.write_text(self.UPSTREAM, encoding="utf-8")
+            self.assertTrue(scaffold_ai_teammate.patch_welcome(host))
+            code = host.read_text(encoding="utf-8")
+            self.assertTrue(scaffold_ai_teammate.patch_welcome(host))
+            self.assertEqual(host.read_text(encoding="utf-8"), code)
+        handlers = {}
+
+        def capture(route, **_kwargs):
+            def register(handler):
+                handlers[route] = handler
+                return handler
+            return register
+
+        namespace = {"os": os, "TurnContext": object, "TurnState": object}
+        exec(compile(code, "host_agent_server.py", "exec"), namespace)
+        instance = namespace["Host"]()
+        instance.agent_app = SimpleNamespace(conversation_update=capture, message=capture, activity=capture)
+        instance.setup()
+        ctx = SimpleNamespace(activity=SimpleNamespace(action="add"), send_activity=AsyncMock())
+        with patch.dict(os.environ, {"TEAMMATE_WELCOME_MESSAGE": "こんにちは、サンプルです ✨"}):
+            for route in ("installationUpdate", "membersAdded", "/help"):
+                with self.subTest(route=route):
+                    ctx.send_activity.reset_mock()
+                    await handlers[route](ctx, None)
+                    ctx.send_activity.assert_awaited_once_with("こんにちは、サンプルです ✨")
+
+    def test_upstream_drift_is_not_patched_partially(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "host_agent_server.py"
+            source = self.UPSTREAM.replace("Thank you for hiring me!", "Welcome to the team.")
+            host.write_text(source, encoding="utf-8")
+            self.assertFalse(scaffold_ai_teammate.patch_welcome(host))
+            self.assertEqual(host.read_text(encoding="utf-8"), source)
 
 
 class ResolveBlocksTests(unittest.TestCase):

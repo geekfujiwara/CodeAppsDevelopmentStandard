@@ -129,6 +129,10 @@ GET /shares/u!{base64url(contentUrl)}/driveItem/content
 
 - **画像バイト列は会話履歴に保存しない。** 保存すると永続ファイルが膨らみ、
   以降の全ターンで同じ画像を送り直してトークンを溶かす。`[JsonIgnore]` で送信時だけ載せる。
+- Autopilot は `$HOME/conversation-assets/` に**ハンドル・SHA-256・作業パス・短いテキスト**
+  だけを保存する。raw base64 は JSON に書かない。
+- 「先ほどの画像」「そのファイル」と参照されたターンだけ、元画像から 768px JPEG preview を作って vision へ渡す。
+  Code Interpreter には full-resolution のファイルパスを渡す。通常ターンへ毎回添付しない。
 - **配置先のパスは本文に書いて履歴に残す。** 画像そのものは消えても
   「`/mnt/data/bg.jpg` にある」という事実は残るので、次のターンから参照できる。
 - **モデルが見られる形式だけを vision に回す**（png / jpeg / gif / webp）。
