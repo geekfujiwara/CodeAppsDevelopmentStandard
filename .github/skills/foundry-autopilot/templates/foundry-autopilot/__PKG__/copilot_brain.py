@@ -272,7 +272,15 @@ class CopilotBrain:
         mail_recovery = mail_recovery_tool(
             tool_name, data.get("toolArgs")
         )
-        if mail_recovery and self._channel.casefold().startswith("msteams"):
+        if mail_recovery and not self._channel.casefold().startswith("msteams"):
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    "Raw Work IQ Sent Items and sendMail calls are blocked outside "
+                    "the verified Teams owner/agent conversation."
+                ),
+            }
+        if mail_recovery:
             return {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": (

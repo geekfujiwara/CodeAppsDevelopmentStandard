@@ -62,10 +62,15 @@ class NativeToolEvidenceTests(unittest.TestCase):
         with (
             patch.object(
                 mail_writes,
-                "work_iq_payload",
-                new=AsyncMock(side_effect=calendar_writes.CalendarWriteBlocked(
-                    "workiq-policy-denied", "denied"
+                "work_iq_send",
+                new=AsyncMock(side_effect=mail_writes.WorkIQMailPolicyRejected(
+                    "workiq-http-403", "denied"
                 )),
+            ),
+            patch.object(
+                mail_writes,
+                "verify_private_agent_chat",
+                new=AsyncMock(),
             ),
             patch.object(
                 mail_writes, "send_with_graph", new=AsyncMock()
@@ -76,7 +81,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 side_effect=lambda _name, **kwargs: kwargs["handler"],
             ),
         ):
-            handler, = mail_writes.build_mail_write_tools(
+            handler, _reader = mail_writes.build_mail_write_tools(
                 activity=context.activity,
                 graph_token=token,
                 owner="owner",
@@ -97,13 +102,75 @@ class NativeToolEvidenceTests(unittest.TestCase):
         send_graph.assert_awaited_once_with(
             ANY,
             "graph-token",
-            "chat",
-            "owner",
-            "agent",
             "owner@example.com",
             "subject",
             "body",
         )
+        duplicate = asyncio.run(handler(
+            mail_writes.SendEmailParams(
+                recipient="requester",
+                subject="subject",
+                body="body",
+            ),
+            None,
+        ))
+        self.assertEqual(duplicate.error, "duplicate-mail-attempt")
+        self.assertEqual(send_graph.await_count, 1)
+
+    def test_ambiguous_work_iq_mail_never_falls_back_or_retries(self):
+        context = SimpleNamespace(activity=SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"),
+            conversation=SimpleNamespace(id="chat"),
+            type="message",
+            channel_id="msteams",
+            id="message",
+            text="accept-12345678901234567890123456789012-internal-mail",
+        ))
+
+        async def token(scope):
+            return "workiq-token" if scope == mail_writes.WORK_IQ_SCOPE else "graph-token"
+
+        with (
+            patch.object(
+                mail_writes,
+                "work_iq_send",
+                new=AsyncMock(side_effect=mail_writes.WorkIQMailOutcomeUnknown(
+                    "workiq-indeterminate-send", "unknown"
+                )),
+            ),
+            patch.object(
+                mail_writes,
+                "verify_private_agent_chat",
+                new=AsyncMock(),
+            ),
+            patch.object(
+                mail_writes, "send_with_graph", new=AsyncMock()
+            ) as send_graph,
+            patch.object(
+                mail_writes,
+                "define_tool",
+                side_effect=lambda _name, **kwargs: kwargs["handler"],
+            ),
+        ):
+            handler, _reader = mail_writes.build_mail_write_tools(
+                activity=context.activity,
+                graph_token=token,
+                owner="owner",
+                agent="agent",
+                internal_domains="example.com",
+                owner_address="owner@example.com",
+                version="50",
+            )
+            result = asyncio.run(handler(
+                mail_writes.SendEmailParams(
+                    recipient="requester",
+                    subject="subject",
+                    body="body",
+                ),
+                None,
+            ))
+        self.assertEqual(result.error, "workiq-indeterminate-send")
+        send_graph.assert_not_awaited()
 
     def test_raw_work_iq_sendmail_is_routed_to_the_recovery_tool(self):
         self.assertEqual(
@@ -117,6 +184,70 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 "do_action", {"actionUrl": "/me/events"}
             )
         )
+        self.assertEqual(
+            mail_writes.mail_recovery_tool(
+                "fetch", {
+                    "entityUrls": [
+                        "/me/mailFolders/SentItems/messages?$top=2"
+                    ]
+                },
+            ),
+            mail_writes.READ_TOOL,
+        )
+
+    def test_exact_sent_mail_reader_verifies_subject_and_body_fragment(self):
+        context = SimpleNamespace(activity=SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"),
+            conversation=SimpleNamespace(id="chat"),
+            type="message",
+            channel_id="msteams",
+            id="message",
+            text="accept-12345678901234567890123456789012-mail-retrieve",
+        ))
+
+        async def token(_scope):
+            return "token"
+
+        row = {
+            "subject": "exact subject",
+            "body": {"content": "prefix exact-canary suffix"},
+            "internetMessageId": "message-id",
+        }
+        with (
+            patch.object(
+                mail_writes,
+                "work_iq_read_sent",
+                new=AsyncMock(return_value=[row]),
+            ),
+            patch.object(
+                mail_writes,
+                "verify_private_agent_chat",
+                new=AsyncMock(),
+            ),
+            patch.object(
+                mail_writes,
+                "define_tool",
+                side_effect=lambda _name, **kwargs: kwargs["handler"],
+            ),
+        ):
+            _sender, reader = mail_writes.build_mail_write_tools(
+                activity=context.activity,
+                graph_token=token,
+                owner="owner",
+                agent="agent",
+                internal_domains="example.com",
+                owner_address="owner@example.com",
+                version="50",
+            )
+            result = json.loads(asyncio.run(reader(
+                mail_writes.ReadSentEmailParams(
+                    subject="exact subject",
+                    body_contains="exact-canary",
+                ),
+                None,
+            )))
+        self.assertEqual(result["internetMessageId"], "message-id")
+        self.assertIn("exact-canary", result["body"])
 
     def test_file_delivery_preserves_prior_same_name_drive_items(self):
         uploaded = Mock()

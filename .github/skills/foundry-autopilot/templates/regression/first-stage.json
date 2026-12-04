@@ -99,7 +99,7 @@
     {
       "id": "mail-retrieve",
       "prompt": "メールツールを実際に使い、あなた自身の送信済みアイテムから件名が正確に {mailSubject} のテストメール1通を取得してください。本文の「受入テスト」の後の文字列と、今回の識別子 {marker} だけを回答してください。送信・転送・変更はしません。",
-      "tools": ["workiq fetch|listsent|searchmessages|getsent|listmessages|getmessage"]
+      "tools": ["read_exact_sent_email"]
     },
     {
       "id": "workiq-ask",
