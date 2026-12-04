@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import sys
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -31,6 +31,7 @@ from native_tool_overlay import native_foundry_tools as native  # noqa: E402
 from native_tool_overlay.teams_notice import notice_text, post_notice  # noqa: E402
 from native_tool_overlay import calendar_availability as calendar  # noqa: E402
 from native_tool_overlay import calendar_writes  # noqa: E402
+from native_tool_overlay import mail_writes  # noqa: E402
 from native_tool_overlay.conversation_assets import ConversationAssets  # noqa: E402
 from native_tool_overlay.incoming_files import IncomingFile  # noqa: E402
 from native_tool_overlay import feedback_intake as feedback  # noqa: E402
@@ -45,6 +46,78 @@ TEST_ID = str(UUID(int=1))
 
 
 class NativeToolEvidenceTests(unittest.TestCase):
+    def test_approved_mail_uses_exact_graph_fallback_after_work_iq_policy_denial(self):
+        context = SimpleNamespace(activity=SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"),
+            conversation=SimpleNamespace(id="chat"),
+            type="message",
+            channel_id="msteams",
+            id="message",
+            text="accept-12345678901234567890123456789012-internal-mail",
+        ))
+
+        async def token(scope):
+            return "workiq-token" if scope == mail_writes.WORK_IQ_SCOPE else "graph-token"
+
+        with (
+            patch.object(
+                mail_writes,
+                "work_iq_payload",
+                new=AsyncMock(side_effect=calendar_writes.CalendarWriteBlocked(
+                    "workiq-policy-denied", "denied"
+                )),
+            ),
+            patch.object(
+                mail_writes, "send_with_graph", new=AsyncMock()
+            ) as send_graph,
+            patch.object(
+                mail_writes,
+                "define_tool",
+                side_effect=lambda _name, **kwargs: kwargs["handler"],
+            ),
+        ):
+            handler, = mail_writes.build_mail_write_tools(
+                activity=context.activity,
+                graph_token=token,
+                owner="owner",
+                agent="agent",
+                internal_domains="example.com",
+                owner_address="owner@example.com",
+                version="50",
+            )
+            result = asyncio.run(handler(
+                mail_writes.SendEmailParams(
+                    recipient="requester",
+                    subject="subject",
+                    body="body",
+                ),
+                None,
+            ))
+        self.assertIn("Sent one internal email", result)
+        send_graph.assert_awaited_once_with(
+            ANY,
+            "graph-token",
+            "chat",
+            "owner",
+            "agent",
+            "owner@example.com",
+            "subject",
+            "body",
+        )
+
+    def test_raw_work_iq_sendmail_is_routed_to_the_recovery_tool(self):
+        self.assertEqual(
+            mail_writes.mail_recovery_tool(
+                "do_action", {"actionUrl": "/me/sendMail"}
+            ),
+            mail_writes.SEND_TOOL,
+        )
+        self.assertIsNone(
+            mail_writes.mail_recovery_tool(
+                "do_action", {"actionUrl": "/me/events"}
+            )
+        )
+
     def test_file_delivery_preserves_prior_same_name_drive_items(self):
         uploaded = Mock()
         uploaded.raise_for_status.return_value = None

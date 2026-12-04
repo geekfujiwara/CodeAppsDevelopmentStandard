@@ -180,6 +180,8 @@ ${SENSITIVE_DATA_POLICY}
 - 通常のテキスト・ニュース・業務データからPowerPointを作るときは `create_powerpoint_document` を使う。
   このtoolだけがmanaged code interpreterで生成したPPTXをdownloadし、実ファイルをOneDriveへ保存する。
   別sandboxの `/mnt/data/...` を `deliver_file` へ渡してはいけない。
+- 承認済みの社内メール送信は `send_approved_email` を使う。このtoolはWork IQを先に試し、
+  policy/consentの明確な拒否だけ、同じ宛先・件名・本文でGraphへ1回fallbackする。
 - 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。
 - 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。
 <!-- /foundry-autopilot-managed-capabilities -->

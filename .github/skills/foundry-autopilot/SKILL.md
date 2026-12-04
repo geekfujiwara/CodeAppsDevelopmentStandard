@@ -851,6 +851,7 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
 - [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
 - [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを managed code interpreter からdownloadし、実ファイルを依頼者限定OneDriveリンクとして受け取れている
+- [ ] `internal-mail` E2E で、`send_approved_email` が Work IQ を先に試し、policy拒否だけ同じ宛先・件名・本文をGraphへ1回fallbackし、送信済み・再取得まで確認できている
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
 - [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
 - [ ] `record_feedback` は承認済みの1件を作成・read-backし、受入E2Eが同じ行をcleanupした

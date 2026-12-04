@@ -33,6 +33,7 @@ TRUSTED_TOOLS = frozenset(
         "create_schedule",
         "create_calendar_event",
         "cancel_calendar_event",
+        "send_approved_email",
         "list_schedules",
         "delete_schedule",
         "react_to_message",
@@ -128,10 +129,14 @@ _OUTBOUND_TOOL = re.compile(r"teams.*(send|post|create|reply)|share|createlink|i
 # Deleting rows or changing schema is never a teammate's job, whatever its role allows.
 _DATAVERSE_DESTRUCTIVE = re.compile(r"^dataverse-(delete_\w*|\w*_table|\w*_skill|\w*_file\w*)$", re.IGNORECASE)
 _EMAIL_CHANNELS = frozenset({"email", "agents:email"})
-_MAIL_SEND_TOOL = re.compile(r"mail.*(send|reply|forward)|(?:send|reply|forward).*mail", re.IGNORECASE)
+_MAIL_SEND_TOOL = re.compile(
+    r"mail.*(send|reply|forward)|(?:send|reply|forward).*mail|send-approved-email",
+    re.IGNORECASE,
+)
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
 _CALENDAR_WRITE_TOOLS = {
     "create-calendar-event", "cancel-calendar-event", "record-feedback",
+    "send-approved-email",
 }
 _WORK_IQ_MUTATING_INTENT = re.compile(
     r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
@@ -217,7 +222,10 @@ def guard_tool_use(tool_name: str, args: Any, *, channel: str) -> str | None:
     Enforced in code because L1-L3 depend on the model complying.
     """
     name = tool_name or ""
-    if _MAIL_SEND_TOOL.search(name):
+    if (
+        _MAIL_SEND_TOOL.search(name)
+        and name.casefold().replace("_", "-") != "send-approved-email"
+    ):
         error = mail_recipient_error(args)
         if error:
             return error

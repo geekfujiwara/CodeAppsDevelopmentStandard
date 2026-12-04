@@ -902,6 +902,19 @@ class TeammateAgent(AgentInterface):
                 owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
                 agent_address=os.getenv("TEAMMATE_AGENT_UPN", ""),
             )
+            from .mail_writes import build_mail_write_tools
+
+            tools += build_mail_write_tools(
+                activity=context.activity,
+                graph_token=graph_token,
+                owner=owner,
+                agent=agent,
+                internal_domains=os.getenv(
+                    "ORGANIZATION_INTERNAL_DOMAINS", ""
+                ),
+                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+            )
 
         if reactions.enabled() and not scheduled:
             reaction_tool = reactions.build_reaction_tool(activity=context.activity, graph_token=graph_token)

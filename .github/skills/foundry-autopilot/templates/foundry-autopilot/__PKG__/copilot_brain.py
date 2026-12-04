@@ -258,6 +258,7 @@ class CopilotBrain:
     async def _pre_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
         from .calendar_writes import calendar_write_recovery_tool
+        from .mail_writes import mail_recovery_tool
 
         recovery_tool = calendar_write_recovery_tool(tool_name, data.get("toolArgs"))
         if recovery_tool and self._channel.casefold().startswith("msteams"):
@@ -266,6 +267,18 @@ class CopilotBrain:
                 "permissionDecisionReason": (
                     f"Use {recovery_tool} for approved calendar writes. That deterministic tool attempts "
                     "the same Work IQ operation first and handles a definite policy denial in the same call."
+                ),
+            }
+        mail_recovery = mail_recovery_tool(
+            tool_name, data.get("toolArgs")
+        )
+        if mail_recovery and self._channel.casefold().startswith("msteams"):
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"Use {mail_recovery} for approved internal mail. It "
+                    "attempts Work IQ first and handles a definite policy "
+                    "denial with the same exact recipient, subject, and body."
                 ),
             }
         if tool_name.casefold() == "skill":
