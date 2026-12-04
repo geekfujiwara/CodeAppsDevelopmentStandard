@@ -1,7 +1,11 @@
 ## Foundry Autopilot オーバーレイ
 
 - まずスライド構成を示し、明示承認後に同じターンで実行する。
-- Foundry Toolbox の `code_interpreter` を使い、`python-pptx` と `Pillow` で編集可能なPPTXを作る。Node.jsだけを前提にしない。
+- 通常のPowerPoint依頼は `create_powerpoint_document` を使う。
+  このtoolがmanaged code interpreterでPPTXを生成し、containerから実ファイルをdownloadし、
+  ZIP・スライド数・発表者ノートを検証してからOneDriveへ保存する。
+  別sandboxだけの `/mnt/data/...` pathを `deliver_file` へ渡さない。
 - チャット内の画像を使う場合は、会話アセット参照を水和して作業パスへ渡す。base64を会話本文へ展開しない。
 - 表紙には背景画像を使い、本文は1枚1メッセージ、カード・図・表を混ぜる。TODOや穴あきプレースホルダーを残さない。
-- 完成後はZIP、スライド数、画像参照、文字の欠落、最大寸法を検証し、`deliver_file` で実ファイルを渡す。
+- チャット内画像からの資料だけは `create_presentation_from_conversation` を使う。
+- `deliver_file` はagent containerの実local pathを持つ成果物だけに使う。

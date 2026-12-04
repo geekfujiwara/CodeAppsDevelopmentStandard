@@ -107,6 +107,11 @@ def history_presentation_filename(message: str) -> Optional[str]:
     return match.group(1) if match else "conversation-presentation.pptx"
 
 
+def remember_document_url(assets, filename: str, url: str) -> None:
+    if assets is not None:
+        assets.remember_url(url, actor="agent", name=filename)
+
+
 def user_clock(context: TurnContext) -> tuple[str, str]:
     """The caller's IANA zone and the current time in it, for the prompt.
 
@@ -809,7 +814,19 @@ class TeammateAgent(AgentInterface):
         async def graph_token(scope: str) -> Optional[str]:
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
 
-        tools: list[Any] = [build_delivery_tool(graph_token=graph_token)]
+        caller_id = getattr(
+            getattr(context.activity, "from_property", None), "aad_object_id", ""
+        ) or ""
+        requester = (
+            caller_id
+            if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID")
+            else ""
+        )
+        tools: list[Any] = [
+            build_delivery_tool(
+                graph_token=graph_token, requester=requester
+            )
+        ]
         availability_only = False
         from . import reactions
         if not scheduled and (activity := context.activity):
@@ -886,7 +903,6 @@ class TeammateAgent(AgentInterface):
         async def own_token(scope: str) -> str:
             return (await self._credential.get_token(scope)).token
 
-        caller_id = getattr(getattr(context.activity, "from_property", None), "aad_object_id", "") or ""
         if (
             not scheduled
             and not availability_only
@@ -913,11 +929,16 @@ class TeammateAgent(AgentInterface):
                 await context.send_activity(Activity(type="message", text=f"[{filename}]({url})",
                                                      text_format="markdown"))
                 if assets:
-                    assets.remember_url(url, name=filename)
+                    try:
+                        remember_document_url(assets, filename, url)
+                    except (OSError, RuntimeError, TypeError, ValueError) as error:
+                        logger.warning(
+                            "Delivered document was not added to the conversation cache: %s",
+                            type(error).__name__,
+                        )
                 if document_deliveries is not None:
                     document_deliveries.append((filename, url))
 
-            requester = caller_id if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID") else ""
             use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
             tools += build_native_tools(endpoint=self._model_endpoint, model=self._deployment,
                                         model_token=model_token, graph_token=graph_token, requester=requester,

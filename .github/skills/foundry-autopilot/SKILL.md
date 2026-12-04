@@ -323,7 +323,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。`SCHEDULE_ENABLED=true` なら Invocations を公開する（troubleshooting.md #89） | 6・10 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
-| [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（Graph・採用 agent user 限定 Work IQ Ask/Read/Act・全13 Work IQ tools・Dataverse・評価Hub・顔写真）。Work IQ 同意に失敗した場合は明示した Graph 読み取り fallback を残す | 11 |
+| [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（Graph・採用 agent user 限定 Work IQ Ask/Read/Act・全13 Work IQ tools・Dataverse・評価Hub・顔写真）。Work IQ 同意を必須とし、失敗時は後工程へ進まない | 11 |
 | [generate_profile_image.py](scripts/generate_profile_image.py) | AskUserQuestion で「説明から生成」を選んだプロフィール画像を、テナントの画像モデルで描いて `assets/profile.png` に書く | 12 |
 
 既存の確認用 `--check` に加え、第1段階ランナーは `--plan`、Teams 受入は `--execute` なしで計画だけを表示する。
@@ -844,12 +844,13 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
 - [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
-- [ ] 既存対象は `existing-audit` で baseline E2E と全18ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
+- [ ] 既存対象は `existing-audit` で baseline E2E と全19ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
 - [ ] 既存のcustom差分は無断上書きせず、`--allow-managed-overwrite` の明示と `regression/existing-autopilot-backups/` を残した
 - [ ] 既存auditはoverlay全file、ToolingManifestのcustom MCP merge、Skill hash/state、managed prompt section、package pin、relative deploy scriptを照合した
 - [ ] 通常のFeedbackはE2E markerなしでも実行でき、決定論的row IDのread-back・再試行再利用・失敗rollbackを検証した
 - [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
 - [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
+- [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを managed code interpreter からdownloadし、実ファイルを依頼者限定OneDriveリンクとして受け取れている
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
 - [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
 - [ ] `record_feedback` は承認済みの1件を作成・read-backし、受入E2Eが同じ行をcleanupした

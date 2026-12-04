@@ -1,6 +1,7 @@
 """Verify that native tools do not claim success without results."""
 
 import asyncio
+import ast
 import base64
 import hashlib
 import io
@@ -21,9 +22,12 @@ overlay = ModuleType("native_tool_overlay")
 overlay.__path__ = [str(PACKAGE)]
 sys.modules[overlay.__name__] = overlay
 from native_tool_overlay.native_foundry_tools import (  # noqa: E402
-    build_presentation, check_html, completed_output, file_citation, publication_sources,
+    build_native_tools, build_presentation, check_html, completed_output,
+    file_citation, publication_sources,
 )
 from native_tool_overlay.file_delivery import grant_requester_read  # noqa: E402
+from native_tool_overlay import file_delivery  # noqa: E402
+from native_tool_overlay import native_foundry_tools as native  # noqa: E402
 from native_tool_overlay.teams_notice import notice_text, post_notice  # noqa: E402
 from native_tool_overlay import calendar_availability as calendar  # noqa: E402
 from native_tool_overlay import calendar_writes  # noqa: E402
@@ -41,6 +45,171 @@ TEST_ID = str(UUID(int=1))
 
 
 class NativeToolEvidenceTests(unittest.TestCase):
+    def test_document_delivery_remembers_the_url_as_an_agent_authored_asset(self):
+        tree = ast.parse(
+            (PACKAGE / "teammate_agent.py").read_text(encoding="utf-8")
+        )
+        helper, = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "remember_document_url"
+        ]
+        calls = [
+            node for node in ast.walk(helper)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "remember_url"
+        ]
+        self.assertEqual(len(calls), 1)
+        actor, = [
+            keyword for keyword in calls[0].keywords
+            if keyword.arg == "actor"
+        ]
+        self.assertIsInstance(actor.value, ast.Constant)
+        self.assertEqual(actor.value.value, "agent")
+
+    def test_deliver_file_binds_interactive_files_to_the_authenticated_requester(self):
+        source = Path(tempfile.gettempdir()) / "accepted-output.txt"
+        source.write_text("accepted", encoding="utf-8")
+        self.addCleanup(source.unlink, missing_ok=True)
+
+        async def token(_scope):
+            return "owner-token"
+
+        with (
+            patch.object(file_delivery, "resolve_deliverable", return_value=source),
+            patch.object(file_delivery, "define_tool", side_effect=(
+                lambda _name, **kwargs: kwargs["handler"]
+            )),
+            patch.object(file_delivery, "save_and_link", new=AsyncMock(
+                return_value=({"name": source.name}, "https://example.com/link")
+            )) as saved,
+            patch.object(file_delivery.httpx, "AsyncClient") as async_client,
+        ):
+            async_client.return_value.__aenter__ = AsyncMock(
+                return_value=Mock()
+            )
+            async_client.return_value.__aexit__ = AsyncMock(return_value=False)
+            handler = file_delivery.build_delivery_tool(
+                graph_token=token, requester="owner-object-id"
+            )
+            asyncio.run(handler(
+                file_delivery.DeliverFileParams(path=str(source)), None
+            ))
+        self.assertEqual(saved.await_args.kwargs["requester"], "owner-object-id")
+
+    def test_powerpoint_document_is_downloaded_from_code_interpreter_before_delivery(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            pptx_path = Path(temporary) / "news.pptx"
+            deck = Presentation()
+            for index in range(4):
+                slide = deck.slides.add_slide(deck.slide_layouts[5])
+                slide.shapes.add_textbox(
+                    Inches(1), Inches(1), Inches(6), Inches(1)
+                ).text_frame.text = f"News {index + 1}"
+                slide.notes_slide.notes_text_frame.text = f"Source {index + 1}"
+            deck.save(pptx_path)
+            pptx_data = pptx_path.read_bytes()
+
+        payload = {
+            "output": [
+                {"type": "code_interpreter_call", "status": "completed"},
+                {
+                    "type": "message",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "created",
+                        "annotations": [{
+                            "type": "container_file_citation",
+                            "filename": "news.pptx",
+                            "container_id": "container",
+                            "file_id": "file",
+                        }],
+                    }],
+                },
+            ],
+        }
+        generated = Mock(content=pptx_data)
+        generated.raise_for_status.return_value = None
+        completion = Mock()
+        completion.raise_for_status.return_value = None
+        completion.json.return_value = payload
+        client = Mock(
+            post=AsyncMock(return_value=completion),
+            get=AsyncMock(return_value=generated),
+        )
+        context = Mock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        context.__aexit__ = AsyncMock(return_value=False)
+
+        def tool(name, **kwargs):
+            return SimpleNamespace(name=name, handler=kwargs["handler"])
+
+        async def token_provider():
+            return "model-token"
+
+        async def graph_token(_scope):
+            return "owner-token"
+
+        delivered = AsyncMock()
+        saved = AsyncMock(return_value=(
+            {"name": "news.pptx"},
+            "https://example.sharepoint.com/specific-link",
+        ))
+        with (
+            patch.object(native, "define_tool", side_effect=tool),
+            patch.object(native.httpx, "AsyncClient", return_value=context),
+            patch.object(native, "save_and_link", new=saved),
+        ):
+            tools = build_native_tools(
+                endpoint="https://example.services.ai.azure.com",
+                model="model",
+                model_token=token_provider,
+                graph_token=graph_token,
+                requester="owner-id",
+                on_document=delivered,
+            )
+            create = next(
+                item for item in tools
+                if item.name == "create_powerpoint_document"
+            )
+            result = asyncio.run(create.handler(
+                native.PresentationDocumentParams(
+                    filename="news.pptx",
+                    brief="Four sourced news slides and notes.",
+                    slides=4,
+                    speaker_notes=True,
+                ),
+                None,
+            ))
+
+        self.assertIn("Saved the validated PowerPoint", result)
+        self.assertIn("/containers/container/files/file/content", client.get.await_args.args[0])
+        self.assertEqual(saved.await_args.args[2], "news.pptx")
+        self.assertEqual(saved.await_args.args[3], pptx_data)
+        self.assertEqual(saved.await_args.kwargs["requester"], "owner-id")
+        delivered.assert_awaited_once_with(
+            "news.pptx", "https://example.sharepoint.com/specific-link"
+        )
+
+    def test_powerpoint_marker_is_written_to_every_slide_note(self):
+        from pptx import Presentation
+
+        deck = Presentation()
+        for _ in range(4):
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            slide.notes_slide.notes_text_frame.text = "Source"
+        original = io.BytesIO()
+        deck.save(original)
+        marker = "accept-12345678901234567890123456789012-presentation-brief"
+        marked = native.add_presentation_marker(original.getvalue(), marker)
+        native.check_pptx(
+            marked, "news.pptx", slides=4, speaker_notes=True, marker=marker
+        )
+
     def test_dataverse_create_returns_the_actual_row_identifier(self):
         response = Mock()
         response.headers = {
@@ -682,6 +851,31 @@ class NativeToolEvidenceTests(unittest.TestCase):
         permission["grantedToIdentities"].append({"user": {"id": "other"}})
         with self.assertRaisesRegex(ValueError, "exactly the authenticated requester"):
             asyncio.run(grant_requester_read(client, {}, "new-file", url, "requester"))
+
+    def test_grant_accepts_graph_readback_without_optional_identity_or_link_type(self):
+        url = "https://example.sharepoint.com/requester"
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "value": [{
+                "id": "specific-people-permission",
+                "link": {"scope": "users"},
+            }]
+        }
+        verification = Mock()
+        verification.json.return_value = {
+            "roles": ["read"],
+            "link": {"scope": "users"},
+        }
+        client = Mock(
+            post=AsyncMock(return_value=response),
+            get=AsyncMock(return_value=verification),
+        )
+        self.assertEqual(
+            asyncio.run(grant_requester_read(
+                client, {}, "new-file", url, "requester"
+            )),
+            url,
+        )
 
     def test_notice_uses_only_an_explicit_quoted_post_command(self):
         self.assertEqual(notice_text("依頼します。\n別投稿：「承認済みの通知」"), "承認済みの通知")

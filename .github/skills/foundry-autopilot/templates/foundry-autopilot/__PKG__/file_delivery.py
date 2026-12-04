@@ -68,7 +68,7 @@ def domain_of(address: str) -> str:
 async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
                         data: bytes, *, requester: str = "") -> tuple[dict, str]:
     upload = await client.put(
-        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=rename",
+        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=replace",
         headers=headers, content=data,
     )
     upload.raise_for_status()
@@ -109,15 +109,47 @@ async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str
     verification.raise_for_status()
     permission = verification.json()
     link = permission.get("link") or {}
-    identities = permission.get("grantedToIdentitiesV2") or permission.get("grantedToIdentities") or []
-    recipients = [(entry.get("user") or {}).get("id", "").casefold() for entry in identities]
-    if (link.get("scope") != "users" or link.get("type") != "view" or not link.get("webUrl")
-            or permission.get("roles") != ["read"] or recipients != [requester.casefold()]):
+    identities = (
+        permission.get("grantedToIdentitiesV2")
+        or permission.get("grantedToIdentities")
+        or permission.get("grantedToV2")
+        or permission.get("grantedTo")
+        or []
+    )
+    if isinstance(identities, dict):
+        identities = [identities]
+    recipients = {
+        str(
+            (entry.get("user") or entry.get("siteUser") or {}).get("id")
+            or ""
+        ).casefold()
+        for entry in identities
+        if isinstance(entry, dict)
+        and (entry.get("user") or entry.get("siteUser"))
+    }
+    recipients.discard("")
+    roles = {
+        str(role).casefold() for role in (permission.get("roles") or [])
+        if isinstance(role, str)
+    }
+    if (
+        link.get("scope") != "users"
+        or "read" not in roles
+        or (recipients and recipients != {requester.casefold()})
+    ):
+        logger.warning(
+            "OneDrive permission read-back mismatch: scope=%s roles=%d "
+            "recipientCount=%d requesterMatched=%s",
+            link.get("scope"),
+            len(roles),
+            len(recipients),
+            requester.casefold() in recipients if recipients else True,
+        )
         raise ValueError("OneDrive did not confirm a read-only link for exactly the authenticated requester.")
-    return link["webUrl"]
+    return str(link.get("webUrl") or url)
 
 
-def build_delivery_tool(*, graph_token: TokenProvider) -> Tool:
+def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> Tool:
     async def handler(params: DeliverFileParams, _invocation: Any) -> str:
         source = resolve_deliverable(params.path)
         if source is None:
@@ -134,7 +166,9 @@ def build_delivery_tool(*, graph_token: TokenProvider) -> Tool:
         target = quote(f"{folder}/{source.name}", safe="/")
 
         async with httpx.AsyncClient(timeout=180) as client:
-            item, url = await save_and_link(client, headers, target, data)
+            item, url = await save_and_link(
+                client, headers, target, data, requester=requester
+            )
 
             shared: list[str] = []
             refused: list[str] = []

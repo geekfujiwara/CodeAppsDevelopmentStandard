@@ -91,7 +91,7 @@ Foundry アカウント／プロジェクト／ACR は作成しない。
 
 初期実装は `projectRoute: "scaffold"` を既定とする。
 新規ターゲットは Microsoft 公式の quickstart を取得し、`templates/foundry-autopilot/` の管理対象
-オーバーレイ、Agent Skills、評価Hub、18ケース、Managed Files baseline を同時に生成する。
+オーバーレイ、Agent Skills、評価Hub、19ケース、Managed Files baseline を同時に生成する。
 
 ```powershell
 python scripts/run_first_stage.py --route scaffold `
@@ -123,7 +123,7 @@ python scripts/audit_existing_autopilot.py --target . --apply `
 ```
 
 既存ルートの plan は Work IQ 13 tools、canonical Skills、Foundry Code Interpreter、
-会話履歴・PPTX、Feedback、18必須ケース、管理対象 runtime package、prompt marker、必須 `.env` を
+会話履歴・PPTX、Feedback、19必須ケース、管理対象 runtime package、prompt marker、必須 `.env` を
 分けて診断する。E2E を実行せず `--check` だけにした場合は `baselineE2E.status=unmeasured` とし、
 測定済み扱いにしない。custom file を黙って上書きせず、hash とバックアップを伴う明示承認を要求する。
 baseline と post-apply E2E は対象に古い生成runnerがあっても、現在の skill に同梱された

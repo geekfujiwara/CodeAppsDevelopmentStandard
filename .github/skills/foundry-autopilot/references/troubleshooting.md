@@ -2715,7 +2715,7 @@ base64 を履歴 JSON や最終応答へ展開しない。
 read-back は `str(value or "")` で扱い、requester email / name / choice / status / row 数を検証する。
 作成だけで成功にせず、同じ E2E 直後に開発者クライアントで row を削除して `removed=true` を確認する。
 
-## 117. 18ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
+## 117. 19ケースを連続実行すると途中で ARM / Graph / Dataverse token が 401 になる
 
 **症状**: 個別ケースは全部通るが、長時間 full E2E の Application Insights resource lookup だけ
 `401 Unauthorized` になる。
@@ -2750,7 +2750,7 @@ E2E は tool call の有無だけでなく、Application Insights の Skill exec
 新規は `scaffold` で空または新規 target を生成し、
 `.scaffold-managed-files.json` に管理対象ファイルの正規化 hash を保存する。
 既存は `audit_existing_autopilot.py` を使い、baseline Teams E2E と
-Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 18 cases / prompt marker を先に診断する。
+Work IQ / Skill / Code Interpreter / 履歴PPTX / Feedback / 19 cases / prompt marker を先に診断する。
 更新は planHash が一致したときだけ行い、管理対象の旧 hash と現行 hash が一致しないファイルは
 conflict として停止する。レビュー済みカスタム置換は `--allow-managed-overwrite` を明示し、
 `regression/existing-autopilot-backups/` へバックアップする。
@@ -2794,3 +2794,20 @@ primary key に設定し、作成後はそのIDでread-backする。POSTの結�
   Dataverse / 評価Hub / Graph fallbackを使わない。
 - 必須E2E `workiq-people` は、独立したWork IQ fixtureで解決した1人とTeams応答、
   `search_company_people` success、runtime version、Application Insights route/countを照合する。
+
+## 122. PowerPointは作成済みでもOneDriveへ保存できず、`/mnt/data` のpathだけが残る
+
+**症状**: modelは「編集可能なPowerPointを作成した」と返すが、次に
+`deliver_file` が失敗する。Teamsには「保存に失敗したのでお渡しできない」とだけ返る。
+
+**原因**: Foundry Toolbox の `code_interpreter` は別containerへPPTXを作る。
+modelへ返った `/mnt/data/<file>.pptx` はagent runtimeのlocal fileではないため、
+`deliver_file` の `resolve_deliverable()` で実在しない。
+
+**対処（恒久対策済み）**: 通常のPowerPointは `create_powerpoint_document` を使う。
+tool内部でmanaged code interpreterを呼び、container file citationから実PPTXをGETして
+ZIP・指定枚数・全スライドの発表者ノートを検証する。続けて依頼者のobject IDを指定した
+specific-people linkでOneDriveへ保存し、Teamsへファイルlinkを投稿する。
+同名fileは `conflictBehavior=replace` で再試行しても複製しない。
+`deliver_file` はagent container内にある実file pathだけに使い、`/mnt/data/...` を渡したらpreflightで拒否する。
+必須 `presentation-brief` E2Eが4枚・ノート・依頼者scope・OneDrive read-backを確認する。

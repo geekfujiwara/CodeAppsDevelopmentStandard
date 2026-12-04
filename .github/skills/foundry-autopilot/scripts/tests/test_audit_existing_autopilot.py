@@ -137,8 +137,9 @@ class ExistingAuditTests(unittest.TestCase):
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
-        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 18)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 19)
         self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
+        self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
         self.assertIn("create_presentation_from_conversation", manifest["managedPromptSection"])
         self.assertIn("record_feedback", manifest["managedPromptSection"])
         package_files = {

@@ -33,7 +33,8 @@ ARM = "https://management.azure.com"
 LOGS = "https://api.loganalytics.io"
 CALENDAR_CASE = "agent-calendar-availability"
 REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
-                  CALENDAR_CASE, "workiq-people", "presentation-history", "code-execution", "skill-recommendation",
+                  CALENDAR_CASE, "workiq-people", "presentation-history", "presentation-brief",
+                  "code-execution", "skill-recommendation",
                   "feedback-intake", "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
                   "routine", "dataverse"}
 OPTIONAL_CASES = {"workiq-ask"}
@@ -130,6 +131,18 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
                 for value in forbidden)
             for call in successful
         ), "Employee search used a non-Work-IQ directory substitute.")
+    if case["id"] == "presentation-brief":
+        successful_names = [
+            str(call.get("name") or "").casefold()
+            for call in calls if call.get("success") is True
+        ]
+        require(
+            not any(
+                name in {"code_interpreter", "deliver_file"}
+                for name in successful_names
+            ),
+            "A managed PowerPoint must be downloaded and saved by one tool, not passed as a sandbox path.",
+        )
     if case["id"] == "code-execution":
         require(marker in response and re.search(r"(?<!\d)25(?!\d)", response),
                 "The managed Foundry code execution did not return the expected count.")
@@ -155,24 +168,52 @@ def assert_html(content: str, marker: str) -> None:
         require(bool(re.search(pattern, content, re.I)), f"Document missing {label}.")
 
 
-def assert_presentation(data: bytes, marker: str, image_sha256: str) -> dict:
+def assert_presentation(
+    data: bytes,
+    marker: str,
+    image_sha256: str = "",
+    *,
+    expected_slides: int = 3,
+    speaker_notes: bool = False,
+) -> dict:
     require(bool(data) and len(data) <= 10_000_000, "PowerPoint artifact is empty or too large.")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
         slides = [name for name in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]
         media = [name for name in names if name.startswith("ppt/media/")]
-        require(len(slides) >= 3, "The PowerPoint has fewer than three slides.")
-        require("ppt/presentation.xml" in names and media,
-                "The PowerPoint has no presentation or embedded media.")
+        require(
+            len(slides) == expected_slides,
+            f"The PowerPoint has {len(slides)} slides, expected {expected_slides}.",
+        )
+        require("ppt/presentation.xml" in names, "The PowerPoint package is incomplete.")
         slide_text = "\n".join(
             archive.read(name).decode("utf-8", "ignore")
             for name in names
             if re.fullmatch(r"ppt/(?:slides/slide|notesSlides/notesSlide)\d+\.xml", name)
         )
         require(marker in slide_text, "The PowerPoint slides and notes do not contain the test marker.")
-        require(any(hashlib.sha256(archive.read(name)).hexdigest() == image_sha256 for name in media),
-                "The prior Teams image was not embedded byte-for-byte in the PowerPoint.")
-    return {"slides": len(slides), "embeddedConversationImage": True}
+        if speaker_notes:
+            notes = [
+                name for name in names
+                if re.fullmatch(r"ppt/notesSlides/notesSlide\d+\.xml", name)
+            ]
+            require(
+                len(notes) == expected_slides,
+                "The PowerPoint does not have speaker notes on every slide.",
+            )
+        if image_sha256:
+            require(
+                any(
+                    hashlib.sha256(archive.read(name)).hexdigest() == image_sha256
+                    for name in media
+                ),
+                "The prior Teams image was not embedded byte-for-byte in the PowerPoint.",
+            )
+    return {
+        "slides": len(slides),
+        "speakerNotes": speaker_notes,
+        "embeddedConversationImage": bool(image_sha256),
+    }
 
 
 def image_details(data: bytes) -> dict | None:
@@ -460,8 +501,21 @@ class Acceptance:
         assert_html(response.content.decode("utf-8-sig"), marker)
         return {"messageId": message_id, "bytes": len(response.content), "scope": expected_scope}
 
-    def presentation(self, marker: str, sent_at: str, reply: dict) -> dict:
-        require(bool(self.last_image_sha256), "No preceding conversation image was measured for reuse.")
+    def presentation(
+        self,
+        marker: str,
+        sent_at: str,
+        reply: dict,
+        *,
+        expected_slides: int = 3,
+        speaker_notes: bool = False,
+        use_conversation_image: bool = False,
+    ) -> dict:
+        if use_conversation_image:
+            require(
+                bool(self.last_image_sha256),
+                "No preceding conversation image was measured for reuse.",
+            )
         message_url = f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages"
         start, end = graph_time(sent_at), graph_time(reply["createdDateTime"])
         marked: dict[str, str] = {}
@@ -498,7 +552,13 @@ class Acceptance:
                                       f"items/{item['id']}/content", timeout=60)
             download.raise_for_status()
             data = download.content
-        presentation_details = assert_presentation(data, marker, self.last_image_sha256)
+        presentation_details = assert_presentation(
+            data,
+            marker,
+            self.last_image_sha256 if use_conversation_image else "",
+            expected_slides=expected_slides,
+            speaker_notes=speaker_notes,
+        )
         return {
             "messageId": message_id, "bytes": len(data), "scope": expected_scope,
             **presentation_details,
@@ -1117,7 +1177,18 @@ class Acceptance:
                 "The reply does not contain the employee resolved independently through Work IQ.",
             )
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
-        delivered_presentation = self.presentation(marker, sent["createdDateTime"], reply) if case.get("presentation") else None
+        delivered_presentation = (
+            self.presentation(
+                marker,
+                sent["createdDateTime"],
+                reply,
+                expected_slides=case.get("presentationSlides", 3),
+                speaker_notes=case.get("presentationNotes") is True,
+                use_conversation_image=case["id"] == "presentation-history",
+            )
+            if case.get("presentation")
+            else None
+        )
         delivered_image = self.image(sent["createdDateTime"], reply) if case.get("image") else None
         if case.get("schedule"):
             self.schedule(marker, sent["createdDateTime"])

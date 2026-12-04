@@ -60,6 +60,15 @@
       "presentation": true
     },
     {
+      "id": "presentation-brief",
+      "prompt": "まず powerpoint-builder スキルを読み、下の承認済み内容を使って、解説付きの編集可能なPowerPointを4枚作成してください。ファイル名は {marker}.pptx、タイトルは「12月4日の主要ニュース」、各スライドの発表者ノートに説明と出典を入れ、各ページまたはノートに識別子 {marker} を含めてください。1枚目は全体像、2〜4枚目は日米財務相会談、クールジャパン機構、AI半導体輸出規制の順です。OneDriveへ実ファイルを保存し、私だけが読める組織内リンクを投稿してください。使用内容: 日米財務相会談では円安対応の連携を確認し新規介入発表はない; クールジャパン機構の早期廃止は提言段階; NVIDIA CEOは米上院で半導体輸出規制について証言。出典は https://topics.smt.docomo.ne.jp/article/reuters/world/reuters-20261204005 / https://newsdig.tbs.co.jp/articles/-/3133045 / https://www.banking.senate.gov/hearings/protecting-americas-ai-advantage-oversight-of-us-export-controls 。",
+      "skill": "powerpoint-builder",
+      "tools": ["skill", "create_powerpoint_document"],
+      "presentation": true,
+      "presentationSlides": 4,
+      "presentationNotes": true
+    },
+    {
       "id": "code-execution",
       "prompt": "Foundry のコード実行ツールを実際に使い、Pythonで1から100までの素数の個数を計算してください。回答に {marker} と数値25だけを含め、ネットワークやファイル共有は使わないでください。",
       "tools": ["code_interpreter|run_python"]

@@ -177,5 +177,8 @@ ${SENSITIVE_DATA_POLICY}
 - 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。Work IQ を先に試し、明確な同意・M365 Policy 拒否だけ同じ呼び出し内で Graph にフォールバックする。
 - 社員・担当者・同僚・Entra ユーザーの検索は `search_company_people` を使う。Work IQ 失敗を0件扱いせず、Graph・評価Hub・Dataverseへの無断代用を行わない。
 - 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。
+- 通常のテキスト・ニュース・業務データからPowerPointを作るときは `create_powerpoint_document` を使う。
+  このtoolだけがmanaged code interpreterで生成したPPTXをdownloadし、実ファイルをOneDriveへ保存する。
+  別sandboxの `/mnt/data/...` を `deliver_file` へ渡してはいけない。
 - 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。
 - 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。

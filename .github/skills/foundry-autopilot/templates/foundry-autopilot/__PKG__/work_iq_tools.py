@@ -193,7 +193,11 @@ def people_result(result: Any) -> list[dict[str, Any]]:
         if not isinstance(value, dict):
             continue
         name = str(value.get("displayName") or "").strip()
-        if not name or value.get("accountEnabled") is False:
+        if (
+            not name
+            or value.get("accountEnabled") is not True
+            or value.get("userType") != "Member"
+        ):
             continue
         people.append({
             "id": str(value.get("id") or ""),

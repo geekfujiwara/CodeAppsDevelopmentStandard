@@ -962,6 +962,32 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(details["slides"], 3)
         self.assertTrue(details["embeddedConversationImage"])
 
+    def test_powerpoint_brief_contract_requires_exact_slide_and_note_count(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "news.pptx"
+            deck = Presentation()
+            for index in range(4):
+                slide = deck.slides.add_slide(deck.slide_layouts[5])
+                slide.shapes.add_textbox(
+                    Inches(1), Inches(1), Inches(6), Inches(1)
+                ).text_frame.text = f"accept-marker page {index + 1}"
+                slide.notes_slide.notes_text_frame.text = (
+                    f"accept-marker source {index + 1}"
+                )
+            deck.save(output)
+            details = acceptance.assert_presentation(
+                output.read_bytes(),
+                "accept-marker",
+                expected_slides=4,
+                speaker_notes=True,
+            )
+        self.assertEqual(details["slides"], 4)
+        self.assertTrue(details["speakerNotes"])
+        self.assertFalse(details["embeddedConversationImage"])
+
     def test_cross_origin_paging_never_sends_auth_elsewhere(self):
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
                "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}
@@ -1029,6 +1055,33 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class PostHireRoleTests(unittest.TestCase):
+    def test_post_hire_plan_grants_every_file_and_m365_scope_needed_by_skills(self):
+        user = {
+            "id": "agent-user",
+            "displayName": "Agent",
+            "userPrincipalName": "agent@example.com",
+        }
+        env = {
+            "PUBLISHER_PREFIX": "sample",
+            "AGENT_NAME": "agent",
+            "AGENT_DISPLAY_NAME": "Agent",
+            "DATAVERSE_READ_PREFIX": "sample",
+        }
+        steps = instance_setup.plan(
+            Path(".env"), env, user, "instance-app", "environment"
+        )
+        graph_command, = [
+            step for step in steps
+            if "grant_agent_graph_scopes.py" in " ".join(step)
+            and "--resource-app-id" not in step
+        ]
+        scopes = set(graph_command[graph_command.index("--scopes") + 1].split())
+        self.assertTrue({
+            "Files.Read.All", "Files.ReadWrite", "Chat.Read",
+            "ChatMessage.Send", "Mail.ReadWrite", "Mail.Send",
+            "Calendars.ReadWrite",
+        } <= scopes)
+
     def test_post_hire_plan_grants_work_iq_to_only_the_agent_user(self):
         user = {"id": "agent-user", "displayName": "Agent", "userPrincipalName": "agent@example.com"}
         env = {"PUBLISHER_PREFIX": "sample", "AGENT_NAME": "agent", "AGENT_DISPLAY_NAME": "Agent",

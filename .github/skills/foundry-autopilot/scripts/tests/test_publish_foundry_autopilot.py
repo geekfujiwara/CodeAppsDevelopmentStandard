@@ -174,6 +174,13 @@ class PermissionScopeTests(unittest.TestCase):
             if item["resourceAppId"] == publish.WORK_IQ_RESOURCE_APP_ID
         ]
         self.assertEqual(work_iq["scopes"], publish.WORK_IQ_SCOPES)
+        agent365, = [
+            item for item in scopes
+            if item["resourceAppId"] == publish.A365_MCP_RESOURCE_APP_ID
+        ]
+        self.assertIn(
+            "McpServers.OneDriveSharepoint.All", agent365["scopes"]
+        )
 
     def test_publish_refuses_to_omit_the_required_work_iq_resource_app(self):
         with (
