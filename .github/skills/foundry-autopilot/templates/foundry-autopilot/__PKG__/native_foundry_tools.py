@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from typing import Awaitable, Callable
 from urllib.parse import quote, urlsplit
+from xml.etree import ElementTree
 
 import httpx
 from copilot import define_tool
@@ -133,6 +134,16 @@ def check_pptx(
                     raise ValueError(
                         "The PowerPoint did not include speaker notes on every slide."
                     )
+                for name in notes:
+                    text = "".join(
+                        ElementTree.fromstring(archive.read(name)).itertext()
+                    )
+                    if marker:
+                        text = text.replace(marker, "")
+                    if not text.strip():
+                        raise ValueError(
+                            "A PowerPoint speaker-notes slide has no explanation."
+                        )
             if marker:
                 text = "\n".join(
                     archive.read(name).decode("utf-8", "ignore")

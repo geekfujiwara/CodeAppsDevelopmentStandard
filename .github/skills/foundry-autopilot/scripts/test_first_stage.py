@@ -23,6 +23,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from requests import RequestException, Session
@@ -201,6 +202,14 @@ def assert_presentation(
                 len(notes) == expected_slides,
                 "The PowerPoint does not have speaker notes on every slide.",
             )
+            for name in notes:
+                note_text = "".join(
+                    ElementTree.fromstring(archive.read(name)).itertext()
+                ).replace(marker, "")
+                require(
+                    bool(note_text.strip()),
+                    "A PowerPoint speaker-notes slide contains no explanation beyond the marker.",
+                )
         if image_sha256:
             require(
                 any(
