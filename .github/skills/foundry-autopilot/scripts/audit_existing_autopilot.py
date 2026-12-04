@@ -136,6 +136,10 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
             target / "regression" / "first-stage.json",
         ),
         (
+            root / "templates" / "regression" / "scenarios.json",
+            target / "regression" / "scenarios.json",
+        ),
+        (
             template_root / scaffold.CAPABILITY_MANIFEST,
             target / "regression" / "foundry-autopilot-capability-manifest.json",
         ),
@@ -352,6 +356,8 @@ def preview_host_file(host: Path, scaffold) -> bytes:
 
 def audit_static(
     target: Path, env: dict, variables: dict, package_dir: Path, root: Path, scaffold,
+    decisions: dict | None = None,
+    decisions_path: Path | None = None,
 ) -> dict:
     manifest = scaffold.capability_manifest(root)
     pairs = managed_pairs(target, package_dir, root, variables, scaffold)
@@ -459,6 +465,50 @@ def audit_static(
         str(case.get("id")) for case in cases if isinstance(case, dict) and case.get("id")
     }
     missing_cases = sorted(set(manifest["requiredAcceptanceCases"]) - case_ids)
+    scenario_path = target / "regression" / "scenarios.json"
+    scenarios = load_json(scenario_path).get("scenarios") or []
+    scenario_ids = {
+        str(item.get("id"))
+        for item in scenarios
+        if isinstance(item, dict) and item.get("id")
+    }
+    missing_scenarios = sorted(
+        set(manifest["requiredScenarios"]) - scenario_ids
+    )
+    profile = (decisions or {}).get("profileImage") or {}
+    if isinstance(profile, str):
+        profile = {"mode": "file", "path": profile}
+    if not isinstance(profile, dict):
+        profile = {"mode": "invalid"}
+    source_hash = ""
+    mode = str(profile.get("mode") or "").strip()
+    if mode == "file":
+        source = Path(str(profile.get("path") or ""))
+        source = (
+            source
+            if source.is_absolute()
+            else (decisions_path.parent if decisions_path else target) / source
+        )
+        if source.is_file():
+            source_hash = file_hash(source)
+    profile_asset = target / "assets" / "profile.png"
+    profile_contract = {
+        "mode": mode or ("existing-file" if profile_asset.is_file() else ""),
+        "sourceHash": source_hash,
+        "promptHash": (
+            hashlib.sha256(
+                str(profile.get("prompt") or "").encode("utf-8")
+            ).hexdigest()
+            if mode == "generate"
+            else ""
+        ),
+        "sourceUpn": (
+            str(profile.get("upn") or "")
+            if mode == "entra"
+            else ""
+        ),
+        "assetHash": file_hash(profile_asset),
+    }
 
     host_path = package_dir / "host_agent_server.py"
     host_relative = host_path.relative_to(target).as_posix()
@@ -484,6 +534,7 @@ def audit_static(
         "runtime-packages": not missing_packages and not requirements_changes,
         "work-iq-13-tools": not missing_work_iq,
         "first-stage-cases": not missing_cases,
+        "business-flow-scenarios": not missing_scenarios,
         "managed-prompt": not prompt_marker_missing,
         "deployment-environment": not missing_env,
     }
@@ -506,6 +557,8 @@ def audit_static(
         "minimumInstalledSkills": manifest["minimumInstalledSkills"],
         "missingWorkIqTools": missing_work_iq,
         "missingAcceptanceCases": missing_cases,
+        "missingScenarios": missing_scenarios,
+        "profilePhoto": profile_contract,
         "promptMarkerMissing": prompt_marker_missing,
         "missingEnvironment": missing_env,
         "hostPreview": {
@@ -746,7 +799,16 @@ def apply_plan(
         }, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    static = audit_static(target, env, variables, package_dir, root, scaffold)
+    static = audit_static(
+        target,
+        env,
+        variables,
+        package_dir,
+        root,
+        scaffold,
+        _decisions,
+        decisions_path,
+    )
     skill_check = check_installed_skills(
         target, package_dir, env_path, root, env
     )
@@ -768,6 +830,101 @@ def apply_plan(
         "changed": changed,
         "backupRoot": str(backup_root) if backup_root.exists() else "",
         "postApply": static,
+    }
+
+
+def prepare_existing_profile_photo(
+    target: Path,
+    env_path: Path,
+    env: dict,
+    decisions: dict,
+    decisions_path: Path,
+    root: Path,
+    scaffold,
+) -> dict[str, str]:
+    profile = decisions.get("profileImage") or {}
+    if isinstance(profile, str):
+        profile = {"mode": "file", "path": profile}
+    mode = str(profile.get("mode") or "").strip()
+    asset = target / "assets" / "profile.png"
+    child_env = {
+        **os.environ,
+        **env,
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    def run(script: str, *arguments: str) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(root / "scripts" / script),
+                *arguments,
+            ],
+            cwd=target,
+            env=child_env,
+            check=False,
+        )
+        if result.returncode:
+            raise ValueError(
+                f"{script} failed (exit {result.returncode}); "
+                "the agent profile photo is not verified."
+            )
+
+    if mode == "file":
+        scaffold.place_profile_image(
+            decisions, target, decisions_path.parent
+        )
+    elif mode == "entra":
+        source = str(profile.get("upn") or "").strip()
+        run(
+            "fetch_entra_profile_photo.py",
+            "--env",
+            str(env_path),
+            "--out",
+            str(asset),
+            *(["--upn", source] if source else []),
+        )
+    elif mode == "generate" and not asset.is_file():
+        prompt = str(profile.get("prompt") or "").strip()
+        if not prompt or not env.get("IMAGE_MODEL_DEPLOYMENT"):
+            raise ValueError(
+                "Generated profile photos require a prompt and "
+                "IMAGE_MODEL_DEPLOYMENT."
+            )
+        prompt_file = target / "assets" / "profile-prompt.txt"
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+        prompt_file.write_text(prompt + "\n", encoding="utf-8")
+        run(
+            "generate_profile_image.py",
+            "--env",
+            str(env_path),
+            "--prompt-file",
+            str(prompt_file),
+            "--out",
+            str(asset),
+        )
+    if not asset.is_file():
+        raise ValueError(
+            "The existing project has no assets/profile.png for first-stage E2E."
+        )
+    upn = str(env.get("AGENT_UPN") or "").strip()
+    if not upn:
+        raise ValueError(
+            "AGENT_UPN is required to upload the approved agent profile photo."
+        )
+    run(
+        "set_agent_user_photo.py",
+        "--env",
+        str(env_path),
+        "--upn",
+        upn,
+        "--icon",
+        str(asset),
+    )
+    return {
+        "mode": mode or "existing-file",
+        "asset": "assets/profile.png",
+        "uploadedTo": upn,
     }
 
 
@@ -810,7 +967,16 @@ def main() -> int:
         env, _decisions, variables, package_dir = load_context(
             target, env_path, args.decisions, scaffold
         )
-        static = audit_static(target, env, variables, package_dir, root, scaffold)
+        static = audit_static(
+            target,
+            env,
+            variables,
+            package_dir,
+            root,
+            scaffold,
+            _decisions,
+            args.decisions or target / "first-stage.decisions.json",
+        )
         skill_check = check_installed_skills(
             target, package_dir, env_path, root, env
         )
@@ -881,6 +1047,15 @@ def main() -> int:
                 raise ValueError("deploy.ps1 is missing; the existing project has no verified container-only path.")
             deploy_existing_container(target, deploy, env, root)
         if args.post_e2e:
+            final["profilePhoto"] = prepare_existing_profile_photo(
+                target,
+                env_path,
+                env,
+                _decisions,
+                args.decisions or target / "first-stage.decisions.json",
+                root,
+                scaffold,
+            )
             final["postApplyE2E"] = run_e2e(
                 target, env_path, root, args.runtime_version or ""
             )

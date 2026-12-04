@@ -41,6 +41,39 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_first_stage_prompts_are_natural_and_scenarios_are_consecutive(self):
+        regression = SCRIPTS.parent / "templates" / "regression"
+        cases = json.loads(
+            (regression / "first-stage.json").read_text(encoding="utf-8")
+        )["cases"]
+        scenarios = json.loads(
+            (regression / "scenarios.json").read_text(encoding="utf-8")
+        )["scenarios"]
+        by_id = {case["id"]: case for case in cases}
+        self.assertTrue(acceptance.REQUIRED_CASES <= set(by_id))
+        for case in cases:
+            prompt = case["prompt"]
+            if case["id"] != "welcome":
+                self.assertIn("{marker}", prompt)
+            self.assertNotIn("受入テスト", prompt)
+            self.assertNotRegex(prompt, r"まず .*スキルを読み")
+        for scenario in scenarios:
+            positions = [
+                cases.index(by_id[step]) for step in scenario["steps"]
+            ]
+            self.assertEqual(
+                positions,
+                list(range(positions[0], positions[0] + len(positions))),
+            )
+        self.assertEqual(
+            [scenario["id"] for scenario in scenarios],
+            [
+                "image-to-presentation",
+                "news-to-presentation",
+                "custom-skill-lifecycle",
+            ],
+        )
+
     def test_scaffold_route_rejects_an_existing_generated_project(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -116,6 +149,11 @@ class DecisionTests(unittest.TestCase):
                 profileImage={"mode": "generate", "prompt": "A simple avatar"},
             ), Path("unused"))
 
+    def test_entra_profile_needs_no_image_generation_model(self):
+        runner.validate_decisions(
+            answers(profileImage={"mode": "entra", "upn": "owner@example.com"})
+        )
+
     def test_no_optional_reduction_of_standard_features(self):
         blocks = scaffold.resolve_blocks(answers(blocks=["B1"], preset="role"))
         self.assertEqual(set(blocks), set(scaffold.ALL_BLOCKS) - {"B17"})
@@ -137,6 +175,7 @@ class DecisionTests(unittest.TestCase):
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
+            self.assertTrue((target / "regression" / "scenarios.json").is_file())
             self.assertTrue((
                 target / "regression" / "foundry-autopilot-capability-manifest.json"
             ).is_file())
@@ -312,12 +351,14 @@ class ApprovalTests(unittest.TestCase):
                     "frontierLicenseAssigned": True, **overrides}
         (root / "autopilot-approval.json").write_text(json.dumps(evidence))
 
-    def test_requires_same_version_and_real_template_and_license(self):
+    def test_requires_same_template_and_license_while_runtime_version_can_advance(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.evidence(root)
             self.assertEqual(runner.approval(root)["hiredUserId"], "agent-user")
-            for invalid in ({"version": "1"}, {"templateType": "Agent"}, {"hiredUserId": ""},
+            self.evidence(root, version="1")
+            self.assertEqual(runner.approval(root)["latestPublishedRuntimeVersion"], "2")
+            for invalid in ({"blueprintClientId": "other"}, {"templateType": "Agent"}, {"hiredUserId": ""},
                             {"frontierLicenseAssigned": False}):
                 self.evidence(root, **invalid)
                 with self.assertRaises(ValueError):
@@ -647,6 +688,49 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(session.request.call_count, 2)
         auth.get_token.assert_called_once_with("https://management.azure.com/.default", client_id=None)
         self.assertEqual(session.headers["Authorization"], "Bearer refreshed")
+
+    @patch.object(acceptance.time, "sleep")
+    def test_safe_get_retries_transient_graph_gateway_failures(self, sleep):
+        auth = Mock()
+        auth.get_session.return_value.__enter__ = Mock(
+            return_value=auth.get_session.return_value
+        )
+        auth.get_session.return_value.__exit__ = Mock(return_value=False)
+        test = acceptance.Acceptance(
+            {
+                "DATAVERSE_URL": "https://example.com",
+                "PUBLISHER_PREFIX": "sample",
+                "AGENTIC_USER_ID": "agent",
+                "EVAL_AGENT_KEY": "sample",
+            },
+            auth,
+        )
+        session = Mock()
+        unavailable = Mock(status_code=504, headers={"Retry-After": "1"})
+        ok = Mock(status_code=200)
+        ok.content = b'{"ok": true}'
+        ok.headers = {"Content-Type": "application/json"}
+        ok.json.return_value = {"ok": True}
+        session.request.side_effect = [unavailable, ok]
+
+        self.assertEqual(
+            test.request(session, "GET", "https://graph.microsoft.com/v1.0/test"),
+            {"ok": True},
+        )
+        self.assertEqual(session.request.call_count, 2)
+        sleep.assert_called_once_with(1)
+        session.request.reset_mock()
+        post = Mock(status_code=504, headers={})
+        post.raise_for_status.side_effect = RuntimeError("transient")
+        session.request.side_effect = None
+        session.request.return_value = post
+        with self.assertRaisesRegex(RuntimeError, "transient"):
+            test.request(
+                session,
+                "POST",
+                "https://graph.microsoft.com/v1.0/test",
+            )
+        session.request.assert_called_once()
 
     def test_calendar_acceptance_requires_exact_slots_and_no_calendar_write(self):
         marker = "accept-marker"
@@ -1009,6 +1093,36 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(details["speakerNotes"])
         self.assertFalse(details["embeddedConversationImage"])
 
+    def test_powerpoint_brief_requires_links_from_the_prior_news_turn(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        source = "https://news.example.com/product-update"
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "news.pptx"
+            deck = Presentation()
+            slide = deck.slides.add_slide(deck.slide_layouts[5])
+            run = slide.shapes.add_textbox(
+                Inches(1), Inches(1), Inches(6), Inches(1)
+            ).text_frame.paragraphs[0].add_run()
+            run.text = "accept-marker product update"
+            run.hyperlink.address = source
+            deck.save(output)
+            details = acceptance.assert_presentation(
+                output.read_bytes(),
+                "accept-marker",
+                expected_slides=1,
+                required_urls=(source,),
+            )
+            with self.assertRaisesRegex(ValueError, "source links"):
+                acceptance.assert_presentation(
+                    output.read_bytes(),
+                    "accept-marker",
+                    expected_slides=1,
+                    required_urls=("https://news.example.com/missing",),
+                )
+        self.assertEqual(details["preservedConversationUrls"], 1)
+
     def test_cross_origin_paging_never_sends_auth_elsewhere(self):
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
                "AGENTIC_USER_ID": "agent", "EVAL_AGENT_KEY": "sample"}
@@ -1082,6 +1196,10 @@ class AcceptanceTests(unittest.TestCase):
             (root / "regression").mkdir()
             source = SCRIPTS.parent / "templates" / "regression" / "first-stage.json"
             (root / "regression" / "first-stage.json").write_bytes(source.read_bytes())
+            scenarios = SCRIPTS.parent / "templates" / "regression" / "scenarios.json"
+            (root / "regression" / "scenarios.json").write_bytes(
+                scenarios.read_bytes()
+            )
             (root / "first-stage.local.json").write_text(json.dumps({"skillRoot": str(SCRIPTS.parent)}))
             with patch.object(sys, "argv", ["test_first_stage.py", "--target", str(root), "--execute"]):
                 self.assertEqual(acceptance.main(), 2)
@@ -1095,6 +1213,10 @@ class AcceptanceTests(unittest.TestCase):
             (root / "regression").mkdir()
             source = SCRIPTS.parent / "templates" / "regression" / "first-stage.json"
             (root / "regression" / "first-stage.json").write_bytes(source.read_bytes())
+            scenarios = SCRIPTS.parent / "templates" / "regression" / "scenarios.json"
+            (root / "regression" / "scenarios.json").write_bytes(
+                scenarios.read_bytes()
+            )
             (root / "first-stage.local.json").write_text(json.dumps({"skillRoot": str(SCRIPTS.parent)}))
             full = root / "regression" / "first-stage-results.json"
             full.write_text("full report", encoding="utf-8")

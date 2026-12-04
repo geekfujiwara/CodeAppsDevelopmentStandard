@@ -258,7 +258,24 @@ Graph チャットは通常の委任アクセスを使い、移行専用アプ�
 `Chat.Create`、`Chat.Read`、`ChatMessage.Send`、`Calendars.ReadBasic`、`Files.ReadWrite`（共有リンクの解決）、
 `Mail.ReadBasic`、`Presence.Read.All` の委任権限を使う。ディレクトリでの agent user 照合は共通クライアントを使うため、
 テスト用クライアントに管理者権限やディレクトリ権限を追加しない。
+実テナントで上記8 scopeはすべて **`type=User` のdelegated permission** として公開されており、
+テナントがuser consentを許可していれば管理者同意は不要である。client IDが同意済みpublic clientとして登録され、
+`TEAMS_E2E_GRAPH_CLIENT_ID` に設定されていれば、次の読み取り確認から本人の初回browser consentへ進める。
+
+```powershell
+python .github\skills\foundry-autopilot\scripts\check_teams_e2e_consent.py `
+  --env .env
+python .github\skills\foundry-autopilot\scripts\check_teams_e2e_consent.py `
+  --env .env --consent
+```
+
+`--consent` が開くのは本人だけのOAuth同意で、Grant APIやdirectory roleを変更しない。
+`ready=true`、`adminConsentRequiredByScope=false`、`ownerBound=true` を確認する。
+tenantのuser-consent policy自体が無効な場合、またはclient app側でAdmin scopeが静的登録されている場合だけ、
+admin同意が必要である。app-only権限を使うとTeams利用者委任にならないため、管理者を避ける代替にしない。
 同意と本人による初回ブラウザー認証を完了するまでは、準備待ちとして止める。
+`run_first_stage.py --resume` はこの読み取りcheckをTeams E2Eの直前に必ず実行する。
+admin scopeが必要なclient、tenant-wide grantだけのclient、指定owner以外のPrincipal grantは標準合格にしない。
 API による agent user 宛てのメッセージが当該テナントで実際の応答を起動しない場合も未測定で止める。
 既存の 1 対 1 チャットがある場合は必ず再利用する。既存チャットを `POST /chats` で繰り返し作成すると、
 チャネルのメンバー追加と `/help` が同時に処理され、挨拶が重複したように見えることがある。
@@ -274,6 +291,20 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 `first-stage-state.json` が `passed` になる。終了コード2は未測定／未完了で green ではない。
 テストで作成する資料と1回限りの配信は owner のチャットに限定し、報告の識別子から追跡できるよう残す。
 テスト会議は取り消しまで検証する。途中で失敗した場合は同じ識別子の予定を確認して取り消す。
+
+単体機能の成功だけで止めず、`regression/scenarios.json` の3業務フローを同じTeams 1対1会話で実行する。
+
+- `image-to-presentation`: 生成画像のバイトSHA-256を保持し、次turnのPPTXへ同じ画像が埋め込まれたことを確認する。
+- `news-to-presentation`: 先行turnで返した2つの公式URLが後続PPTXのrelationshipへ残り、同じ会話の文脈を使ったことを確認する。
+- `custom-skill-lifecycle`: ownerの明示承認でCustom SkillをDataverseへ作成し、次turnでtriggerからbodyを1件だけ水和して実行した後、scenario rowを削除する。
+
+各プロンプトは利用者が自然に言う依頼文とし、識別子だけを返答に添えてもらう。
+「受入テスト」「このtoolを使え」「実際に実行」を通常の依頼へ混ぜない。
+
+初回のprofile写真もE2E対象にする。decisions JSONの `profileImage.mode=file` は添付パスを
+`assets/profile.png` へコピーし、`mode=entra` は指定UPN（省略時は本人）から写真を取得して中央cropする。
+`mode=generate` は画像モデルで生成する。3経路とも採用済みagent userへJPEGを登録し、
+Graphからbytesを再取得して648×648・画素RMSを照合する。
 
 生成されたランナーは `first-stage.local.json` のスキル配置を参照する。
 プロジェクト移動時は同じ版のスキルを配置してこのローカル参照を更新する。

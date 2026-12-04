@@ -116,7 +116,7 @@ triggers:
 | 質問 | decisions のキー |
 |---|---|
 | AI チームメイトの名前 | `displayName`。`agentName` は名前から kebab-case で導出する |
-| プロフィールアイコンのファイル | `profileImage: {"mode":"file","path":"..."}`。正方形・透過 PNG |
+| プロフィール写真 | 添付ファイル `profileImage: {"mode":"file","path":"..."}`、Entra 写真 `{"mode":"entra","upn":"..."}`、または説明から生成 `{"mode":"generate","prompt":"..."}` |
 | **社外へのメール送信**を許可するか | `externalEmailEnabled`（boolean） |
 | **画像生成**を行うか | `imageGenerationEnabled`（boolean） |
 | 社内・社外それぞれの話し方と絵文字の有無 | `communicationStyle.internal/external: {"tone":"friendly" または "formal","emoji":boolean}` |
@@ -297,6 +297,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [provision_foundry_toolbox.py](scripts/provision_foundry_toolbox.py) | 初回デプロイで Foundry Toolbox を作成／read-backし、Web search と Code Interpreter を既定版へ公開する。既存箱を壊さず新しい不可変 version を使う | 3・6 |
 | [build_autopilot_image.py](scripts/build_autopilot_image.py) | 共通認証の ACR Tasks ビルド。別の Azure CLI ログインを増やさず、指定タグの digest を確認する | 6 |
 | [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
+| [check_teams_e2e_consent.py](scripts/check_teams_e2e_consent.py) | Teams 自動テスト用public clientのGraph delegated scopeをread-backし、不足がUser scopeだけなら本人のbrowser consentで完結できるかを判定する。grant APIは変更しない | 13 |
+| [fetch_entra_profile_photo.py](scripts/fetch_entra_profile_photo.py) | 指定したEntraユーザー、未指定なら本人の `/me` から写真を取得し、中央cropした648×648 PNGを `assets/profile.png` に正規化する | 3・12 |
 | [configure_work_iq.py](scripts/configure_work_iq.py) | 成果物照合用の Work IQ 委任接続と、構成した場合は実行用カタログを検証する。Teams の本人委任 `ask` は独立した個別検証。テナント ポリシーは変更しない | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
@@ -692,8 +694,14 @@ Copy-Item .github/skills/foundry-autopilot/references/templates/PresenceWorker.t
   src/<agent-name>-agent/PresenceWorker.cs
 ```
 
-- 写真は Graph が **JPEG** を要求するので、スクリプトが PNG を 648x648 の JPEG に変換して送る。
-  必要な権限は `ProfilePhoto.ReadWrite.All` または `User.ReadWrite.All`。
+- 添付画像を使う場合は `profileImage.mode=file` とファイルパスを decisions JSON に記録する。
+  Entra の既存写真を使う場合は `profileImage.mode=entra` と任意の source UPN を記録し、
+  `fetch_entra_profile_photo.py` が中央 crop した 648×648 PNG を `assets/profile.png` に保存する。
+  UPN 省略時はサインイン本人の `/me` 写真を使う。他人の写真を読むには
+  `User.ReadBasic.All`、本人の写真なら `User.Read` で足りる。
+- Graph が写真を JPEG として要求するため、`set_agent_user_photo.py` が中央 crop、
+  648×648 JPEG 変換、アップロード、同じ画像の RMS read-back まで行う。
+  書き込み権限は `ProfilePhoto.ReadWrite.All` または `User.ReadWrite.All`。
 - agentUser は Teams クライアントへサインインしないため、そのままでは Offline（×）が出る。
   `PresenceWorker` が Graph のアプリ プレゼンス セッションを更新し、App Service の稼働を反映する。
   heartbeat は起動直後と 2 時間ごと、セッション寿命は 4 時間。
@@ -843,6 +851,10 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 **回帰テストと評価（Step 13）**
 
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
+- [ ] `check_teams_e2e_consent.py --env .env` が対象ownerだけのPrincipal grantと8個のUser delegated scopeをread-backし、Admin consentが必要なscopeを0件と確認した。missing User scopeは`--consent`の本人browser consentで補える
+- [ ] 初回E2Eが `assets/profile.png` と採用済みagent userのGraph写真を再取得し、648×648・画素RMS差・同一画像を検証した。写真は添付file、Entra source、生成の3経路のいずれかでscaffoldから準備されている
+- [ ] 同じTeams会話で、画像→PowerPoint、ニュース→PowerPoint、会話内Custom Skill作成→次turn利用の3 scenarioを連続実行し、単体ケースだけで合格扱いにしていない
+- [ ] Custom Skillはowner private 1対1で明示承認し、Dataverse read-back・trigger index・次turn activationを確認後にscenario用rowをcleanupした
 - [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
 - [ ] 既存対象は `existing-audit` で baseline E2E と全19ケース・Skill・Toolbox・Work IQ・PPTX・Feedback・prompt markerを測った後に、hash承認planだけを適用した
 - [ ] 既存のcustom差分は無断上書きせず、`--allow-managed-overwrite` の明示と `regression/existing-autopilot-backups/` を残した

@@ -189,6 +189,12 @@ class DecisionTests(unittest.TestCase):
             {"profileImage": {"mode": "generate", "prompt": "緑の髪の女性"}}, target, here
         )
         self.assertEqual(mode, "generate")
+        self.assertEqual(
+            scaffold.place_profile_image(
+                {"profileImage": {"mode": "entra"}}, target, here
+            ),
+            "entra",
+        )
         self.assertEqual(scaffold.place_profile_image({}, target, here), "none")
         with self.assertRaises(ValueError):
             scaffold.place_profile_image({"profileImage": "missing.png"}, target, here)

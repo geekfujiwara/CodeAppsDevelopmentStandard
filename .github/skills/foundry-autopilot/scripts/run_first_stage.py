@@ -105,14 +105,18 @@ def validate_decisions(decisions: dict) -> None:
         if resource_group["mode"] != "existing":
             raise ValueError("An existing Foundry project requires an existing resourceGroup.")
     image = decisions.get("profileImage") or {}
-    if not isinstance(image, dict) or image.get("mode") not in ("file", "generate"):
-        raise ValueError("profileImage.mode must be file or generate.")
+    if not isinstance(image, dict) or image.get("mode") not in (
+        "file", "generate", "entra",
+    ):
+        raise ValueError("profileImage.mode must be file, generate, or entra.")
     if image["mode"] == "file" and not image.get("path"):
         raise ValueError("profileImage.path is required when mode is file.")
     if image["mode"] == "generate" and not image.get("prompt"):
         raise ValueError("profileImage.prompt is required when mode is generate.")
     if image["mode"] == "generate" and decisions.get("imageGenerationEnabled") is not True:
         raise ValueError("profileImage.mode=generate requires imageGenerationEnabled=true.")
+    if image["mode"] == "entra" and image.get("upn") and not isinstance(image["upn"], str):
+        raise ValueError("profileImage.upn must be a string when mode=entra.")
     styles = decisions.get("communicationStyle") or {}
     if not isinstance(styles, dict):
         raise ValueError("communicationStyle must be an object.")
@@ -125,13 +129,18 @@ def validate_decisions(decisions: dict) -> None:
 def approval(target: Path) -> dict:
     publication = json.loads((target / "autopilot-publication.json").read_text(encoding="utf-8"))
     evidence = json.loads((target / "autopilot-approval.json").read_text(encoding="utf-8"))
-    for key in ("agentName", "version", "blueprintClientId", "teamsAppId", "titleId"):
+    for key in ("agentName", "blueprintClientId", "teamsAppId", "titleId"):
         if not publication.get(key) or evidence.get(key) != publication[key]:
             raise ValueError(f"Approval is not bound to the published template: {key}")
     if evidence.get("templateType") != "Agent template" or not evidence.get("hiredUserId"):
         raise ValueError("M365 Type=Agent template and Teams hire must be verified in the integrated browser.")
     if evidence.get("frontierLicenseAssigned") is not True:
         raise ValueError("Assign Microsoft 365 Frontier for Autopilot to the hired user first.")
+    # Container-only updates create newer runtime versions behind the same hired
+    # template. The active runtime is independently bound to this blueprint by
+    # the E2E runner, while these template IDs remain unchanged across versions.
+    evidence = dict(evidence)
+    evidence["latestPublishedRuntimeVersion"] = publication.get("version")
     return evidence
 
 
@@ -315,15 +324,27 @@ def main() -> int:
                 run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
             run("provision_foundry_toolbox.py", "--env", str(env_path), "--execute")
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
+            profile = decisions.get("profileImage") or {}
             if decisions["imageGenerationEnabled"]:
                 run("provision_image_model.py", "--env", str(env_path), "--execute", "--shared-auth")
-                profile = decisions.get("profileImage") or {}
                 if profile.get("mode") == "generate":
                     run(
                         "generate_profile_image.py", "--env", str(env_path),
                         "--prompt-file", str(target / "assets" / "profile-prompt.txt"),
                         "--out", str(target / "assets" / "profile.png"),
                     )
+            if profile.get("mode") == "entra":
+                source_arguments = (
+                    ["--upn", str(profile["upn"]).strip()]
+                    if str(profile.get("upn") or "").strip()
+                    else []
+                )
+                run(
+                    "fetch_entra_profile_photo.py",
+                    "--env", str(env_path),
+                    "--out", str(target / "assets" / "profile.png"),
+                    *source_arguments,
+                )
             # Preflight precedes the build; the generated deploy script also preflights before publish.
             run("publish_foundry_autopilot.py", "--env", str(env_path), "--check")
             run("powershell", "-NoProfile", "-File", str(target / "deploy.ps1"))
@@ -348,6 +369,12 @@ def main() -> int:
         run("provision_foundry_toolbox.py", "--env", str(env_path), "--check")
         run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
+        if not environment.get("TEAMS_E2E_GRAPH_CLIENT_ID"):
+            raise ValueError(
+                "Set TEAMS_E2E_GRAPH_CLIENT_ID to the approved public client "
+                "used for owner-only delegated Teams E2E."
+            )
+        run("check_teams_e2e_consent.py", "--env", str(env_path))
         run("test_first_stage.py", "--env", str(env_path), "--target", str(target), "--execute")
         run("run_regression_tests.py", "--env", str(env_path), "--target", str(target), "--check")
         run("setup_foundry_evaluation.py", "--env", str(env_path), "--check", "--mode", "scheduled")

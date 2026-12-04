@@ -34,6 +34,7 @@ TRUSTED_TOOLS = frozenset(
         "create_calendar_event",
         "cancel_calendar_event",
         "send_approved_email",
+        "create_custom_skill",
         "list_schedules",
         "delete_schedule",
         "react_to_message",
@@ -136,7 +137,7 @@ _MAIL_SEND_TOOL = re.compile(
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
 _CALENDAR_WRITE_TOOLS = {
     "create-calendar-event", "cancel-calendar-event", "record-feedback",
-    "send-approved-email",
+    "send-approved-email", "create-custom-skill",
 }
 _WORK_IQ_MUTATING_INTENT = re.compile(
     r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
@@ -144,7 +145,7 @@ _WORK_IQ_MUTATING_INTENT = re.compile(
     re.IGNORECASE,
 )
 _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
-    r"承認(?:します|しました|済み)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
+    r"承認(?:します|しました|済み|して|した|するので)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
     r"|I approve|approved|please send|please create|please update|please delete|confirm",
     re.IGNORECASE,
 )

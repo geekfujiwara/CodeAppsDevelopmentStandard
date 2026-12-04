@@ -2855,3 +2855,31 @@ Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作ら�
   Work IQを先に1回試す。明確なconsent/policy拒否だけ同じrecipient/subject/bodyでGraphへ1回fallbackする。
 - transport failure・未知の結果では送信を増やさない。fallback成功時だけ送信済み保存を完了扱いにし、
   `internal-mail` と `mail-retrieve` が同じcanaryを独立照合する。
+
+## 126. 添付画像や Entra 写真を指定しても、agent user の顔写真が初回E2Eに含まれない
+
+**症状**: `assets/profile.png` はあるのに Teams package の icon だけ更新され、
+agent user の profile card / People picker / メール差出人アバターが無いか別画像のまま残る。
+縦長の添付をそのまま648×648へresizeすると顔が歪む。
+
+**原因**: Teams app package のiconと、採用済みagent userのGraph profile photoは別設定。
+写真uploadを初回scaffoldのStep 12へ入れないと、内容は生成されていてもアカウントへ届かない。
+
+**対処（恒久対策済み）**:
+
+- decisions JSONは `profileImage.mode=file`、`entra`、`generate` の3経路を受け付ける。
+- `fetch_entra_profile_photo.py` は指定UPN（省略時は本人 `/me`）の写真を取得し、中央crop→648×648 PNGへ正規化する。
+- `set_agent_user_photo.py` はEXIF、中央crop、JPEG変換、upload、Graph再取得、64×64 RMS比較まで1本で行う。
+- `setup_autopilot_instance.py` は採用後に写真をagent userへ登録する。
+- full `test_first_stage.py` は `assets/profile.png` とGraphから返ったagent user写真の寸法とRMSを必須証跡にする。
+
+## 127. 単体ケースは全部通るのに、会話を跨ぐSkill・画像・ニュースの再利用が失敗する
+
+**症状**: 画像生成とPPTX、ニュース検索とPPTX、Custom Skill保存は個別に通るが、
+後続turnで元画像・出典・新しいSkillが使われない。
+
+**対処（恒久対策済み）**: `regression/scenarios.json` で連続turnの3業務フローを定義し、
+full E2Eは単体ケースの後ではなく、同じ1対1会話の連続ケースとして実行する。
+画像はSHA-256 byte一致、ニュースは直前の2 URL、Custom Skillはowner承認・trigger index・
+次turn activation・read-back・cleanupを照合する。Custom Skillのbodyは毎turn全件へ展開せず、
+summaryのtrigger indexだけ照合して1件のbodyを水和する。

@@ -32,9 +32,9 @@ ASK = "work_iq_ask"
 READ = "work_iq_read"
 PEOPLE = "search_company_people"
 _call_id: ContextVar[str | None] = ContextVar("work_iq_gateway_call_id", default=None)
-_marker = re.compile(r"^テスト識別子: (accept-[0-9a-f]{32}-workiq-ask)(?:\r?\n|$)")
+_marker = re.compile(r"(accept-[0-9a-f]{32}-workiq-ask)")
 _people_marker = re.compile(
-    r"^テスト識別子: (accept-[0-9a-f]{32}-workiq-people)(?:\r?\n|$)"
+    r"(accept-[0-9a-f]{32}-workiq-people)"
 )
 DIRECTORY_FIELDS = (
     "id,displayName,mail,userPrincipalName,jobTitle,department,"
@@ -222,8 +222,8 @@ def build_work_iq_tools(
     if not (activity.type == "message" and str(activity.channel_id).startswith("msteams")
             and owner and sender == owner and chat_id and activity.id and question):
         return []
-    match = _marker.match(question)
-    people_match = _people_marker.match(question)
+    match = _marker.search(question)
+    people_match = _people_marker.search(question)
     version = os.getenv("FOUNDRY_AGENT_VERSION", "")
     # Keep the actual request ID with this turn's handler, not with a global user or cached session.
     call_id = _call_id.get()

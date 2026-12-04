@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "id": "image-to-presentation",
+      "steps": ["image", "presentation-history"],
+      "requiresEnv": ["IMAGE_GENERATION_ENABLED"]
+    },
+    {
+      "id": "news-to-presentation",
+      "steps": ["news-web", "presentation-brief"]
+    },
+    {
+      "id": "custom-skill-lifecycle",
+      "steps": ["custom-skill-create", "custom-skill-use"]
+    }
+  ]
+}

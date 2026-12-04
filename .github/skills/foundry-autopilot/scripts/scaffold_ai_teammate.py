@@ -290,6 +290,18 @@ def build_plan(decisions: dict[str, object], target: Path) -> ScaffoldPlan:
                 or not resource_group.get("name")):
             raise ValueError("An existing foundryProject requires an existing named resourceGroup.")
     profile_image = decisions.get("profileImage") or {}
+    if isinstance(profile_image, dict):
+        profile_mode = str(profile_image.get("mode", "none"))
+        if profile_mode not in ("file", "generate", "entra", "none"):
+            raise ValueError(
+                "profileImage.mode must be file, generate, entra, or none."
+            )
+        if (
+            profile_mode == "entra"
+            and profile_image.get("upn") is not None
+            and not isinstance(profile_image.get("upn"), str)
+        ):
+            raise ValueError("profileImage.upn must be a string.")
     if (isinstance(profile_image, dict)
             and profile_image.get("mode") == "generate"
             and decisions.get("imageGenerationEnabled") is not True):
@@ -1125,6 +1137,10 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     shutil.copy2(skill_root / "templates" / "regression" / "first-stage.json",
                  plan.target / "regression" / "first-stage.json")
     shutil.copy2(
+        skill_root / "templates" / "regression" / "scenarios.json",
+        plan.target / "regression" / "scenarios.json",
+    )
+    shutil.copy2(
         skill_root / "templates" / "foundry-autopilot" / CAPABILITY_MANIFEST,
         plan.target / "regression" / "foundry-autopilot-capability-manifest.json",
     )
@@ -1162,6 +1178,9 @@ def place_profile_image(decisions: dict[str, object], target: Path, decisions_di
         (target / "assets").mkdir(parents=True, exist_ok=True)
         (target / "assets" / "profile-prompt.txt").write_text(prompt + "\n", encoding="utf-8")
         return "generate"
+    if mode == "entra":
+        (target / "assets").mkdir(parents=True, exist_ok=True)
+        return "entra"
     return "none"
 
 
@@ -1403,6 +1422,7 @@ def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
     paths.append(package_dir / "prompts" / "system.md")
     paths.append(plan.target / "deploy.ps1")
     paths.append(plan.target / "regression" / "first-stage.json")
+    paths.append(plan.target / "regression" / "scenarios.json")
     paths.append(plan.target / "regression" / "foundry-autopilot-capability-manifest.json")
     return paths
 
