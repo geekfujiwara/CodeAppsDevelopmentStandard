@@ -191,9 +191,18 @@ class ExistingAuditTests(unittest.TestCase):
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
-        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 19)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 21)
         self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
         self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
+        self.assertIn("custom-skill-use", manifest["requiredAcceptanceCases"])
+        self.assertEqual(
+            set(manifest["requiredScenarios"]),
+            {
+                "image-to-presentation",
+                "news-to-presentation",
+                "custom-skill-lifecycle",
+            },
+        )
         self.assertIn("create_presentation_from_conversation", manifest["managedPromptSection"])
         self.assertIn("record_feedback", manifest["managedPromptSection"])
         package_files = {
@@ -561,6 +570,35 @@ class ExistingAuditTests(unittest.TestCase):
                 (SCRIPTS / "test_first_stage.py").resolve(),
             )
 
+    def test_existing_baseline_uses_the_pre_upgrade_runner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            runner = target / "scripts" / "test_first_stage.py"
+            runner.parent.mkdir(parents=True)
+            runner.write_text("# pre-upgrade runner\n", encoding="utf-8")
+            with patch.object(
+                audit.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=0, stdout="", stderr=""
+                ),
+            ) as execute:
+                result = audit.run_e2e(
+                    target,
+                    target / ".env",
+                    SCRIPTS.parent,
+                    baseline=True,
+                )
+            self.assertTrue(result["measured"])
+            consent_command = execute.call_args_list[0].args[0]
+            runner_command = execute.call_args_list[1].args[0]
+            self.assertEqual(
+                Path(consent_command[1]).resolve(),
+                (SCRIPTS / "check_teams_e2e_consent.py").resolve(),
+            )
+            self.assertEqual(Path(runner_command[1]).resolve(), runner.resolve())
+            self.assertNotIn("--baseline", runner_command)
+
     def test_existing_container_deploy_uses_process_scoped_execution_policy(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -616,11 +654,20 @@ class ExistingAuditTests(unittest.TestCase):
                 patch.object(audit, "run_e2e", return_value={
                     "measured": True, "status": "passed", "returnCode": 0,
                 }) as post_e2e,
+                patch.object(
+                    audit,
+                    "prepare_existing_profile_photo",
+                    return_value={
+                        "mode": "existing-file",
+                        "asset": "assets/profile.png",
+                    },
+                ) as prepare_photo,
                 patch.object(audit, "check_installed_skills", return_value=SKILL_CHECK),
                 patch.object(audit, "root_from_target", return_value=SCRIPTS.parent),
             ):
                 self.assertEqual(audit.main(), 0)
             post_e2e.assert_called_once()
+            prepare_photo.assert_called_once()
 
     def test_apply_rejects_a_plan_hash_that_does_not_match_the_saved_or_live_plan(self):
         with tempfile.TemporaryDirectory() as temporary:

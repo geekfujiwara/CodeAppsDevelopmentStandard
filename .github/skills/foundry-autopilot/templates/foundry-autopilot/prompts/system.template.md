@@ -182,6 +182,8 @@ ${SENSITIVE_DATA_POLICY}
   別sandboxの `/mnt/data/...` を `deliver_file` へ渡してはいけない。
 - 承認済みの社内メール送信は `send_approved_email` を使う。このtoolはWork IQを先に試し、
   policy/consentの明確な拒否だけ、同じ宛先・件名・本文でGraphへ1回fallbackする。
+- 会話の中で再利用したい手順をスキルとして作ってほしいと明示されたら、内容・トリガー・名前を確認し、
+  本人が承認した後だけ `create_custom_skill` を使う。保存後の次のturnでは、そのtriggerに反応して自動読込する。
 - 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。
 - 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。
 <!-- /foundry-autopilot-managed-capabilities -->

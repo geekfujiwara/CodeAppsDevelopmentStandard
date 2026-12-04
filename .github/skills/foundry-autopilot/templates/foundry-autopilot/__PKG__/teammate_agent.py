@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 import httpx
 from azure.ai.projects.aio import AIProjectClient
+from azure.core.exceptions import AzureError
 from azure.identity.aio import DefaultAzureCredential, ManagedIdentityCredential
 from microsoft_agents.activity import Activity, Attachment
 from microsoft_agents.hosting.core import Authorization, TurnContext
@@ -92,9 +93,26 @@ def is_outbound_teams_request(message: str) -> bool:
     )
 
 
+def is_owner_private_teams(activity: Activity) -> bool:
+    activity_type = getattr(activity, "type", "") or ""
+    caller = getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
+    channel = getattr(activity, "channel_id", "") or ""
+    conversation_type = (
+        getattr(getattr(activity, "conversation", None), "conversation_type", "")
+        or ""
+    )
+    return bool(
+        str(activity_type).casefold() == "message"
+        and str(channel).startswith("msteams")
+        and str(conversation_type).casefold() in {"personal", "oneonone"}
+        and caller == os.getenv("TEAMMATE_OWNER_ID", "")
+    )
+
+
 def history_presentation_filename(message: str) -> Optional[str]:
     if not (
         re.search(r"先ほど|さっき|前の|同じ画像|previous|earlier|same image", message, re.I)
+        and re.search(r"画像|写真|イラスト|図|image|picture|photo", message, re.I)
         and re.search(r"PowerPoint|pptx|スライド", message, re.I)
         and re.search(r"作成|作って|生成|create|build", message, re.I)
     ):
@@ -195,6 +213,7 @@ class TeammateAgent(AgentInterface):
         self._skill_dirs = [d for d in (self._root / SKILLS_DIRNAME, Path.cwd() / SKILLS_DIRNAME) if d.is_dir()]
         self._brain: CopilotBrain | None = None
         self._skill_sync = None
+        self._custom_skills = None
         self._test_worker = None
         self._evaluation_worker = None
         self.schedule_book = None
@@ -248,9 +267,11 @@ class TeammateAgent(AgentInterface):
         from .skill_sync import SkillSync
         from .test_worker import TestWorker
         from .evaluation_worker import EvaluationWorker
+        from .custom_skills import CustomSkillStore
 
         self._skill_sync = SkillSync(directories=self._skill_dirs)
         self._skill_sync.start()
+        self._custom_skills = CustomSkillStore()
         self._test_worker = TestWorker(
             run_turn=self._run_headless_turn, judge=self._judge_text, facts=self._judge_facts()
         )
@@ -275,6 +296,8 @@ class TeammateAgent(AgentInterface):
         for component in (self._skill_sync, self._test_worker, self._evaluation_worker):
             if component is not None:
                 await component.stop()
+        if self._custom_skills is not None:
+            await self._custom_skills.close()
         if self.schedule_book is not None:
             await self.schedule_book.close()
         if getattr(self, "_turn_mirror", None) is not None:
@@ -307,7 +330,50 @@ class TeammateAgent(AgentInterface):
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
-        activated_skill_text, activated_skills = activate_requested(message, self._skill_dirs)
+        custom_create_request = False
+        if (
+            self._custom_skills is not None
+            and self._custom_skills.enabled
+            and is_owner_private_teams(activity)
+        ):
+            from .custom_skills import is_create_request
+
+            custom_create_request = is_create_request(raw_message)
+        if custom_create_request:
+            activated_skill_text, activated_skills = "", []
+            instructions += (
+                "\n\n## Custom Skill creation route\n"
+                "この依頼は会話内のCustom Skill作成である。"
+                "ファイル用スキルやコード実行ではなく、利用者の明示承認を確認し、"
+                "create_custom_skill だけで保存・読み戻しする。"
+            )
+        else:
+            activated_skill_text, activated_skills = activate_requested(
+                message, self._skill_dirs
+            )
+        if self._custom_skills is not None and is_owner_private_teams(activity):
+            try:
+                custom_text, custom_names = (
+                    await self._custom_skills.activate_requested(raw_message)
+                )
+            except (
+                AzureError,
+                httpx.HTTPError,
+                OSError,
+                ValueError,
+            ) as error:
+                logger.exception(
+                    "Custom Skill activation unavailable for this turn: %s",
+                    error,
+                )
+                custom_text, custom_names = "", []
+            if custom_text:
+                activated_skill_text = (
+                    activated_skill_text
+                    + ("\n\n" if activated_skill_text else "")
+                    + custom_text
+                )
+                activated_skills.extend(custom_names)
         if activated_skill_text:
             instructions += "\n\n## Requested Agent Skills\n" + activated_skill_text
             from .eval_turns import acceptance_marker
@@ -835,7 +901,11 @@ class TeammateAgent(AgentInterface):
         ) or ""
         requester = (
             caller_id
-            if not scheduled and caller_id == os.getenv("TEAMMATE_OWNER_ID")
+            if (
+                not scheduled
+                and is_owner_private_teams(context.activity)
+                and caller_id == os.getenv("TEAMMATE_OWNER_ID")
+            )
             else ""
         )
         tools: list[Any] = [
@@ -843,6 +913,14 @@ class TeammateAgent(AgentInterface):
                 graph_token=graph_token, requester=requester
             )
         ]
+        if self._custom_skills is not None and requester:
+            from .custom_skills import build_custom_skill_tool
+
+            custom_skill_tool = build_custom_skill_tool(
+                store=self._custom_skills
+            )
+            if custom_skill_tool is not None:
+                tools.append(custom_skill_tool)
         availability_only = False
         from . import reactions
         if not scheduled and (activity := context.activity):

@@ -117,6 +117,7 @@ class GuardTests(unittest.TestCase):
     def test_delivered_file_result_is_trusted(self):
         self.assertTrue(uc.is_trusted("deliver_file"))
         self.assertTrue(uc.is_trusted("send_approved_email"))
+        self.assertTrue(uc.is_trusted("create_custom_skill"))
 
     def test_work_iq_all_tools_keep_writes_behind_explicit_teams_approval(self):
         for tool, args in (
@@ -150,13 +151,22 @@ class GuardTests(unittest.TestCase):
         ))
 
     def test_calendar_fallback_tools_require_explicit_teams_approval(self):
-        for tool in ("create_calendar_event", "cancel_calendar_event", "record_feedback"):
+        for tool in (
+            "create_calendar_event",
+            "cancel_calendar_event",
+            "record_feedback",
+            "create_custom_skill",
+        ):
             with self.subTest(tool=tool):
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     tool, {}, message="予定を作成したい", channel="msteams"
                 ))
                 self.assertIsNone(uc.guard_work_iq_write(
                     tool, {}, message="予定を作成してよいと承認します", channel="msteams"
+                ))
+                self.assertIsNone(uc.guard_work_iq_write(
+                    tool, {}, message="この内容と保存先を承認するので、実行してください",
+                    channel="msteams"
                 ))
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     tool, {}, message="承認します", channel="agents:email"

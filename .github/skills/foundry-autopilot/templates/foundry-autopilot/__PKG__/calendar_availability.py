@@ -24,7 +24,7 @@ GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 WORK_IQ_SCOPE = "api://workiq.svc.cloud.microsoft/.default"
 WORK_IQ_ENDPOINT = "https://workiq.svc.cloud.microsoft/mcp"
 INTERVAL_MINUTES = 30
-_MARKER = re.compile(r"^テスト識別子: (accept-[0-9a-f]{32}-agent-calendar-availability)(?:\r?\n|$)")
+_MARKER = re.compile(r"(accept-[0-9a-f]{32}-agent-calendar-availability)")
 
 
 class AvailabilityParams(BaseModel):
@@ -214,7 +214,7 @@ def build_calendar_availability(
     if not (activity.type == "message" and str(activity.channel_id).startswith("msteams")
             and requester and requester == owner and chat_id and activity.id):
         return None
-    marker = _MARKER.match(activity.text or "")
+    marker = _MARKER.search(activity.text or "")
     domains = {value.strip().lower() for value in internal_domains.split(",") if value.strip()}
 
     def evidence(route: str, outcome: str, fallback_reason: str = "") -> None:

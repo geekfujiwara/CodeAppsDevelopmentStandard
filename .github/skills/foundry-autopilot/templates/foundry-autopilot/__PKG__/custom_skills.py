@@ -1,0 +1,278 @@
+"""Create and activate owner-approved custom Agent Skills in the evaluation hub."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from copilot import Tool, define_tool
+from copilot.tools import ToolResult
+from azure.core.exceptions import AzureError
+import httpx
+from pydantic import BaseModel, Field
+
+from .dataverse import Dataverse, eval_agent_key, odata_literal
+
+logger = logging.getLogger(__name__)
+CREATE_TOOL = "create_custom_skill"
+TRIGGER_PREFIX = "CUSTOM_SKILL_TRIGGERS="
+BODY_MAX = 8_000
+SKILL_MAX = 50
+INDEX_TTL_SECONDS = 30
+CREATE_INTENT = re.compile(
+    r"スキル.{0,12}(?:作|保存|登録)|"
+    r"(?:作|保存|登録).{0,12}スキル|"
+    r"再利用.{0,20}(?:手順|定型)",
+    re.IGNORECASE,
+)
+
+
+def is_create_request(message: str) -> bool:
+    return CREATE_INTENT.search(message or "") is not None
+
+
+class CustomSkillParams(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,60}$")
+    title: str = Field(min_length=1, max_length=120)
+    summary: str = Field(min_length=1, max_length=500)
+    triggers: list[str] = Field(min_length=1, max_length=8)
+    instructions: str = Field(min_length=20, max_length=BODY_MAX)
+
+
+def skill_body(params: CustomSkillParams) -> str:
+    triggers = [value.strip() for value in params.triggers if value.strip()]
+    if "\n" in params.title or "\r" in params.title:
+        raise ValueError("Custom Skill titles must stay on one line.")
+    if len(triggers) != len(params.triggers) or any(
+        len(value) < 2
+        or len(value) > 80
+        or "\n" in value
+        or "\r" in value
+        for value in triggers
+    ):
+        raise ValueError("Custom Skill triggers must be distinct short phrases.")
+    if len(set(value.casefold() for value in triggers)) != len(triggers):
+        raise ValueError("Custom Skill triggers must be unique.")
+    quoted = "\n".join(
+        f"  - {json.dumps(value, ensure_ascii=False)}" for value in triggers
+    )
+    body = (
+        "---\n"
+        f"name: {json.dumps(params.name)}\n"
+        f"description: {json.dumps(params.summary, ensure_ascii=False)}\n"
+        "category: custom\n"
+        f"triggers:\n{quoted}\n"
+        "---\n\n"
+        f"# {params.title}\n\n"
+        f"{params.instructions.strip()}\n"
+    )
+    if len(body.encode("utf-8")) > BODY_MAX + 2_000:
+        raise ValueError("The generated Custom Skill is too large.")
+    return body
+
+
+def summary_index(summary: str, triggers: list[str]) -> str:
+    return (
+        summary.strip()
+        + "\n"
+        + TRIGGER_PREFIX
+        + json.dumps(triggers, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def indexed_triggers(summary: str) -> list[str]:
+    if TRIGGER_PREFIX not in summary:
+        return []
+    try:
+        value = json.loads(summary.split(TRIGGER_PREFIX, 1)[1].strip())
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [
+        str(item)
+        for item in value
+        if isinstance(item, str)
+    ] if isinstance(value, list) else []
+
+
+class CustomSkillStore:
+    def __init__(
+        self,
+        *,
+        prefix: str | None = None,
+        agent_key: str | None = None,
+    ) -> None:
+        self.prefix = (prefix or os.getenv("PUBLISHER_PREFIX", "")).strip()
+        self.agent_key = (agent_key or eval_agent_key()).strip()
+        self._dataverse = Dataverse()
+        self._index_cache: tuple[float, list[dict[str, Any]]] | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.prefix and self.agent_key and self._dataverse.enabled)
+
+    async def close(self) -> None:
+        await self._dataverse.close()
+
+    async def activate_requested(
+        self, message: str
+    ) -> tuple[str, list[str]]:
+        if not self.enabled:
+            return "", []
+        entity_set = f"{self.prefix}_skills"
+        key = f"{self.prefix}_"
+        query = (
+            f"{entity_set}?$select={key}skillid,{key}skillkey,"
+            f"{key}name,{key}summary"
+            f"&$filter={key}agentkey eq '{odata_literal(self.agent_key)}'"
+            f" and {key}builtin eq false&$top={SKILL_MAX}"
+        )
+        now = time.monotonic()
+        if self._index_cache and now - self._index_cache[0] < INDEX_TTL_SECONDS:
+            rows = self._index_cache[1]
+        else:
+            rows = (await self._dataverse.get(query)).get("value") or []
+            self._index_cache = (now, rows)
+        folded = message.casefold()
+        matches = []
+        for row in rows:
+            triggers = indexed_triggers(
+                str(row.get(f"{key}summary") or "")
+            )
+            if any(trigger.casefold() in folded for trigger in triggers):
+                matches.append(row)
+        if not matches:
+            return "", []
+        if len(matches) > 1:
+            logger.warning(
+                "Custom Skill activation is ambiguous: %d rows for agent %s",
+                len(matches),
+                self.agent_key,
+            )
+            return "", []
+        row = matches[0]
+        skill_id = str(row.get(f"{key}skillid") or "")
+        if not skill_id:
+            raise ValueError("The matched Custom Skill has no row identifier.")
+        body = await self._dataverse.get(
+            f"{entity_set}({skill_id})?$select={key}body,{key}name"
+        )
+        content = str(body.get(f"{key}body") or "")
+        name = str(body.get(f"{key}name") or row.get(f"{key}name") or "")
+        if not content or not re.fullmatch(
+            r"[a-z][a-z0-9-]{0,60}", name
+        ):
+            raise ValueError("The matched Custom Skill is incomplete.")
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
+        return (
+            f'<AGENT_SKILL name="{name}" hash="{digest}">\n{content}\n</AGENT_SKILL>',
+            [name],
+        )
+
+    async def create(self, params: CustomSkillParams) -> dict[str, Any]:
+        if not self.enabled:
+            raise ValueError("Custom Skill storage is not configured.")
+        body = skill_body(params)
+        entity_set = f"{self.prefix}_skills"
+        key = f"{self.prefix}_"
+        skill_key = f"{self.agent_key}:{params.name}"
+        query = (
+            f"{entity_set}?$select={key}skillid,{key}body,{key}name,"
+            f"{key}skillkey"
+            f"&$filter={key}skillkey eq '{odata_literal(skill_key)}'&$top=2"
+        )
+        rows = (await self._dataverse.get(query)).get("value") or []
+        if rows:
+            if (
+                len(rows) == 1
+                and rows[0].get(f"{key}name") == params.name
+                and rows[0].get(f"{key}body") == body
+            ):
+                self._index_cache = None
+                return {
+                    "id": rows[0][f"{key}skillid"],
+                    "name": params.name,
+                    "reused": True,
+                }
+            raise ValueError(
+                "A different Custom Skill already uses this name."
+            )
+        count = (
+            await self._dataverse.get(
+                f"{entity_set}?$select={key}skillid"
+                f"&$filter={key}agentkey eq '{odata_literal(self.agent_key)}'"
+                f" and {key}builtin eq false&$top={SKILL_MAX + 1}"
+            )
+        ).get("value") or []
+        if len(count) >= SKILL_MAX:
+            raise ValueError("The teammate already has 50 Custom Skills.")
+        record = {
+            f"{key}name": params.name,
+            f"{key}skillkey": skill_key,
+            f"{key}agentkey": self.agent_key,
+            f"{key}title": params.title,
+            f"{key}summary": summary_index(
+                params.summary, list(params.triggers)
+            ),
+            f"{key}body": body,
+            f"{key}builtin": False,
+            f"{key}syncedon": datetime.now(timezone.utc).isoformat(),
+        }
+        row_id = await self._dataverse.post_created(entity_set, record)
+        self._index_cache = None
+        read_back = await self._dataverse.get(
+            f"{entity_set}({row_id})?$select={key}skillid,{key}skillkey,"
+            f"{key}name,{key}body,{key}builtin"
+        )
+        if (
+            read_back.get(f"{key}skillid") != row_id
+            or read_back.get(f"{key}skillkey") != skill_key
+            or read_back.get(f"{key}name") != params.name
+            or read_back.get(f"{key}body") != body
+            or read_back.get(f"{key}builtin") is not False
+        ):
+            await self._dataverse.delete(
+                entity_set, row_id, ignore_missing=True
+            )
+            raise ValueError(
+                "The Custom Skill did not read back exactly after creation."
+            )
+        return {"id": row_id, "name": params.name, "reused": False}
+
+
+def build_custom_skill_tool(*, store: CustomSkillStore) -> Tool | None:
+    if not store.enabled:
+        return None
+
+    async def create(
+        params: CustomSkillParams, _invocation
+    ) -> str | ToolResult:
+        try:
+            result = await store.create(params)
+        except (AzureError, httpx.HTTPError, OSError, ValueError) as error:
+            logger.warning("Custom Skill creation failed: %s", error)
+            return ToolResult(
+                text_result_for_llm=(
+                    "The Custom Skill was not created and read back."
+                ),
+                result_type="failure",
+                error="custom-skill-create-failed",
+            )
+        return json.dumps(result, ensure_ascii=False)
+
+    return define_tool(
+        CREATE_TOOL,
+        description=(
+            "Create one owner-approved reusable Agent Skill in the shared "
+            "evaluation hub. Use a kebab-case name, natural trigger phrases, "
+            "and concrete instructions. The skill becomes available on the "
+            "next turn without adding it to the container."
+        ),
+        handler=create,
+        params_type=CustomSkillParams,
+    )

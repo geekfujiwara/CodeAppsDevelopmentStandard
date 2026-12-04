@@ -22,6 +22,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
@@ -36,6 +37,7 @@ CALENDAR_CASE = "agent-calendar-availability"
 REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
                   CALENDAR_CASE, "workiq-people", "presentation-history", "presentation-brief",
                   "code-execution", "skill-recommendation",
+                  "custom-skill-create", "custom-skill-use",
                   "feedback-intake", "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
                   "routine", "dataverse"}
 OPTIONAL_CASES = {"workiq-ask"}
@@ -196,6 +198,7 @@ def assert_presentation(
     *,
     expected_slides: int = 3,
     speaker_notes: bool = False,
+    required_urls: tuple[str, ...] = (),
 ) -> dict:
     require(bool(data) and len(data) <= 10_000_000, "PowerPoint artifact is empty or too large.")
     from pptx import Presentation
@@ -212,6 +215,11 @@ def assert_presentation(
         names = archive.namelist()
         slides = [name for name in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]
         media = [name for name in names if name.startswith("ppt/media/")]
+        package_text = html.unescape("\n".join(
+            archive.read(name).decode("utf-8", "ignore")
+            for name in names
+            if name.endswith((".xml", ".rels"))
+        ))
         require(
             len(slides) == expected_slides,
             f"The PowerPoint has {len(slides)} slides, expected {expected_slides}.",
@@ -248,10 +256,18 @@ def assert_presentation(
                 ),
                 "The prior Teams image was not embedded byte-for-byte in the PowerPoint.",
             )
+        missing_urls = [
+            url for url in required_urls if url not in package_text
+        ]
+        require(
+            not missing_urls,
+            "The PowerPoint did not preserve the source links from the preceding conversation.",
+        )
     return {
         "slides": len(slides),
         "speakerNotes": speaker_notes,
         "embeddedConversationImage": bool(image_sha256),
+        "preservedConversationUrls": len(required_urls),
     }
 
 
@@ -295,7 +311,11 @@ def assert_calendar_reply(marker: str, expected: list[tuple[str, str, str]], rep
     require(not re.search(r"件名|場所|本文|subject|location", actual, re.I),
             "The availability reply exposed calendar event details.")
     for start, end, label in expected:
-        pattern = rf"(?<!\d){re.escape(start)}\s*[〜～~\-–—]\s*{re.escape(end)}\s*[：:]\s*{label}"
+        pattern = (
+            rf"(?<!\d){re.escape(start)}\s*[〜～~\-–—]\s*"
+            rf"{re.escape(end)}\s*(?:[（(][^）)]{{1,24}}[）)])?\s*"
+            rf"[：:]\s*{label}"
+        )
         require(re.search(pattern, actual) is not None,
                 f"Teams did not report the independently verified {start}-{end} {label} slot.")
 
@@ -339,14 +359,39 @@ class Acceptance:
         self._work_iq = None
         self.last_image_sha256 = ""
         self.people_expected_name = ""
+        self.case_contexts: dict[str, dict[str, Any]] = {}
+        suffix = uuid.uuid4().hex[:10]
+        self.custom_skill_name = f"conversation-summary-{suffix}"
+        self.custom_skill_trigger = f"定型まとめ {suffix}"
+        self.custom_skill_canary = f"skill-ready-{suffix}"
 
     def request(self, session, method: str, url: str, **kwargs):
-        response = session.request(method, url, timeout=60, **kwargs)
-        if response.status_code == 401 and id(session) in self._session_auth:
-            scope, client_id = self._session_auth[id(session)]
-            token = self.auth.get_token(scope, client_id=client_id)
-            session.headers["Authorization"] = f"Bearer {token}"
+        refreshed = False
+        for attempt in range(3):
             response = session.request(method, url, timeout=60, **kwargs)
+            if (
+                response.status_code == 401
+                and not refreshed
+                and id(session) in self._session_auth
+            ):
+                scope, client_id = self._session_auth[id(session)]
+                token = self.auth.get_token(scope, client_id=client_id)
+                session.headers["Authorization"] = f"Bearer {token}"
+                refreshed = True
+                continue
+            if (
+                method.upper() == "GET"
+                and response.status_code in {429, 502, 503, 504}
+                and attempt < 2
+            ):
+                retry_after = response.headers.get("Retry-After", "2")
+                try:
+                    delay = min(max(int(retry_after), 1), 10)
+                except ValueError:
+                    delay = 2
+                time.sleep(delay)
+                continue
+            break
         response.raise_for_status()
         return response.json() if response.content and response.headers.get("Content-Type", "").startswith("application/json") else {}
 
@@ -549,6 +594,7 @@ class Acceptance:
         expected_slides: int = 3,
         speaker_notes: bool = False,
         use_conversation_image: bool = False,
+        required_urls: tuple[str, ...] = (),
     ) -> dict:
         if use_conversation_image:
             require(
@@ -597,6 +643,7 @@ class Acceptance:
             self.last_image_sha256 if use_conversation_image else "",
             expected_slides=expected_slides,
             speaker_notes=speaker_notes,
+            required_urls=required_urls,
         )
         return {
             "messageId": message_id, "bytes": len(data), "scope": expected_scope,
@@ -635,6 +682,33 @@ class Acceptance:
                     self.last_image_sha256 = hashlib.sha256(response.content).hexdigest()
                     return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
         raise ValueError("No decodable Teams image was delivered by the agent during this turn.")
+
+    def profile_photo(self, source: Path) -> dict:
+        if not source.is_file():
+            raise ValueError(
+                "The initial E2E requires assets/profile.png; select a file or "
+                "an Entra profile-photo source during scaffold."
+            )
+        from set_agent_user_photo import photo_evidence, to_jpeg
+
+        response = self.directory.get(
+            f"{GRAPH}/users/{self.agent}/photo/$value",
+            timeout=60,
+        )
+        if response.status_code == 404:
+            raise ValueError(
+                "The hired agent user has no Entra profile photo."
+            )
+        response.raise_for_status()
+        evidence = photo_evidence(to_jpeg(source), response.content)
+        require(
+            evidence["matches"],
+            "The hired agent photo does not match assets/profile.png.",
+        )
+        return {
+            "source": source.relative_to(source.parent.parent).as_posix(),
+            **evidence,
+        }
 
     def received_mail(self, marker: str, sent_at: str) -> dict:
         deadline = time.monotonic() + self.timeout
@@ -697,6 +771,81 @@ class Acceptance:
                 return {"id": row_id, "removed": True}
             time.sleep(self.poll)
         raise TimeoutError("The feedback skill did not create and read back its acceptance row.")
+
+    def custom_skill(self) -> dict[str, Any] | None:
+        p = self.prefix
+        entity_set = f"{p}_skills"
+        id_field = f"{p}_skillid"
+        rows = self.collection(
+            self.dv,
+            f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}",
+            params={
+                "$filter": (
+                    f"{p}_agentkey eq '{escaped(self.key)}' and "
+                    f"{p}_skillkey eq '{escaped(self.key + ':' + self.custom_skill_name)}'"
+                ),
+                "$select": ",".join(
+                    (
+                        id_field,
+                        f"{p}_name",
+                        f"{p}_skillkey",
+                        f"{p}_agentkey",
+                        f"{p}_summary",
+                        f"{p}_body",
+                        f"{p}_builtin",
+                    )
+                ),
+                "$top": 2,
+            },
+        )
+        require(len(rows) <= 1, "Duplicate Custom Skill rows were created for one scenario.")
+        return rows[0] if rows else None
+
+    def verify_custom_skill_created(self) -> dict[str, Any]:
+        p = self.prefix
+        row = self.custom_skill()
+        require(row is not None, "The conversation-created Custom Skill was not persisted.")
+        require(row.get(f"{p}_name") == self.custom_skill_name, "The Custom Skill name changed.")
+        require(
+            row.get(f"{p}_agentkey") == self.key
+            and row.get(f"{p}_skillkey") == f"{self.key}:{self.custom_skill_name}",
+            "The Custom Skill is not bound to this teammate.",
+        )
+        require(
+            row.get(f"{p}_builtin") is False,
+            "The conversation-created Custom Skill was marked as a built-in Skill.",
+        )
+        summary = str(row.get(f"{p}_summary") or "")
+        body = str(row.get(f"{p}_body") or "")
+        require(
+            self.custom_skill_trigger in summary
+            and self.custom_skill_trigger in body
+            and self.custom_skill_canary in body,
+            "The saved Custom Skill does not match its approved trigger and instructions.",
+        )
+        return {"id": row[f"{p}_skillid"], "name": self.custom_skill_name}
+
+    def cleanup_custom_skill(self) -> dict[str, int]:
+        p = self.prefix
+        row = self.custom_skill()
+        if row is None:
+            return {"customSkillsRemoved": 0}
+        entity_set = f"{p}_skills"
+        row_id = str(row.get(f"{p}_skillid") or "")
+        require(
+            bool(re.fullmatch(r"[0-9a-fA-F-]{36}", row_id)),
+            "The Custom Skill row has an invalid identifier.",
+        )
+        self.request(
+            self.dv,
+            "DELETE",
+            f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}({row_id})",
+        )
+        require(
+            self.custom_skill() is None,
+            "The Custom Skill cleanup did not read back as deleted.",
+        )
+        return {"customSkillsRemoved": 1}
 
     def work_iq_mail(self, subject: str, internet_message_id: str) -> str:
         from configure_work_iq import FOUNDRY_SCOPE
@@ -1074,8 +1223,8 @@ class Acceptance:
                 "Test meeting must invite the owner only, not third parties.")
         cleanup = {
             "id": "meeting-cancel", "tools": ["cancel_calendar_event"],
-            "prompt": f"受入テスト会議 {self.run_id}-meeting-create を実際に取り消してください。"
-                      "取り消しを承認します。他の予定は変更しません。回答に {marker} を含めてください。",
+            "prompt": f"先ほど登録した会議 {self.run_id}-meeting-create を取り消してください。"
+                      "その取り消しは承認します。ほかの予定は変更せず、回答に確認番号 {marker} を入れてください。",
         }
         self.case(cleanup)
         deadline = time.monotonic() + self.timeout
@@ -1114,22 +1263,23 @@ class Acceptance:
         title = self.run_id + "-routine"
         inspected = self.case({
             "id": "routine-list", "tools": ["list_schedules"],
-            "prompt": f"あなたの定期実行ツールで私の登録一覧を確認し、名前が正確に {title} のものだけ報告してください。"
-                      "名前と繰り返し頻度を記載し、印 {marker} を添えてください。変更しません。",
+            "prompt": f"私が登録した定期予定の一覧を見て、名前が {title} のものだけ教えてください。"
+                      "名前と繰り返し頻度が分かればよく、変更は不要です。確認番号 {marker} も添えてください。",
         })
         turn = self.wait_turn(inspected["marker"])
         listed = plain(turn[f"{self.prefix}_response"])
         saved = title in listed and bool(re.search(r"毎日|daily", listed, re.I))
         self.case({
             "id": "routine-delete", "tools": ["delete_schedule"],
-            "prompt": f"タイトルが正確に {title} のテスト用ルーティン1件だけを取り消してください。"
+            "prompt": f"タイトルが正確に {title} の定期予定1件だけを取り消してください。"
                       "これは取り消しの承認です。該当するものがなければ何も消さないでください。"
-                      "回答に識別子 {marker} を含めてください。",
+                      "回答に確認番号 {marker} を含めてください。",
         })
         confirmed = self.case({
             "id": "routine-verify", "tools": ["list_schedules"],
-            "prompt": f"定期実行ツールで一覧を確認し、タイトルが正確に {title} のものが無ければ "
-                      "REMOVED、残っていれば STILL PRESENT と回答してください。識別子 {marker} を含め、他の予定は出力しません。",
+            "prompt": f"定期予定の一覧で、タイトルが正確に {title} のものが消えたか確認してください。"
+                      "無ければ REMOVED、残っていれば STILL PRESENT とだけ回答してください。"
+                      "確認番号 {marker} を添え、ほかの予定は出しません。",
         })
         turn = self.wait_turn(confirmed["marker"])
         removed = plain(turn[f"{self.prefix}_response"])
@@ -1140,6 +1290,11 @@ class Acceptance:
     def case(self, case: dict) -> dict:
         marker = self.run_id + "-" + case["id"]
         prompt = case["prompt"].replace("{marker}", marker)
+        prompt = (
+            prompt.replace("{customSkillName}", self.custom_skill_name)
+            .replace("{customSkillTrigger}", self.custom_skill_trigger)
+            .replace("{customSkillCanary}", self.custom_skill_canary)
+        )
         if case["id"] in {"internal-mail", "owner-chat"}:
             recipient = self.env["AGENT_OWNER_UPN"]
             domain = recipient.rpartition("@")[2].casefold()
@@ -1173,8 +1328,15 @@ class Acceptance:
             require(bool(self.teammate_name), "The Dataverse master row has no name to cross-check.")
             prompt = prompt.replace("{prefix}", self.prefix).replace("{agentKey}", self.key)
         if case["id"] != "welcome":
-            # The runtime correlates the first marker; follow-up prompts can name an older test item.
-            prompt = f"テスト識別子: {marker}\n{prompt}"
+            require(marker in prompt, "Every measured prompt must carry its natural confirmation ID.")
+        skill_trigger = str(case.get("skillTrigger") or "").replace(
+            "{customSkillTrigger}", self.custom_skill_trigger
+        )
+        if skill_trigger:
+            require(
+                skill_trigger in prompt,
+                f"{case['id']}: prompt no longer contains its declared Skill trigger.",
+            )
         sent = self.request(self.graph, "POST", f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages",
                             json={"body": {"contentType": "text", "content": prompt}})
         self.last_sent = {"id": case["id"], "marker": marker, "messageId": sent["id"]}
@@ -1196,7 +1358,10 @@ class Acceptance:
             else None
         )
         availability = self.calendar_evidence(marker) if case["id"] == CALENDAR_CASE else None
-        skill = self.skill_evidence(marker, case["skill"]) if case.get("skill") else None
+        expected_skill = str(case.get("skill") or "").replace(
+            "{customSkillName}", self.custom_skill_name
+        )
+        skill = self.skill_evidence(marker, expected_skill) if expected_skill else None
         assert_case(case, turn, self.prefix, marker)
         reply = self.wait_reply(turn, sent["createdDateTime"])
         self.last_sent.update(replyId=reply["id"], hubTurn=turn[f"{self.prefix}_name"])
@@ -1215,6 +1380,30 @@ class Acceptance:
                 plain(self.people_expected_name) in plain(turn[f"{self.prefix}_response"]),
                 "The reply does not contain the employee resolved independently through Work IQ.",
             )
+        elif case["id"] == "custom-skill-use":
+            require(
+                self.custom_skill_canary in plain(turn[f"{self.prefix}_response"]),
+                "The next turn did not follow the conversation-created Custom Skill.",
+            )
+        if case["id"] == "news-web":
+            urls = tuple(
+                dict.fromkeys(
+                    re.findall(
+                        r"https://[^\s<>\"')\]]+",
+                        turn[f"{self.prefix}_response"] or "",
+                    )
+                )
+            )
+            require(len(urls) >= 2, "The news step did not establish two reusable source URLs.")
+            self.case_contexts[case["id"]] = {"urls": urls}
+        if context_id := case.get("contextFrom"):
+            require(
+                context_id in self.case_contexts,
+                f"The {context_id} step did not establish reusable conversation context.",
+            )
+        required_urls = tuple(
+            self.case_contexts.get(str(case.get("contextFrom")), {}).get("urls") or ()
+        )
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
         delivered_presentation = (
             self.presentation(
@@ -1224,6 +1413,7 @@ class Acceptance:
                 expected_slides=case.get("presentationSlides", 3),
                 speaker_notes=case.get("presentationNotes") is True,
                 use_conversation_image=case["id"] == "presentation-history",
+                required_urls=required_urls,
             )
             if case.get("presentation")
             else None
@@ -1255,6 +1445,8 @@ class Acceptance:
             result["document"] = delivered_document
         if delivered_presentation:
             result["presentation"] = delivered_presentation
+        if case.get("customSkill") == "create":
+            result["customSkill"] = self.verify_custom_skill_created()
         if case["id"] == "internal-mail":
             mail = self.received_mail(marker, sent["createdDateTime"])
             result["receivedMailId"] = mail["id"]
@@ -1278,13 +1470,32 @@ def main() -> int:
     parser.add_argument("--target", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--env", type=Path)
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--case", choices=sorted(REQUIRED_CASES | OPTIONAL_CASES),
-                        help="Run one stage; only a run without --case is full acceptance.")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--case",
+        choices=sorted(REQUIRED_CASES | OPTIONAL_CASES),
+        help="Run one stage; a dependent prerequisite is included when required.",
+    )
+    selection.add_argument(
+        "--scenario",
+        help="Run one business-flow scenario defined by regression/scenarios.json.",
+    )
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--runtime-version", help="Expected active Foundry version for identity-bound tool evidence.")
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help=(
+            "Measure an existing target's pre-upgrade cases without requiring "
+            "the current scenarios or setup evidence."
+        ),
+    )
     args = parser.parse_args()
     target = args.target.resolve()
-    report = {"status": "unmeasured", "scope": args.case or "full", "results": []}
+    scope = args.case or (
+        f"scenario:{args.scenario}" if args.scenario else "full"
+    )
+    report = {"status": "unmeasured", "scope": scope, "results": []}
     test = None
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1296,19 +1507,97 @@ def main() -> int:
 
         env = load_dotenv(args.env or target / ".env")
         cases = json.loads((target / "regression" / "first-stage.json").read_text(encoding="utf-8"))["cases"]
+        scenario_path = target / "regression" / "scenarios.json"
+        scenarios = (
+            json.loads(
+                scenario_path.read_text(encoding="utf-8")
+            )["scenarios"]
+            if scenario_path.is_file() and not args.baseline
+            else []
+        )
         ids = {case["id"] for case in cases}
-        require(REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES and len(cases) == len(ids),
-                "First-stage suite must contain every mandatory acceptance case, exactly once.")
+        require(bool(cases) and len(cases) == len(ids), "The acceptance case IDs must be unique.")
+        require(
+            args.baseline
+            or REQUIRED_CASES <= ids <= REQUIRED_CASES | OPTIONAL_CASES,
+            "First-stage suite must contain every mandatory acceptance case, exactly once.",
+        )
+        require(
+            args.baseline or bool(scenarios),
+            "The current first-stage suite requires regression/scenarios.json.",
+        )
+        require(
+            not args.baseline or not args.scenario,
+            "--baseline measures the existing suite and cannot select a new scenario.",
+        )
         require(all(not case.get("enabledBy") for case in cases
                     if case["id"] in REQUIRED_CASES - {"image", "presentation-history"}),
                 "Mandatory acceptance cases cannot be disabled.")
+        scenario_ids = {scenario["id"] for scenario in scenarios}
+        require(
+            len(scenario_ids) == len(scenarios),
+            "Business-flow scenarios must have unique IDs.",
+        )
+        for scenario in scenarios:
+            steps = scenario.get("steps") or []
+            require(
+                len(steps) >= 2
+                and len(set(steps)) == len(steps)
+                and all(step in ids for step in steps),
+                f"Scenario {scenario['id']} references invalid or duplicate steps.",
+            )
+            positions = [
+                next(
+                    index
+                    for index, case in enumerate(cases)
+                    if case["id"] == step
+                )
+                for step in steps
+            ]
+            require(
+                positions
+                == list(range(positions[0], positions[0] + len(positions))),
+                f"Scenario {scenario['id']} must exercise consecutive turns.",
+            )
+        selected_scenario = None
+        if args.scenario:
+            matches = [
+                scenario
+                for scenario in scenarios
+                if scenario["id"] == args.scenario
+            ]
+            require(
+                len(matches) == 1,
+                f"Unknown business-flow scenario: {args.scenario}",
+            )
+            selected_scenario = matches[0]
         require(args.timeout > 0, "--timeout must be positive.")
         if args.case in {"mail-retrieve", "workiq-ask"}:
             cases = [case for case in cases if case["id"] in {"internal-mail", args.case}]
         elif args.case == "presentation-history":
             cases = [case for case in cases if case["id"] in {"image", "presentation-history"}]
+        elif args.case == "presentation-brief":
+            cases = [
+                case
+                for case in cases
+                if case["id"] in {"news-web", "presentation-brief"}
+            ]
+        elif args.case == "custom-skill-use":
+            cases = [
+                case
+                for case in cases
+                if case["id"] in {
+                    "custom-skill-create",
+                    "custom-skill-use",
+                }
+            ]
         elif args.case:
             cases = [case for case in cases if case["id"] == args.case]
+        elif selected_scenario:
+            selected = set(selected_scenario["steps"])
+            cases = [case for case in cases if case["id"] in selected]
+        elif args.baseline:
+            cases = list(cases)
         else:
             cases = [case for case in cases if case["id"] in REQUIRED_CASES]
         require(not args.case or any(case["id"] == args.case for case in cases),
@@ -1322,6 +1611,10 @@ def main() -> int:
                     "PUBLISHER_PREFIX", "EVAL_AGENT_KEY", "AZURE_SUBSCRIPTION_ID", "AZURE_RESOURCE_GROUP", "AGENT_NAME"):
             require(bool(env.get(key)), f"Missing {key}")
         require(bool(re.fullmatch(r"[a-z][a-z0-9_]*", env["PUBLISHER_PREFIX"])), "Invalid publisher prefix.")
+        require(
+            bool(env.get("TEAMS_E2E_GRAPH_CLIENT_ID")),
+            "TEAMS_E2E_GRAPH_CLIENT_ID is required for owner-only delegated Teams E2E.",
+        )
         require(env.get("IMAGE_GENERATION_ENABLED", "").lower() in {"true", "false"},
                 "IMAGE_GENERATION_ENABLED must record the user's explicit answer.")
         require(env.get("WORK_IQ_ACCEPTANCE", "false").strip().lower() in {"true", "false"},
@@ -1329,9 +1622,30 @@ def main() -> int:
         os.environ.update(env)
         sys.path.insert(0, str(root.parent / "standard" / "scripts"))
         auth = importlib.import_module("auth_helper")
+        from check_teams_e2e_consent import inspect
+
+        with auth.get_session(GRAPH_SCOPE) as consent_graph:
+            consent = inspect(
+                consent_graph,
+                client_id=env["TEAMS_E2E_GRAPH_CLIENT_ID"],
+                owner_id=env["AGENT_OWNER_ID"],
+            )
+        require(
+            consent["ready"]
+            and consent["ownerBound"]
+            and not consent["tenantWideGrant"]
+            and not consent["adminConsentRequiredByScope"],
+            "The Teams E2E client must have complete owner-only delegated User consent.",
+        )
         test = Acceptance(env, auth, args.timeout)
         report["runId"] = test.run_id
-        if args.runtime_version or not args.case or args.case in {CALENDAR_CASE, "workiq-ask"}:
+        full_run = not args.case and not args.scenario
+        if (
+            args.runtime_version
+            or full_run
+            or args.scenario
+            or args.case in {CALENDAR_CASE, "workiq-ask"}
+        ):
             from publish_foundry_autopilot import foundry_request, latest_version_number
 
             base, name = env["FOUNDRY_PROJECT_ENDPOINT"].rstrip("/"), env["AGENT_NAME"]
@@ -1347,10 +1661,30 @@ def main() -> int:
                     "WORK_IQ_RUNTIME_TOOLBOX_VERSION")), "The expected runtime does not have a Work IQ catalog pin.")
             test.runtime_version = version
             report["runtimeVersion"] = version
-        test.connect(require_skills=not args.case or args.case in {"skills-document", "skill-recommendation"})
+        test.connect(
+            require_skills=full_run
+            or bool(args.scenario)
+            or args.case
+            in {
+                "skills-document",
+                "skill-recommendation",
+                "custom-skill-use",
+            }
+        )
+        if full_run and not args.baseline:
+            report["results"].append(
+                {
+                    "id": "profile-photo",
+                    "status": "passed",
+                    **test.profile_photo(target / "assets" / "profile.png"),
+                }
+            )
         for case in cases:
             if case.get("enabledBy") and env.get(case["enabledBy"], "").lower() != "true":
-                require(not args.case, f"{args.case} is disabled by the user's decision.")
+                require(
+                    not args.case and not args.scenario,
+                    f"{scope} is disabled by the user's decision.",
+                )
                 report["results"].append({"id": case["id"], "status": "disabled-by-user"})
                 continue
             try:
@@ -1368,10 +1702,58 @@ def main() -> int:
             if case["id"] == "routine":
                 test.routine()
                 report["results"].append({"id": "routine-register-list-cancel", "status": "passed"})
-        if args.case:
+        statuses = {
+            result["id"]: result["status"]
+            for result in report["results"]
+            if result.get("id")
+        }
+        active_scenarios = (
+            []
+            if args.baseline
+            else
+            scenarios
+            if full_run
+            else [selected_scenario]
+            if selected_scenario
+            else []
+        )
+        for scenario in active_scenarios:
+            scenario_statuses = [
+                statuses.get(step, "missing")
+                for step in scenario["steps"]
+            ]
+            status = (
+                "disabled-by-user"
+                if "disabled-by-user" in scenario_statuses
+                else "passed"
+                if scenario_statuses
+                and all(value == "passed" for value in scenario_statuses)
+                else "blocked"
+            )
+            report["results"].append(
+                {
+                    "id": f"scenario-{scenario['id']}",
+                    "status": status,
+                    "steps": scenario["steps"],
+                }
+            )
+        if any(
+            case["id"] == "custom-skill-create" for case in cases
+        ):
+            report["cleanup"] = test.cleanup_custom_skill()
+        if args.case or args.scenario:
             if test.completed_markers:
                 report["results"].append({"id": "app-insights", "status": "passed", "traces": test.monitor()})
-            report["status"] = "case-passed"
+            require(
+                not any(
+                    result["status"] == "blocked"
+                    for result in report["results"]
+                ),
+                "The selected case or business-flow scenario is blocked.",
+            )
+            report["status"] = (
+                "scenario-passed" if args.scenario else "case-passed"
+            )
             return 0
         presence = test.request(test.graph, "GET", f"{GRAPH}/users/{test.agent}/presence")
         require(presence.get("availability") in ("Available", "Busy", "DoNotDisturb"),
@@ -1386,13 +1768,24 @@ def main() -> int:
         report["error"] = str(exc)
         if test is not None and test.last_sent:
             report["lastSent"] = test.last_sent
+            try:
+                report["cleanup"] = test.cleanup_custom_skill()
+            except (OSError, ValueError, RequestException) as cleanup_error:
+                report["cleanupError"] = str(cleanup_error)
         print(f"NOT COMPLETE: {exc}", file=sys.stderr)
         return 2
     finally:
         if args.execute:
             directory = target / "regression"
-            destination = (directory / "first-stage-cases" / f"{args.case}.json" if args.case
-                           else directory / "first-stage-results.json")
+            destination = (
+                directory / "first-stage-cases" / f"{args.case}.json"
+                if args.case
+                else directory
+                / "first-stage-cases"
+                / f"scenario-{args.scenario}.json"
+                if args.scenario
+                else directory / "first-stage-results.json"
+            )
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
