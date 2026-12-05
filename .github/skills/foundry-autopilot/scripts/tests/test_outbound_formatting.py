@@ -59,6 +59,11 @@ class OutboundFormattingTests(unittest.TestCase):
     def test_multiline_reference_link_target_is_not_reformatted(self):
         source = "[ref]:\n  /docs/a**b**c\n  \"optional title\"\n"
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+        column_zero = "[ref]:\n/docs/a**b**c\n\n[ref]\n"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(column_zero),
+            column_zero,
+        )
 
     def test_multiline_code_and_container_fences_are_preserved(self):
         source = (

@@ -12,7 +12,10 @@ _FENCE = re.compile(
 )
 _REFERENCE_LINE = re.compile(
     r"^[ \t]*\[[^\]]+\]:[ \t]*"
-    r"(?:\r?\n|[^\r\n]*(?:\r?\n|$))"
+    r"(?:"
+    r"\r?\n[ \t]*\S[^\r\n]*(?:\r?\n|$)"
+    r"|[^\r\n]+(?:\r?\n|$)"
+    r")"
     r"(?:[ \t]+[^\r\n]*(?:\r?\n|$))*",
     re.MULTILINE,
 )
