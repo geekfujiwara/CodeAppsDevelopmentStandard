@@ -497,11 +497,13 @@ def audit_static(
     configured_user_id = str(env.get("AGENTIC_USER_ID") or "")
     configured_upn = str(env.get("AGENT_UPN") or "")
     configured_parent = str(env.get("AGENT_INSTANCE_APP_ID") or "")
+    configured_display = str(env.get("AGENT_DISPLAY_NAME") or "").strip()
     identity_contract_valid = bool(
         approved_user_id
         and configured_user_id
         and configured_upn
         and configured_parent
+        and configured_display
         and re.fullmatch(r"[0-9a-fA-F-]{36}", approved_user_id)
         and re.fullmatch(r"[0-9a-fA-F-]{36}", configured_user_id)
         and re.fullmatch(r"[0-9a-fA-F-]{36}", configured_parent)
@@ -528,6 +530,7 @@ def audit_static(
         "configuredUserId": configured_user_id,
         "configuredUpn": configured_upn,
         "configuredInstanceAppId": configured_parent,
+        "configuredDisplayName": configured_display,
         "valid": identity_contract_valid,
     }
 
@@ -542,7 +545,7 @@ def audit_static(
     prompt_marker_missing = expected_prompt != prompt
     missing_env = [
         key for key in (
-            "AGENT_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX",
+            "AGENT_NAME", "AGENT_DISPLAY_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX",
             "FOUNDRY_PROJECT_ENDPOINT", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
         ) if not env.get(key)
     ]
@@ -906,6 +909,7 @@ def prepare_existing_profile_photo(
     decisions_path: Path,
     root: Path,
     scaffold,
+    planned_profile: dict,
 ) -> dict[str, str]:
     profile = decisions.get("profileImage") or {}
     if isinstance(profile, str):
@@ -992,6 +996,28 @@ def prepare_existing_profile_photo(
             "The existing project has no assets/profile.png for first-stage E2E."
         )
     display_name = str(env.get("AGENT_DISPLAY_NAME") or "").strip()
+    planned_display_name = str(
+        planned_profile.get("configuredDisplayName") or ""
+    ).strip()
+    planned_identity = {
+        "userId": str(planned_profile.get("configuredUserId") or ""),
+        "upn": str(planned_profile.get("configuredUpn") or ""),
+        "instanceAppId": str(
+            planned_profile.get("configuredInstanceAppId") or ""
+        ),
+    }
+    current_identity = {
+        "userId": user_id,
+        "upn": upn,
+        "instanceAppId": instance_app_id,
+    }
+    if (
+        display_name != planned_display_name
+        or current_identity != planned_identity
+    ):
+        raise ValueError(
+            "The approved profile identity changed after the audit plan hash."
+        )
     if not display_name:
         raise ValueError(
             "AGENT_DISPLAY_NAME is required for "
@@ -1160,6 +1186,7 @@ def main() -> int:
                 args.decisions or target / "first-stage.decisions.json",
                 root,
                 scaffold,
+                plan["static"]["profilePhoto"],
             )
             final["postApplyE2E"] = run_e2e(
                 target, env_path, root, args.runtime_version or ""

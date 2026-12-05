@@ -366,6 +366,36 @@ class ExistingAuditTests(unittest.TestCase):
             audit.build_plan(second, baseline, target)["planHash"],
         )
 
+    def test_plan_hash_binds_the_display_name_profile_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(
+                Path(temporary)
+            )
+            first = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            changed = dict(env, AGENT_DISPLAY_NAME="Other Agent")
+            changed_variables = dict(
+                variables, AGENT_DISPLAY_NAME="Other Agent"
+            )
+            second = audit.audit_static(
+                target,
+                changed,
+                changed_variables,
+                package,
+                SCRIPTS.parent,
+                scaffold,
+            )
+            baseline = {
+                "measured": True,
+                "status": "passed",
+                "returnCode": 0,
+            }
+            self.assertNotEqual(
+                audit.build_plan(first, baseline, target)["planHash"],
+                audit.build_plan(second, baseline, target)["planHash"],
+            )
+
     def test_apply_rechecks_the_exact_host_hash_before_any_mutation(self):
         with tempfile.TemporaryDirectory() as temporary:
             target, env, variables, package = setup_clean_target(Path(temporary))

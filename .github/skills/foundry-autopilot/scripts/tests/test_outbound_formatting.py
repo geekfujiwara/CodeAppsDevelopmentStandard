@@ -56,6 +56,24 @@ class OutboundFormattingTests(unittest.TestCase):
         source = "[source]: https://example.test/a**b**c\n"
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
 
+    def test_multiline_code_and_container_fences_are_preserved(self):
+        source = (
+            "``raw**code**\n"
+            "across lines``\n"
+            "> ```\n"
+            "> raw**code**value\n"
+            "> ```\n"
+        )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
+    def test_case_insensitive_urls_and_angle_link_destinations_are_preserved(self):
+        source = (
+            "HTTPS://example.test/a**b**c\n"
+            "[label](<https://example.test/a)b**c**d>)\n"
+            "[ref]: /docs/a**b**c\n"
+        )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
 
 if __name__ == "__main__":
     unittest.main()

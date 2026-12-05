@@ -6,9 +6,18 @@ import re
 import unicodedata
 
 _BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
-_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*?)(?:\r?\n)?$")
-_REFERENCE_TARGET = re.compile(r"^([ \t]*\[[^\]]+\]:[ \t]+)(\S+)")
-_URL = re.compile(r"(?:https?://|mailto:)[^\s<>`\"']+")
+_FENCE = re.compile(
+    r"^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t]+)?"
+    r"(`{3,}|~{3,})(.*?)(?:\r?\n)?$"
+)
+_REFERENCE_LINE = re.compile(
+    r"^[ \t]*\[[^\]]+\]:[^\r\n]*(?:\r?\n|$)",
+    re.MULTILINE,
+)
+_URL = re.compile(
+    r"(?:https?://|mailto:)[^\s<>`\"']+",
+    re.IGNORECASE,
+)
 
 
 def _needs_separator(character: str) -> bool:
@@ -53,30 +62,30 @@ def _matching_backticks(text: str, start: int, count: int) -> int:
 def _link_destination_end(text: str, start: int) -> int:
     depth = 1
     escaped = False
-    for index in range(start, len(text)):
-        char = text[index]
+    in_angle = False
+    cursor = start
+    while cursor < len(text):
+        char = text[cursor]
         if escaped:
             escaped = False
-            continue
-        if char == "\\":
+        elif char == "\\":
             escaped = True
-        elif char == "(":
+        elif char == "<":
+            in_angle = True
+        elif char == ">" and in_angle:
+            in_angle = False
+        elif not in_angle and char == "(":
             depth += 1
-        elif char == ")":
+        elif not in_angle and char == ")":
             depth -= 1
             if depth == 0:
-                return index + 1
+                return cursor + 1
+        cursor += 1
     return -1
 
 
-def _normalize_line(line: str) -> str:
-    reference = _REFERENCE_TARGET.match(line)
-    reference_prefix = ""
-    body = line
-    if reference is not None:
-        reference_prefix = reference.group(1)
-        body = line[len(reference_prefix):]
-    output: list[str] = [reference_prefix]
+def _normalize_chunk(chunk: str) -> str:
+    output: list[str] = []
     plain: list[str] = []
 
     def flush() -> None:
@@ -85,27 +94,33 @@ def _normalize_line(line: str) -> str:
             plain.clear()
 
     index = 0
-    while index < len(body):
-        char = body[index]
+    while index < len(chunk):
+        if index == 0 or chunk[index - 1] == "\n":
+            reference = _REFERENCE_LINE.match(chunk, index)
+            if reference is not None:
+                flush()
+                output.append(reference.group(0))
+                index = reference.end()
+                continue
+        char = chunk[index]
         if char == "`":
             count = 1
-            while index + count < len(body) and body[index + count] == "`":
+            while index + count < len(chunk) and chunk[index + count] == "`":
                 count += 1
-            close = _matching_backticks(body, index, count)
+            close = _matching_backticks(chunk, index, count)
             if close >= 0:
                 flush()
-                output.append(body[index:close + count])
+                output.append(chunk[index:close + count])
                 index = close + count
                 continue
-        if body.startswith("](", index):
-            close = _link_destination_end(body, index + 2)
+        if chunk.startswith("](", index):
+            close = _link_destination_end(chunk, index + 2)
             if close >= 0:
-                plain.extend("](")
                 flush()
-                output.append(body[index + 2:close])
+                output.append(chunk[index:close])
                 index = close
                 continue
-        url = _URL.match(body, index)
+        url = _URL.match(chunk, index)
         if url is not None:
             flush()
             output.append(url.group(0))
@@ -119,10 +134,17 @@ def _normalize_line(line: str) -> str:
 
 def normalize_teams_markdown(text: str) -> str:
     """Add outer spaces around bold text without rewriting protected Markdown."""
+    output: list[str] = []
+    normal: list[str] = []
     in_fence = False
     fence_character = ""
     fence_length = 0
-    output: list[str] = []
+
+    def flush_normal() -> None:
+        if normal:
+            output.append(_normalize_chunk("".join(normal)))
+            normal.clear()
+
     for line in text.splitlines(keepends=True):
         match = _FENCE.match(line)
         if in_fence:
@@ -140,11 +162,13 @@ def normalize_teams_markdown(text: str) -> str:
                     fence_length = 0
             continue
         if match is not None:
+            flush_normal()
             marker = match.group(1)
             in_fence = True
             fence_character = marker[0]
             fence_length = len(marker)
             output.append(line)
             continue
-        output.append(_normalize_line(line))
+        normal.append(line)
+    flush_normal()
     return "".join(output)
