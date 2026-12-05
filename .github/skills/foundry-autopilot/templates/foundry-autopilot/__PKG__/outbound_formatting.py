@@ -11,7 +11,9 @@ _FENCE = re.compile(
     r"(`{3,}|~{3,})(.*?)(?:\r?\n)?$"
 )
 _REFERENCE_LINE = re.compile(
-    r"^[ \t]*\[[^\]]+\]:[^\r\n]*(?:\r?\n|$)",
+    r"^[ \t]*\[[^\]]+\]:[ \t]*"
+    r"(?:\r?\n|[^\r\n]*(?:\r?\n|$))"
+    r"(?:[ \t]+[^\r\n]*(?:\r?\n|$))*",
     re.MULTILINE,
 )
 _URL = re.compile(

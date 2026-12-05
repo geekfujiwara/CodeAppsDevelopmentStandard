@@ -56,6 +56,10 @@ class OutboundFormattingTests(unittest.TestCase):
         source = "[source]: https://example.test/a**b**c\n"
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
 
+    def test_multiline_reference_link_target_is_not_reformatted(self):
+        source = "[ref]:\n  /docs/a**b**c\n  \"optional title\"\n"
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
     def test_multiline_code_and_container_fences_are_preserved(self):
         source = (
             "``raw**code**\n"
