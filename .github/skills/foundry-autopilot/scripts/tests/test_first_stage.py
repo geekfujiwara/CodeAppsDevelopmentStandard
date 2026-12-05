@@ -1288,6 +1288,20 @@ class PostHireRoleTests(unittest.TestCase):
             "ChatMessage.Send", "Mail.ReadWrite", "Mail.Send",
             "Calendars.ReadWrite",
         } <= scopes)
+        display_command, = [
+            step for step in steps
+            if "set_agent_user_display_name.py" in " ".join(step)
+        ]
+        self.assertEqual(
+            display_command[display_command.index("--display-name") + 1],
+            "Agent",
+        )
+        self.assertEqual(
+            display_command[
+                display_command.index("--identity-parent-id") + 1
+            ],
+            "instance-app",
+        )
 
     def test_post_hire_plan_grants_work_iq_to_only_the_agent_user(self):
         user = {"id": "agent-user", "displayName": "Agent", "userPrincipalName": "agent@example.com"}

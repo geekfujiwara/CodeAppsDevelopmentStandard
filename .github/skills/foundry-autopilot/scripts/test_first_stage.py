@@ -34,7 +34,8 @@ GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 ARM = "https://management.azure.com"
 LOGS = "https://api.loganalytics.io"
 CALENDAR_CASE = "agent-calendar-availability"
-REQUIRED_CASES = {"welcome", "conversation", "workiq-calendar", "news-web", "skills-document",
+REQUIRED_CASES = {"welcome", "conversation", "profile-photo-reply", "markdown-bold",
+                  "workiq-calendar", "news-web", "skills-document",
                   CALENDAR_CASE, "workiq-people", "presentation-history", "presentation-brief",
                   "code-execution", "skill-recommendation",
                   "custom-skill-create", "custom-skill-use",
@@ -359,6 +360,7 @@ class Acceptance:
         self._work_iq = None
         self.last_image_sha256 = ""
         self.people_expected_name = ""
+        self.expected_profile_photo_sha256 = ""
         self.case_contexts: dict[str, dict[str, Any]] = {}
         suffix = uuid.uuid4().hex[:10]
         self.custom_skill_name = f"conversation-summary-{suffix}"
@@ -419,6 +421,12 @@ class Acceptance:
         agent = self.request(self.directory, "GET", f"https://graph.microsoft.com/beta/users/{self.agent}")
         require(bool(agent.get("identityParentId")), "Not a hired agent user.")
         require(agent["identityParentId"] == self.env["AGENT_INSTANCE_APP_ID"], "Hired identity does not match configuration.")
+        expected_display = self.env.get("AGENT_DISPLAY_NAME", "").strip()
+        require(
+            not expected_display
+            or str(agent.get("displayName") or "").strip() == expected_display,
+            "The hired agent user's display name does not match the configured teammate name.",
+        )
         p = self.prefix
         rows = self.hub("evalagents", f"{p}_agentkey eq '{escaped(self.key)}'")
         require(len(rows) == 1, "Hub must contain exactly one master row for this teammate.")
@@ -700,6 +708,9 @@ class Acceptance:
                 "The hired agent user has no Entra profile photo."
             )
         response.raise_for_status()
+        self.expected_profile_photo_sha256 = hashlib.sha256(
+            response.content
+        ).hexdigest()
         evidence = photo_evidence(to_jpeg(source), response.content)
         require(
             evidence["matches"],
@@ -707,6 +718,7 @@ class Acceptance:
         )
         return {
             "source": source.relative_to(source.parent.parent).as_posix(),
+            "sha256": self.expected_profile_photo_sha256,
             **evidence,
         }
 
@@ -1405,6 +1417,33 @@ class Acceptance:
             self.case_contexts.get(str(case.get("contextFrom")), {}).get("urls") or ()
         )
         delivered_document = self.document(marker, sent["createdDateTime"], reply) if case.get("document") else None
+        delivered_profile_photo = (
+            self.image(sent["createdDateTime"], reply)
+            if case.get("profilePhotoReply")
+            else None
+        )
+        if delivered_profile_photo:
+            require(
+                delivered_profile_photo["sha256"]
+                == self.expected_profile_photo_sha256,
+                "Teams did not receive the exact profile photo read from the agent user.",
+            )
+        bold_text = str(case.get("markdownBold") or "")
+        if bold_text:
+            body = str((reply.get("body") or {}).get("content") or "")
+            require(
+                f"**{bold_text}**"
+                in str(turn[f"{self.prefix}_response"] or ""),
+                "The outgoing Hub response did not retain the requested bold Markdown.",
+            )
+            require(
+                bool(re.search(
+                    rf"<(?:strong|b)\b[^>]*>\s*{re.escape(bold_text)}\s*</(?:strong|b)>",
+                    body,
+                    re.I,
+                )),
+                "Teams did not render the requested bold Markdown.",
+            )
         delivered_presentation = (
             self.presentation(
                 marker,
@@ -1445,6 +1484,8 @@ class Acceptance:
             result["document"] = delivered_document
         if delivered_presentation:
             result["presentation"] = delivered_presentation
+        if delivered_profile_photo:
+            result["profilePhotoReply"] = delivered_profile_photo
         if case.get("customSkill") == "create":
             result["customSkill"] = self.verify_custom_skill_created()
         if case["id"] == "internal-mail":
@@ -1671,7 +1712,11 @@ def main() -> int:
                 "custom-skill-use",
             }
         )
-        if full_run and not args.baseline:
+        profile_photo_case = any(
+            case["id"] == "profile-photo-reply" and not args.baseline
+            for case in cases
+        )
+        if (full_run or profile_photo_case) and not args.baseline:
             report["results"].append(
                 {
                     "id": "profile-photo",

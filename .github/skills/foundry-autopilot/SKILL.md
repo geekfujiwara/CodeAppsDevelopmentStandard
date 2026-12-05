@@ -318,6 +318,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [grant_agent_graph_scopes.py](scripts/grant_agent_graph_scopes.py) | インスタンス SP に委任スコープを付与。`--resource-app-id` で Work IQ / Dataverse、`--principal-id` で採用 agent user 1 人だけへ限定できる | 11 |
 | [connect_agent_dataverse.py](scripts/connect_agent_dataverse.py) | エージェンティック ユーザーを Dataverse 環境に追加し、許可 MCP クライアントに登録し、**読み取り専用ロール**（検索＋指定接頭辞のテーブルの Read）を作って割り当てる。`--check` あり（troubleshooting.md #85） | 11 |
 | [set_agent_user_photo.py](scripts/set_agent_user_photo.py) | エージェンティック ユーザーにプロフィール写真を設定 | 12 |
+| [set_agent_user_display_name.py](scripts/set_agent_user_display_name.py) | 採用済み agent user の表示名を decisions の `displayName` に合わせ、Graph から完全一致を読み戻す | 12 |
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
 | [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
@@ -684,7 +685,12 @@ Teams の明示的な承認を pre-tool hook で検査し、`do_action /me/calen
 **送信メールの差出人アバター**に出るが、パッケージのアップロードでは設定されない。
 
 ```powershell
-python scripts/set_agent_user_photo.py --upn <インスタンスの UPN>
+python scripts/set_agent_user_display_name.py --user-id $env:AGENTIC_USER_ID `
+  --expected-upn $env:AGENT_UPN --identity-parent-id $env:AGENT_INSTANCE_APP_ID `
+  --display-name Mol
+python scripts/set_agent_user_photo.py --user-id $env:AGENTIC_USER_ID `
+  --expected-upn $env:AGENT_UPN --identity-parent-id $env:AGENT_INSTANCE_APP_ID `
+  --icon assets/profile.png
 
 python scripts/configure_agent_presence.py `
   --managed-identity-client-id $env:AZURE_BOT_MSA_APP_ID `
@@ -702,6 +708,9 @@ Copy-Item .github/skills/foundry-autopilot/references/templates/PresenceWorker.t
 - Graph が写真を JPEG として要求するため、`set_agent_user_photo.py` が中央 crop、
   648×648 JPEG 変換、アップロード、同じ画像の RMS read-back まで行う。
   書き込み権限は `ProfilePhoto.ReadWrite.All` または `User.ReadWrite.All`。
+- `setup_autopilot_instance.py --execute` は写真の前に表示名を Graph で更新する。
+  `AGENT_DISPLAY_NAME` と実際の agent user `displayName` は同じ値に揃え、
+  `set_agent_user_display_name.py --check` の read-back が OK になるまで完了にしない。
 - agentUser は Teams クライアントへサインインしないため、そのままでは Offline（×）が出る。
   `PresenceWorker` が Graph のアプリ プレゼンス セッションを更新し、App Service の稼働を反映する。
   heartbeat は起動直後と 2 時間ごと、セッション寿命は 4 時間。
@@ -853,6 +862,9 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] 初回は `test_first_stage.py --execute` が exit 0。Teams API の返信と今回の識別子を含む Hub ログを照合し、進捗メッセージや過去のログで代用していない
 - [ ] `check_teams_e2e_consent.py --env .env` が対象ownerだけのPrincipal grantと8個のUser delegated scopeをread-backし、Admin consentが必要なscopeを0件、`AllPrincipals` grantを0件と確認した。missing User scopeは`--consent`の本人browser consentで補える。E2E runner自身もowner-only topologyを再検査する
 - [ ] 初回E2Eが `assets/profile.png` と採用済みagent userのGraph写真を再取得し、648×648・画素RMS差・同一画像を検証した。写真は添付file、Entra source、生成の3経路のいずれかでscaffoldから準備されている
+- [ ] `profile-photo-reply` が Work IQ の写真APIを使わず、採用agent userのGraph `/me` identityを照合して `/me/photo/$value` を投稿し、Teamsで受信した画像SHA-256とGraph写真が一致した
+- [ ] 採用済みagent userの表示名を `AGENT_DISPLAY_NAME` と完全一致でread-backし、テンプレート名・UPN・ドメイン名から派生する `Mol-agent` のままを受入にしていない
+- [ ] `markdown-bold` のTeams HTMLが `<strong>` / `<b>` に変換され、日本語の隣接文字と `**...**` の外側に必要な空白がある
 - [ ] 同じTeams会話で、画像→PowerPoint、ニュース→PowerPoint、会話内Custom Skill作成→次turn利用の3 scenarioを連続実行し、単体ケースだけで合格扱いにしていない
 - [ ] Custom Skillはowner private 1対1で明示承認したときだけ作成・再読込される。非owner、channel、email、scheduled turnではbodyをsystem messageへ入れず、Dataverse read-back・trigger index・次turn activation後にscenario用rowをcleanupした
 - [ ] 新規の初期実装は `projectRoute=scaffold` から生成し、`.scaffold-managed-files.json` に将来の安全な更新baselineが保存されている
