@@ -110,6 +110,29 @@ def is_owner_private_teams(activity: Activity) -> bool:
     )
 
 
+def recipient_agent_user_id(activity: Activity) -> str:
+    recipient = getattr(activity, "recipient", None)
+    candidates = [
+        getattr(recipient, "agentic_user_id", ""),
+        getattr(recipient, "agentic_app_user_id", ""),
+    ]
+    dumped = getattr(recipient, "model_dump", None)
+    if callable(dumped):
+        values = dumped(mode="json", by_alias=True, exclude_none=True)
+        candidates.extend((
+            values.get("agenticUserId", ""),
+            values.get("agentic_user_id", ""),
+        ))
+    for value in candidates:
+        if value:
+            return str(value)
+    recipient_id = str(getattr(recipient, "id", "") or "")
+    prefix = "8:orgid:"
+    if recipient_id.startswith(prefix):
+        return recipient_id[len(prefix):]
+    return ""
+
+
 def history_presentation_filename(message: str) -> Optional[str]:
     if not (
         re.search(r"先ほど|さっき|前の|同じ画像|previous|earlier|same image", message, re.I)
@@ -1099,7 +1122,10 @@ class TeammateAgent(AgentInterface):
 
             profile_tool = build_profile_photo_tool(
                 graph_token=graph_token,
-                agent_id=os.getenv("AGENTIC_USER_ID", ""),
+                agent_id=(
+                    os.getenv("AGENTIC_USER_ID", "")
+                    or recipient_agent_user_id(context.activity)
+                ),
                 display_name=os.getenv(
                     "TEAMMATE_DISPLAY_NAME",
                     os.getenv("AGENT_DISPLAY_NAME", "Mol"),

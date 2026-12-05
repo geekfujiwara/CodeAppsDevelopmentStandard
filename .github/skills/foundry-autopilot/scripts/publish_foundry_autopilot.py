@@ -1052,7 +1052,7 @@ def main() -> int:
     print(f"  activity_protocol={os.environ['ACTIVITY_PROTOCOL_VERSION']}")
 
     try:
-        display_name = os.environ.get("AGENT_DISPLAY_NAME") or require("AGENT_NAME")
+        display_name = require("AGENT_DISPLAY_NAME")
         scopes = preflight(display_name)
         version_body = build_version_body()
         assert_autopilot_version_body(version_body)

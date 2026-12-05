@@ -16,9 +16,9 @@ and conversation turns never reach the evaluation hub. This script runs every st
 Dry-run by default; ``--execute`` applies. Afterwards run run_regression_tests.py --check.
 
 Usage:
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env --execute
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env --upn kai@contoso.com --execute
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id>
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id> --execute
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id> --upn kai@contoso.com --execute
 """
 
 from __future__ import annotations
@@ -77,7 +77,16 @@ def graph_get(path: str, **params) -> dict:
     return response.json()
 
 
-def find_agent_user(display_name: str, upn: str) -> dict:
+def find_agent_user(display_name: str, upn: str, user_id: str = "") -> dict:
+    if user_id:
+        return graph_get(
+            f"/beta/users/{user_id}",
+            **{
+                "$select": (
+                    "id,displayName,userPrincipalName,identityParentId"
+                )
+            },
+        )
     if upn:
         return graph_get(f"/beta/users/{upn}", **{"$select": "id,displayName,userPrincipalName,identityParentId"})
     found = graph_get("/beta/users", **{
@@ -147,6 +156,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env", type=Path, required=True, help="the teammate's .env")
     parser.add_argument("--upn", default="", help="agent user UPN when the display name matches several")
+    parser.add_argument(
+        "--hired-user-id",
+        required=True,
+        help="immutable hired agent user object ID from the verified approval",
+    )
     parser.add_argument("--execute", action="store_true", help="apply (default: show the plan)")
     args = parser.parse_args()
 
@@ -158,7 +172,25 @@ def main() -> int:
     if missing:
         raise SystemExit(f"{args.env} is missing {', '.join(missing)} (scaffold writes the first four, deploy.ps1 the last)")
 
-    user = find_agent_user(env.get("AGENT_DISPLAY_NAME") or env["AGENT_NAME"], args.upn)
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", args.hired_user_id):
+        raise SystemExit("--hired-user-id must be an Entra object ID.")
+    user = find_agent_user(
+        env["AGENT_DISPLAY_NAME"],
+        args.upn,
+        args.hired_user_id,
+    )
+    if str(user.get("id") or "").casefold() != args.hired_user_id.casefold():
+        raise SystemExit(
+            "The resolved agent user does not match the approved hiredUserId."
+        )
+    if (
+        args.upn
+        and str(user.get("userPrincipalName") or "").casefold()
+        != args.upn.casefold()
+    ):
+        raise SystemExit(
+            "The approved agent user no longer has the expected UPN."
+        )
     instance_app_id = user.get("identityParentId") or ""
     if not instance_app_id:
         raise SystemExit(f"{user.get('userPrincipalName')} is not an agent user (no identityParentId)")

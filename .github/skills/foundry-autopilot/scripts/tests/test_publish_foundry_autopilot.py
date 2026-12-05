@@ -24,6 +24,7 @@ BASE_ENV = {
     "AZURE_OPENAI_DEPLOYMENT": "gpt-chat-latest",
     "ACR_LOGIN_SERVER": "example.azurecr.io",
     "AGENT_IMAGE_NAME": "teammate",
+    "AGENT_DISPLAY_NAME": "Teammate",
     "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000000",
     "AZURE_RESOURCE_GROUP": "rg-test",
     "AZURE_AI_ACCOUNT": "acct-test",
@@ -367,6 +368,15 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         with patch.dict(publish.os.environ, {"DEVELOPER_NAME": ""}):
             self.assertEqual(self.run_main("--check"), 1)
 
+        self.assertEqual(self.writes(), [])
+
+    def test_publish_requires_an_explicit_display_name(self) -> None:
+        previous = publish.os.environ.pop("AGENT_DISPLAY_NAME", None)
+        try:
+            self.assertEqual(self.run_main("--execute"), 1)
+        finally:
+            if previous is not None:
+                publish.os.environ["AGENT_DISPLAY_NAME"] = previous
         self.assertEqual(self.writes(), [])
 
     def test_lookup_permission_failure_is_not_treated_as_first_deployment(self) -> None:

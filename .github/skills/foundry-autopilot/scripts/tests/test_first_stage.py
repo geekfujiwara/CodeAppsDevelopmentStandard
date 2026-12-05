@@ -1262,6 +1262,26 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class PostHireRoleTests(unittest.TestCase):
+    def test_post_hire_lookup_uses_the_approved_object_id(self):
+        user = {
+            "id": "approved-user",
+            "userPrincipalName": "agent@example.com",
+        }
+        with patch.object(
+            instance_setup,
+            "graph_get",
+            return_value=user,
+        ) as get:
+            result = instance_setup.find_agent_user(
+                "display",
+                "agent@example.com",
+                "approved-user",
+            )
+        self.assertEqual(result, user)
+        self.assertTrue(
+            get.call_args.args[0].endswith("/beta/users/approved-user")
+        )
+
     def test_post_hire_plan_grants_every_file_and_m365_scope_needed_by_skills(self):
         user = {
             "id": "agent-user",
