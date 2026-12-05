@@ -2908,3 +2908,27 @@ baselineは実装差ではなく設定ファイル不足で止まる。
 `teammate_agent.is_owner_private_teams()` で作成toolとactivationの両方を
 verified owner + `msteams` + `personal` に限定する。email、channel、scheduled runでは
 Dataverse query自体を行わず、trigger一致でもbodyを注入しない。
+
+## 131. 写真はagent userへ登録済みなのに、Molが「Work IQで利用できない(404)」と答える
+
+Work IQとMicrosoft Graphのprofile photo endpointは同じとは限らない。
+agent userへGraph写真が登録されていても、Work IQのprofile画像APIが404を返す場合がある。
+自分の顔・アバター・プロフィール写真を見せる依頼は
+`show_own_profile_photo` へ固定し、agent tokenのGraph `/me` が `AGENTIC_USER_ID` と一致することを確認してから
+`/me/photo/$value` を取得する。データはTeamsへ画像attachmentとして投稿し、
+最後にGraph `/users/{agent-id}/photo/$value` とSHA-256を照合する。
+
+## 132. Molの表示名がUPN由来の`Mol-agent`のままになる
+
+Agent template / UPN / 連絡先表示名は別。テンプレート発行だけでは、採用済みagent userの
+`displayName` が任意の名前へ更新されない。
+`set_agent_user_display_name.py` がGraph PATCHを行い、同じobject IDでread-backする。
+`setup_autopilot_instance.py` の採用後設定で写真より先に実行する。
+変更対象は`AGENTIC_USER_ID` 1件へ限定し、UPNや`identityParentId`は変更しない。
+
+## 133. Teamsの太字Markdownが`**...**`のまま表示される
+
+Teamsは日本語の隣接文字がある`これは**重要**です`をMarkdownとして解釈しない場合がある。
+`outbound_formatting.py` が送信直前に`これは **重要** です`へ正規化する。
+コードブロック、inline code、句読点、既に正しい空白があるboldは変更しない。
+E2EはHub responseのMarkdownに加え、Teams Graph bodyの`strong` / `b` elementまで確認する。

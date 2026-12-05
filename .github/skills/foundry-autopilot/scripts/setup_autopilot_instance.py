@@ -10,7 +10,8 @@ and conversation turns never reach the evaluation hub. This script runs every st
   3. connect_agent_dataverse.py   agent user in the environment, MCP client, role
   4. setup_agent_dataverse_user.py  the container identity's hub application user
   5. setup_evaluation_dataverse.py  hub tables and this teammate's row
-  6. set_agent_user_photo.py        assets/profile.png, when the scaffold placed one
+  6. set_agent_user_display_name.py agent user display name
+  7. set_agent_user_photo.py        assets/profile.png, when the scaffold placed one
 
 Dry-run by default; ``--execute`` applies. Afterwards run run_regression_tests.py --check.
 
@@ -117,6 +118,8 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     role = (["--existing-role", env["DATAVERSE_EXISTING_ROLE"]] if env.get("DATAVERSE_EXISTING_ROLE") else
             ["--role-name", f"{display} Reader", "--read-prefix", env.get("DATAVERSE_READ_PREFIX") or prefix])
     steps = [
+        [py, str(SCRIPTS / "set_agent_user_display_name.py"),
+         "--user-id", user["id"], "--display-name", display],
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
          "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
@@ -125,7 +128,7 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path), "--instance-id", instance_app_id,
          "--resource-app-id", DATAVERSE_APP_ID, "--scopes", DATAVERSE_SCOPES],
         [py, str(SCRIPTS / "connect_agent_dataverse.py"), "--env-id", env_id, "--agent-user-id", user["id"],
-         "--instance-app-id", instance_app_id, "--client-name", user.get("displayName") or display,
+         "--instance-app-id", instance_app_id, "--client-name", display,
          "--client-unique-name", f"{prefix}_{agent}", *role],
         [py, str(SCRIPTS / "setup_agent_dataverse_user.py"), "--env", str(env_path)],
         [py, str(SCRIPTS / "setup_evaluation_dataverse.py"), "--env", str(env_path)],

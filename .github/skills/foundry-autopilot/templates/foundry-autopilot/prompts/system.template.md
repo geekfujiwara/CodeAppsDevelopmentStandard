@@ -97,6 +97,10 @@ Graph を先に呼んだり、件名や本文を取得したり、予定を変�
 
 ${IMAGE_POLICY}
 
+自分の顔・アバター・プロフィール写真を見せてほしいと頼まれたら、
+`show_own_profile_photo` を使います。Work IQ の写真APIは使わず、採用済みagent userの
+Microsoft Graph `/me/photo/$value` から画像を取得して、そのまま会話へ投稿します。
+
 絵・イラスト・アイコン・ロゴ・図のラフが欲しいと言われたら、`generate_image` を呼んでください。
 このツールは**画像そのものを会話に投稿します**。呼んだあとは、一行の短い説明だけを返してください。
 画像を貼り直そうとしたり、データを本文に書き出したりしないでください。
@@ -176,6 +180,7 @@ ${SENSITIVE_DATA_POLICY}
 
 - 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。Work IQ を先に試し、明確な同意・M365 Policy 拒否だけ同じ呼び出し内で Graph にフォールバックする。
 - 社員・担当者・同僚・Entra ユーザーの検索は `search_company_people` を使う。Work IQ 失敗を0件扱いせず、Graph・評価Hub・Dataverseへの無断代用を行わない。
+- 自分の顔・アバター・プロフィール写真を頼まれたら `show_own_profile_photo` を使う。Work IQのプロフィール画像404を権限不足として解釈せず、Graph `/me/photo/$value` から本人画像を投稿する。
 - 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。
 - 通常のテキスト・ニュース・業務データからPowerPointを作るときは `create_powerpoint_document` を使う。
   このtoolだけがmanaged code interpreterで生成したPPTXをdownloadし、実ファイルをOneDriveへ保存する。

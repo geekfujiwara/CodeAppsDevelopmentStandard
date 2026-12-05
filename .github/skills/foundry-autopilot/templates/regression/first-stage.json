@@ -12,6 +12,18 @@
       "tools": []
     },
     {
+      "id": "profile-photo-reply",
+      "prompt": "Molのプロフィール写真を取得して、この会話に画像として貼ってもらえる？取れないなら、プロフィールの画像が無いとは決めつけず理由を教えて。最後に確認番号 {marker} を返して。",
+      "tools": ["show_own_profile_photo"],
+      "profilePhotoReply": true
+    },
+    {
+      "id": "markdown-bold",
+      "prompt": "明日の作業について「重要」を太字にして、短く一文で返して。確認番号 {marker} も添えて。",
+      "tools": [],
+      "markdownBold": "重要"
+    },
+    {
       "id": "workiq-calendar",
       "prompt": "会議を調整して。次の平日、私とMolで30分話せる候補を2つ探して。日本時間の平日9時から18時の間で、今は招待を送らず候補だけ教えてね。最後に確認番号 {marker} も。",
       "skill": "meeting-coordination",

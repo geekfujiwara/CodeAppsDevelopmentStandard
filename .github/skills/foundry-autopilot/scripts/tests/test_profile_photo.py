@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import httpx
 
 from PIL import Image
 
@@ -24,6 +26,20 @@ def load(name: str):
 
 FETCH = load("fetch_entra_profile_photo")
 PHOTO = load("set_agent_user_photo")
+DISPLAY = load("set_agent_user_display_name")
+PROFILE_TEMPLATE = (
+    Path(__file__).resolve().parents[2]
+    / "templates"
+    / "foundry-autopilot"
+    / "__PKG__"
+    / "profile_photo.py"
+)
+PROFILE_SPEC = importlib.util.spec_from_file_location(
+    "profile_photo_tool", PROFILE_TEMPLATE
+)
+PROFILE = importlib.util.module_from_spec(PROFILE_SPEC)
+assert PROFILE_SPEC.loader is not None
+PROFILE_SPEC.loader.exec_module(PROFILE)
 
 
 class ProfilePhotoTests(unittest.TestCase):
@@ -74,6 +90,71 @@ class ProfilePhotoTests(unittest.TestCase):
                 PHOTO.to_jpeg(first), PHOTO.to_jpeg(second)
             )
         self.assertFalse(result["matches"])
+
+    def test_agent_profile_photo_uses_verified_graph_me_identity(self):
+        photo = self.image_bytes((32, 32), "blue")
+
+        async def scenario():
+            async def handler(request: httpx.Request) -> httpx.Response:
+                if request.url.path.endswith("/me") and "photo" not in request.url.path:
+                    return httpx.Response(200, json={"id": "agent-id"})
+                if request.url.path.endswith("/me/photo/$value"):
+                    return httpx.Response(
+                        200,
+                        content=photo,
+                        headers={"Content-Type": "image/png"},
+                    )
+                return httpx.Response(500)
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler),
+                base_url="https://graph.microsoft.com/v1.0",
+            ) as client:
+                return await PROFILE.fetch_agent_profile_photo(
+                    client, "token", "agent-id"
+                )
+
+        data, content_type = asyncio.run(scenario())
+        self.assertEqual(data, photo)
+        self.assertEqual(content_type, "image/png")
+
+    def test_agent_profile_photo_rejects_owner_or_other_identity(self):
+        async def scenario():
+            async def handler(request: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, json={"id": "owner-id"})
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler),
+                base_url="https://graph.microsoft.com/v1.0",
+            ) as client:
+                await PROFILE.fetch_agent_profile_photo(
+                    client, "token", "agent-id"
+                )
+
+        with self.assertRaisesRegex(ValueError, "not this hired agent"):
+            asyncio.run(scenario())
+
+    def test_agent_display_name_is_patched_and_read_back_exactly(self):
+        session = Mock()
+        user = {
+            "id": "agent-id",
+            "displayName": "Mol-agent",
+            "userPrincipalName": "mol-agent@example.com",
+            "identityParentId": "instance-id",
+        }
+        session.patch.return_value.raise_for_status = Mock()
+        with patch.object(
+            DISPLAY,
+            "resolve_user",
+            return_value={**user, "displayName": "Mol"},
+        ):
+            actual = DISPLAY.set_display_name(session, user, "Mol")
+        self.assertEqual(actual["displayName"], "Mol")
+        session.patch.assert_called_once_with(
+            f"{DISPLAY.GRAPH}/users/agent-id",
+            json={"displayName": "Mol"},
+            timeout=60,
+        )
 
 
 if __name__ == "__main__":

@@ -950,6 +950,20 @@ def prepare_existing_profile_photo(
         raise ValueError(
             "The existing project has no assets/profile.png for first-stage E2E."
         )
+    display_name = str(env.get("AGENT_DISPLAY_NAME") or "").strip()
+    user_id = str(env.get("AGENTIC_USER_ID") or "").strip()
+    if not display_name or not user_id:
+        raise ValueError(
+            "AGENT_DISPLAY_NAME and AGENTIC_USER_ID are required for "
+            "first-stage profile verification."
+        )
+    run(
+        "set_agent_user_display_name.py",
+        "--user-id",
+        user_id,
+        "--display-name",
+        display_name,
+    )
     upn = str(env.get("AGENT_UPN") or "").strip()
     if not upn:
         raise ValueError(
@@ -967,6 +981,7 @@ def prepare_existing_profile_photo(
     return {
         "mode": mode or "existing-file",
         "asset": "assets/profile.png",
+        "displayName": display_name,
         "uploadedTo": upn,
     }
 

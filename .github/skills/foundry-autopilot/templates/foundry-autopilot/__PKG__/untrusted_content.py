@@ -26,6 +26,7 @@ MARKER = "EXTERNAL_DATA"
 TRUSTED_TOOLS = frozenset(
     {
         "generate_image",
+        "show_own_profile_photo",
         "deliver_file",
         "create_presentation_from_conversation",
         "record_feedback",

@@ -1,0 +1,48 @@
+"""Teams Markdown keeps bold markers renderable in Japanese sentences."""
+
+from __future__ import annotations
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+MODULE_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "templates"
+    / "foundry-autopilot"
+    / "__PKG__"
+    / "outbound_formatting.py"
+)
+SPEC = importlib.util.spec_from_file_location("outbound_formatting", MODULE_PATH)
+MODULE = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(MODULE)
+
+
+class OutboundFormattingTests(unittest.TestCase):
+    def test_bold_gets_outer_spaces_next_to_japanese_and_latin_text(self):
+        self.assertEqual(
+            MODULE.normalize_teams_markdown("確認**重要**項目です"),
+            "確認 **重要** 項目です",
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown("Release**ready**today"),
+            "Release **ready** today",
+        )
+
+    def test_existing_spacing_and_punctuation_are_preserved(self):
+        source = "**重要**：確認です。これは **完了** です。"
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
+    def test_code_blocks_and_inline_code_are_not_reformatted(self):
+        source = (
+            "`値**そのまま**保持`\n"
+            "```\n"
+            "raw**code**value\n"
+            "```\n"
+        )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
+
+if __name__ == "__main__":
+    unittest.main()

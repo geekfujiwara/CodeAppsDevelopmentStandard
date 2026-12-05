@@ -191,10 +191,12 @@ class ExistingAuditTests(unittest.TestCase):
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
-        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 21)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 23)
         self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
         self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
         self.assertIn("custom-skill-use", manifest["requiredAcceptanceCases"])
+        self.assertIn("profile-photo-reply", manifest["requiredAcceptanceCases"])
+        self.assertIn("markdown-bold", manifest["requiredAcceptanceCases"])
         self.assertEqual(
             set(manifest["requiredScenarios"]),
             {
