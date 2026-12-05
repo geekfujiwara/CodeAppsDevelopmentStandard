@@ -1296,6 +1296,12 @@ class PostHireRoleTests(unittest.TestCase):
             display_command[display_command.index("--display-name") + 1],
             "Agent",
         )
+        self.assertEqual(
+            display_command[
+                display_command.index("--identity-parent-id") + 1
+            ],
+            "instance-app",
+        )
 
     def test_post_hire_plan_grants_work_iq_to_only_the_agent_user(self):
         user = {"id": "agent-user", "displayName": "Agent", "userPrincipalName": "agent@example.com"}

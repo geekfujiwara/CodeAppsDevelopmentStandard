@@ -36,11 +36,24 @@ class OutboundFormattingTests(unittest.TestCase):
 
     def test_code_blocks_and_inline_code_are_not_reformatted(self):
         source = (
-            "`値**そのまま**保持`\n"
-            "```\n"
+            "``値**そのまま**保持``\n"
+            "````\n"
             "raw**code**value\n"
             "```\n"
+            "still**code**value\n"
+            "````\n"
         )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
+    def test_link_destinations_and_bare_urls_are_not_reformatted(self):
+        source = (
+            "確認[bold](https://example.test/a**b**c)の後 "
+            "https://example.test/x**y**z\n"
+        )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+
+    def test_reference_link_target_is_not_reformatted(self):
+        source = "[source]: https://example.test/a**b**c\n"
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
 
 

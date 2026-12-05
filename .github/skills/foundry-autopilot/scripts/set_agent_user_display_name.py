@@ -38,9 +38,34 @@ def resolve_user(session: requests.Session, upn: str, user_id: str) -> dict:
     return user
 
 
+def verify_identity(
+    user: dict, *, expected_upn: str, identity_parent_id: str
+) -> None:
+    if (
+        str(user.get("userPrincipalName") or "").casefold()
+        != expected_upn.casefold()
+        or str(user.get("identityParentId") or "").casefold()
+        != identity_parent_id.casefold()
+    ):
+        raise ValueError(
+            "The resolved agent user does not match the approved "
+            "UPN/identityParentId tuple."
+        )
+
+
 def set_display_name(
-    session: requests.Session, user: dict, display_name: str
+    session: requests.Session,
+    user: dict,
+    display_name: str,
+    *,
+    expected_upn: str,
+    identity_parent_id: str,
 ) -> dict:
+    verify_identity(
+        user,
+        expected_upn=expected_upn,
+        identity_parent_id=identity_parent_id,
+    )
     if user.get("displayName") != display_name:
         response = session.patch(
             f"{GRAPH}/users/{user['id']}",
@@ -49,6 +74,11 @@ def set_display_name(
         )
         response.raise_for_status()
     read_back = resolve_user(session, "", str(user["id"]))
+    verify_identity(
+        read_back,
+        expected_upn=expected_upn,
+        identity_parent_id=identity_parent_id,
+    )
     if read_back.get("displayName") != display_name:
         raise ValueError("The agent user's display name did not read back exactly.")
     return read_back
@@ -60,6 +90,8 @@ def main() -> int:
     identity.add_argument("--upn")
     identity.add_argument("--user-id")
     parser.add_argument("--display-name", required=True)
+    parser.add_argument("--expected-upn", required=True)
+    parser.add_argument("--identity-parent-id", required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     display_name = args.display_name.strip()
@@ -73,6 +105,10 @@ def main() -> int:
         r"[0-9a-fA-F-]{36}", args.user_id
     ):
         parser.error("--user-id must be an Entra object ID.")
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", args.identity_parent_id):
+        parser.error("--identity-parent-id must be an Entra object ID.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+", args.expected_upn):
+        parser.error("--expected-upn must be a UPN.")
 
     standard = Path(__file__).resolve().parents[2] / "standard" / "scripts"
     sys.path.insert(0, str(standard))
@@ -81,10 +117,21 @@ def main() -> int:
     try:
         with get_session(SCOPE) as graph:
             user = resolve_user(graph, args.upn or "", args.user_id or "")
+            verify_identity(
+                user,
+                expected_upn=args.expected_upn,
+                identity_parent_id=args.identity_parent_id,
+            )
             actual = (
                 user
                 if args.check
-                else set_display_name(graph, user, display_name)
+                else set_display_name(
+                    graph,
+                    user,
+                    display_name,
+                    expected_upn=args.expected_upn,
+                    identity_parent_id=args.identity_parent_id,
+                )
             )
             if actual.get("displayName") != display_name:
                 if args.check:

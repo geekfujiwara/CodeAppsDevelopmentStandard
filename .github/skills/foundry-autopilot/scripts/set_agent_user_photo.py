@@ -28,6 +28,7 @@ import argparse
 import io
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -36,6 +37,7 @@ import requests
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+BETA_GRAPH = "https://graph.microsoft.com/beta"
 # Graph's documented recommended maximum for profile photos.
 PHOTO_SIZE = 648
 COMPARE_SIZE = 64
@@ -63,12 +65,32 @@ def resolve_icon(icon: str | None) -> Path:
     raise SystemExit(f"Icon not found: {icon}")
 
 
-def resolve_agent_user(graph: requests.Session, upn: str | None, instance_name: str | None) -> dict:
+def resolve_agent_user(
+    graph: requests.Session,
+    upn: str | None,
+    instance_name: str | None,
+    user_id: str | None = None,
+) -> dict:
     """Find the agentic user backing the instance."""
+    if user_id:
+        response = graph.get(
+            f"{BETA_GRAPH}/users/{user_id}",
+            params={
+                "$select": (
+                    "id,displayName,userPrincipalName,identityParentId"
+                )
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()
     field, value = ("userPrincipalName", upn) if upn else ("displayName", instance_name or "")
     escaped = value.replace("'", "''")
-    response = graph.get(f"{GRAPH}/users", params={
-        "$filter": f"{field} eq '{escaped}'", "$select": "id,displayName,userPrincipalName",
+    response = graph.get(f"{BETA_GRAPH}/users", params={
+        "$filter": f"{field} eq '{escaped}'",
+        "$select": (
+            "id,displayName,userPrincipalName,identityParentId"
+        ),
         "$top": 2,
     }, timeout=30)
     response.raise_for_status()
@@ -82,6 +104,21 @@ def resolve_agent_user(graph: requests.Session, upn: str | None, instance_name: 
         listing = "\n".join(f"  {u['userPrincipalName']}  {u['displayName']}" for u in users)
         raise SystemExit(f"Multiple matches; rerun with --upn:\n{listing}")
     return users[0]
+
+
+def verify_agent_user(
+    user: dict, expected_upn: str, identity_parent_id: str
+) -> None:
+    if (
+        str(user.get("userPrincipalName") or "").casefold()
+        != expected_upn.casefold()
+        or str(user.get("identityParentId") or "").casefold()
+        != identity_parent_id.casefold()
+    ):
+        raise ValueError(
+            "The profile-photo target does not match the approved "
+            "agent user UPN/identityParentId tuple."
+        )
 
 
 def to_jpeg(path: Path) -> bytes:
@@ -152,25 +189,54 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--upn", help="Agentic user UPN, e.g. agent-user@contoso.onmicrosoft.com.")
     group.add_argument("--instance-name", help="Agent instance display name.")
+    group.add_argument("--user-id", help="Approved hired agent user object ID.")
     parser.add_argument("--icon", help="Icon file path. Defaults to $AGENT_ICON.")
+    parser.add_argument("--expected-upn")
+    parser.add_argument("--identity-parent-id")
     parser.add_argument("--check", action="store_true", help="Only report the current photo state.")
     parser.add_argument("--env", default=".env")
     args = parser.parse_args()
 
     load_env(Path(args.env))
-    upn = args.upn or os.environ.get("AGENT_UPN", "")
-    instance_name = args.instance_name or (
-        None if upn else os.environ.get("AGENT_DISPLAY_NAME")
+    upn = (
+        ""
+        if args.user_id
+        else args.upn or os.environ.get("AGENT_UPN", "")
     )
-    if not upn and not instance_name:
-        parser.error("--upn or --instance-name is required (or set AGENT_DISPLAY_NAME).")
+    instance_name = args.instance_name or (
+        None if upn or args.user_id else os.environ.get("AGENT_DISPLAY_NAME")
+    )
+    if not (upn or instance_name or args.user_id):
+        parser.error(
+            "--upn, --instance-name, or --user-id is required."
+        )
+    if not args.check and not (
+        args.expected_upn and args.identity_parent_id
+    ):
+        parser.error(
+            "Photo writes require --expected-upn and --identity-parent-id."
+        )
+    if args.identity_parent_id and not re.fullmatch(
+        r"[0-9a-fA-F-]{36}", args.identity_parent_id
+    ):
+        parser.error("--identity-parent-id must be an Entra object ID.")
+    if args.user_id and not re.fullmatch(r"[0-9a-fA-F-]{36}", args.user_id):
+        parser.error("--user-id must be an Entra object ID.")
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
     from auth_helper import get_session
 
     try:
         with get_session("https://graph.microsoft.com/.default") as graph:
-            user = resolve_agent_user(graph, upn, instance_name)
+            user = resolve_agent_user(
+                graph, upn, instance_name, args.user_id
+            )
+            if args.expected_upn and args.identity_parent_id:
+                verify_agent_user(
+                    user,
+                    args.expected_upn,
+                    args.identity_parent_id,
+                )
             print(f"agentic user : {user['displayName']} <{user['userPrincipalName']}>")
             photo_url = f"{GRAPH}/users/{user['id']}/photo"
             expected = None

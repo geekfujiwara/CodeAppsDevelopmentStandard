@@ -685,8 +685,12 @@ Teams の明示的な承認を pre-tool hook で検査し、`do_action /me/calen
 **送信メールの差出人アバター**に出るが、パッケージのアップロードでは設定されない。
 
 ```powershell
-python scripts/set_agent_user_display_name.py --upn <インスタンスの UPN> --display-name Mol
-python scripts/set_agent_user_photo.py --upn <インスタンスの UPN>
+python scripts/set_agent_user_display_name.py --user-id $env:AGENTIC_USER_ID `
+  --expected-upn $env:AGENT_UPN --identity-parent-id $env:AGENT_INSTANCE_APP_ID `
+  --display-name Mol
+python scripts/set_agent_user_photo.py --user-id $env:AGENTIC_USER_ID `
+  --expected-upn $env:AGENT_UPN --identity-parent-id $env:AGENT_INSTANCE_APP_ID `
+  --icon assets/profile.png
 
 python scripts/configure_agent_presence.py `
   --managed-identity-client-id $env:AZURE_BOT_MSA_APP_ID `

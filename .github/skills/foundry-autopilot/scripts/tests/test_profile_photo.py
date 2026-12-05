@@ -91,6 +91,18 @@ class ProfilePhotoTests(unittest.TestCase):
             )
         self.assertFalse(result["matches"])
 
+    def test_photo_write_rejects_a_different_agent_identity(self):
+        user = {
+            "userPrincipalName": "owner@example.com",
+            "identityParentId": "different-instance",
+        }
+        with self.assertRaisesRegex(ValueError, "approved agent user"):
+            PHOTO.verify_agent_user(
+                user,
+                "mol@example.com",
+                "expected-instance",
+            )
+
     def test_agent_profile_photo_uses_verified_graph_me_identity(self):
         photo = self.image_bytes((32, 32), "blue")
 
@@ -143,18 +155,44 @@ class ProfilePhotoTests(unittest.TestCase):
             "identityParentId": "instance-id",
         }
         session.patch.return_value.raise_for_status = Mock()
+        expected = {
+            **user,
+            "displayName": "Mol",
+        }
         with patch.object(
             DISPLAY,
             "resolve_user",
-            return_value={**user, "displayName": "Mol"},
+            return_value=expected,
         ):
-            actual = DISPLAY.set_display_name(session, user, "Mol")
+            actual = DISPLAY.set_display_name(
+                session,
+                user,
+                "Mol",
+                expected_upn=user["userPrincipalName"],
+                identity_parent_id=user["identityParentId"],
+            )
         self.assertEqual(actual["displayName"], "Mol")
         session.patch.assert_called_once_with(
             f"{DISPLAY.GRAPH}/users/agent-id",
             json={"displayName": "Mol"},
             timeout=60,
         )
+
+    def test_display_name_cannot_patch_a_different_identity_tuple(self):
+        user = {
+            "id": "owner-id",
+            "displayName": "Owner",
+            "userPrincipalName": "owner@example.com",
+            "identityParentId": "",
+        }
+        with self.assertRaisesRegex(ValueError, "approved"):
+            DISPLAY.set_display_name(
+                Mock(),
+                user,
+                "Mol",
+                expected_upn="mol@example.com",
+                identity_parent_id="instance-id",
+            )
 
 
 if __name__ == "__main__":

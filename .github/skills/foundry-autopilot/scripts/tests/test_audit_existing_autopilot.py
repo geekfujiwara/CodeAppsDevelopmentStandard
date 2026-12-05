@@ -30,6 +30,9 @@ def environment() -> dict[str, str]:
     return {
         "AGENT_NAME": "sample-agent",
         "AGENT_DISPLAY_NAME": "Sample Agent",
+        "AGENTIC_USER_ID": "-" * 36,
+        "AGENT_UPN": "agent@example.com",
+        "AGENT_INSTANCE_APP_ID": "f" * 36,
         "DATAVERSE_URL": "https://example.crm.dynamics.com/",
         "PUBLISHER_PREFIX": "pfx",
         "FOUNDRY_PROJECT_ENDPOINT": (
@@ -63,6 +66,10 @@ SKILL_CHECK = {
 def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     root.joinpath(".env").write_text(
         "\n".join(f"{key}={value}" for key, value in environment().items()) + "\n",
+        encoding="utf-8",
+    )
+    root.joinpath("autopilot-approval.json").write_text(
+        json.dumps({"hiredUserId": environment()["AGENTIC_USER_ID"]}),
         encoding="utf-8",
     )
     package_dir = root / "src" / "sample"
@@ -226,6 +233,28 @@ class ExistingAuditTests(unittest.TestCase):
         self.assertTrue(result["hostPreview"]["expectedHash"])
         self.assertEqual(result["actions"], [])
         self.assertTrue(all(result["capabilityChecks"].values()))
+
+    def test_existing_profile_mutation_requires_the_approved_agent_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(
+                Path(temporary)
+            )
+            (target / "autopilot-approval.json").write_text(
+                json.dumps({"hiredUserId": "different-agent-user"}),
+                encoding="utf-8",
+            )
+            result = audit.audit_static(
+                target,
+                env,
+                variables,
+                package,
+                SCRIPTS.parent,
+                scaffold,
+            )
+        self.assertFalse(
+            result["capabilityChecks"]["profile-identity-contract"]
+        )
+        self.assertEqual(result["status"], "gaps-found")
 
     def test_scaffold_records_a_managed_baseline_for_future_safe_upgrades(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
