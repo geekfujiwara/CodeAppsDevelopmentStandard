@@ -174,22 +174,27 @@ def _reference_usage_end(
     return end if label in reference_labels else -1
 
 
-def _protected_lines(text: str) -> tuple[set[int], set[str]]:
+def _protected_lines(
+    text: str,
+) -> tuple[set[int], set[int], set[str]]:
     environment: dict = {}
     tokens = _MARKDOWN.parse(text, environment)
     protected: set[int] = set()
+    inline_code: set[int] = set()
     for token in tokens:
         if token.map and (
             token.type in {"fence", "code_block"}
-            or (
-                token.type == "inline"
-                and any(
-                    child.type == "code_inline"
-                    for child in token.children or []
-                )
-            )
         ):
             protected.update(range(token.map[0], token.map[1]))
+        elif (
+            token.map
+            and token.type == "inline"
+            and any(
+                child.type == "code_inline"
+                for child in token.children or []
+            )
+        ):
+            inline_code.update(range(token.map[0], token.map[1]))
     references = environment.get("references") or {}
     duplicate_references = environment.get("duplicate_refs") or []
     labels = {
@@ -213,10 +218,31 @@ def _protected_lines(text: str) -> tuple[set[int], set[str]]:
         ):
             protected.update(range(source_map[0], source_map[1]))
     protected.update(_reference_usage_lines(text, labels))
-    return protected, labels
+    return protected, inline_code, labels
 
 
-def _normalize_line(line: str, reference_labels: set[str]) -> str:
+def _matching_backticks(
+    text: str, start: int, count: int
+) -> int:
+    marker = "`" * count
+    cursor = start
+    while True:
+        found = text.find(marker, cursor)
+        if found < 0:
+            return -1
+        before = text[found - 1] if found else ""
+        after = text[found + count] if found + count < len(text) else ""
+        if before != "`" and after != "`":
+            return found
+        cursor = found + 1
+
+
+def _normalize_line(
+    line: str,
+    reference_labels: set[str],
+    code_span_ticks: int | None,
+    allow_inline_code: bool,
+) -> tuple[str, int | None]:
     output: list[str] = []
     plain: list[str] = []
 
@@ -227,6 +253,34 @@ def _normalize_line(line: str, reference_labels: set[str]) -> str:
 
     index = 0
     while index < len(line):
+        if code_span_ticks is not None:
+            close = _matching_backticks(line, index, code_span_ticks)
+            if close < 0:
+                flush()
+                output.append(line[index:])
+                return "".join(output), code_span_ticks
+            flush()
+            output.append(line[index:close + code_span_ticks])
+            index = close + code_span_ticks
+            code_span_ticks = None
+            continue
+        if line[index] == "`" and allow_inline_code:
+            count = 1
+            while (
+                index + count < len(line)
+                and line[index + count] == "`"
+            ):
+                count += 1
+            close = _matching_backticks(
+                line, index + count, count
+            )
+            flush()
+            if close < 0:
+                output.append(line[index:])
+                return "".join(output), count
+            output.append(line[index:close + count])
+            index = close + count
+            continue
         reference_end = _reference_usage_end(
             line, index, reference_labels
         )
@@ -251,16 +305,24 @@ def _normalize_line(line: str, reference_labels: set[str]) -> str:
         plain.append(line[index])
         index += 1
     flush()
-    return "".join(output)
+    return "".join(output), code_span_ticks
 
 
 def normalize_teams_markdown(text: str) -> str:
     """Add outer spaces around bold text only in plain Markdown lines."""
-    protected, reference_labels = _protected_lines(text)
+    protected, inline_code, reference_labels = _protected_lines(text)
     lines = text.splitlines(keepends=True)
-    return "".join(
-        line
-        if index in protected
-        else _normalize_line(line, reference_labels)
-        for index, line in enumerate(lines)
-    )
+    output: list[str] = []
+    code_span_ticks: int | None = None
+    for index, line in enumerate(lines):
+        if index in protected:
+            output.append(line)
+            continue
+        rendered, code_span_ticks = _normalize_line(
+            line,
+            reference_labels,
+            code_span_ticks,
+            index in inline_code,
+        )
+        output.append(rendered)
+    return "".join(output)

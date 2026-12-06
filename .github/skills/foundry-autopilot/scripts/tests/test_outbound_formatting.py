@@ -44,6 +44,22 @@ class OutboundFormattingTests(unittest.TestCase):
             "````\n"
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+        surrounding = "コード `x` と確認**重要**です"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(surrounding),
+            "コード `x` と確認 **重要** です",
+        )
+        multiline_code = (
+            "before `code\n"
+            "raw**code**value` and 確認**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(multiline_code),
+            (
+                "before `code\n"
+                "raw**code**value` and 確認 **重要** です\n"
+            ),
+        )
 
     def test_link_destinations_and_bare_urls_are_not_reformatted(self):
         source = (
