@@ -379,6 +379,45 @@ class OutboundFormattingTests(unittest.TestCase):
                 "[foo**bar**baz]: https://example.test\n"
             ),
         )
+        display_also_a_label = (
+            "alpha[foo**bar**baz][target]omega\n\n"
+            "[foo**bar**baz]: https://example.test/foo\n"
+            "[target]: https://example.test/target\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(display_also_a_label),
+            (
+                "alpha[foo **bar** baz][target]omega\n\n"
+                "[foo**bar**baz]: https://example.test/foo\n"
+                "[target]: https://example.test/target\n"
+            ),
+        )
+        code_only_definition = (
+            "    [foo**bar**baz]: https://example.test\n"
+            "alpha[foo**bar**baz]omega\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(code_only_definition),
+            (
+                "    [foo**bar**baz]: https://example.test\n"
+                "alpha[foo **bar** baz]omega\n"
+            ),
+        )
+        fenced_only_definition = (
+            "```\n"
+            "[foo**bar**baz]: https://example.test\n"
+            "```\n"
+            "alpha[foo**bar**baz]omega\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(fenced_only_definition),
+            (
+                "```\n"
+                "[foo**bar**baz]: https://example.test\n"
+                "```\n"
+                "alpha[foo **bar** baz]omega\n"
+            ),
+        )
 
 
 if __name__ == "__main__":

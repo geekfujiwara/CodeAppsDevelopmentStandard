@@ -334,16 +334,113 @@ def _bracket_end(text: str, start: int) -> int:
 
 def _defined_reference_labels(text: str) -> set[str]:
     labels: set[str] = set()
+    in_fence = False
+    in_indented_code = False
+    fence_character = ""
+    fence_length = 0
+    fence_quote_depth = 0
+    fence_list_indent: int | None = None
+    fence_list_marker_column: int | None = None
+    list_quote_depth: int | None = None
+    list_content_indent: int | None = None
+    list_marker_column: int | None = None
+    list_item_empty = False
     for line in text.splitlines():
+        if in_fence:
+            _content, quote_depth, indent, line_list_indent = (
+                _container_line(line)
+            )
+            if fence_list_indent is not None and not line.strip():
+                continue
+            sibling_column = _leading_list_marker_column(line)
+            exited = (
+                quote_depth < fence_quote_depth
+                or (
+                    fence_list_indent is not None
+                    and (
+                        (
+                            line_list_indent is not None
+                            and sibling_column is not None
+                            and fence_list_marker_column is not None
+                            and sibling_column <= fence_list_marker_column
+                        )
+                        or (
+                            line_list_indent is None
+                            and indent < fence_list_indent
+                        )
+                    )
+                )
+            )
+            if not exited:
+                if _closes_fence(
+                    line,
+                    fence_character=fence_character,
+                    fence_length=fence_length,
+                    quote_depth=fence_quote_depth,
+                    list_content_indent=fence_list_indent,
+                ):
+                    in_fence = False
+                continue
+            in_fence = False
         content, _quote_depth, _indent, _list_indent = _container_line(
             line
         )
-        match = _REFERENCE_START.match(content)
-        if match is None:
+        if _list_indent is not None:
+            list_quote_depth = _quote_depth
+            list_content_indent = _list_indent
+            list_marker_column = _leading_list_marker_column(line)
+            list_item_empty = not content.strip()
+        elif list_content_indent is not None and (
+            (list_item_empty and not line.strip())
+            or _quote_depth != list_quote_depth
+            or (_indent < list_content_indent and line.strip())
+        ):
+            list_quote_depth = None
+            list_content_indent = None
+            list_marker_column = None
+            list_item_empty = False
+        if in_indented_code:
+            if not line.strip():
+                continue
+            if _is_indented_code_in_context(
+                line,
+                list_quote_depth=list_quote_depth,
+                list_content_indent=list_content_indent,
+            ):
+                continue
+            in_indented_code = False
+        if _is_indented_code_in_context(
+            line,
+            list_quote_depth=list_quote_depth,
+            list_content_indent=list_content_indent,
+        ):
+            in_indented_code = True
             continue
-        end = _bracket_end(content, 0)
-        if end >= 0:
-            labels.add(_reference_label(content[1:end - 1]))
+        match = _REFERENCE_START.match(content)
+        if match is not None:
+            end = _bracket_end(content, 0)
+            if end >= 0:
+                labels.add(_reference_label(content[1:end - 1]))
+        fence = _fence_parts(
+            line,
+            active_list_quote_depth=list_quote_depth,
+            active_list_indent=list_content_indent,
+        )
+        if fence is not None:
+            (
+                marker,
+                _suffix,
+                fence_quote_depth,
+                fence_list_indent,
+            ) = fence
+            in_fence = True
+            fence_character = marker[0]
+            fence_length = len(marker)
+            fence_list_marker_column = (
+                _leading_list_marker_column(line)
+                if _leading_list_marker_column(line) is not None
+                else list_marker_column
+            )
     return labels
 
 
@@ -356,10 +453,19 @@ def _reference_usage_end(
     if end < 0:
         return -1
     label = _reference_label(text[start + 1:end - 1])
-    if label not in reference_labels:
-        return -1
     following = end
     if following < len(text) and text[following] == "(":
+        return -1
+    if following < len(text) and text[following] == "[":
+        second_end = _bracket_end(text, following)
+        if (
+            second_end >= 0
+            and following + 1 == second_end - 1
+            and label in reference_labels
+        ):
+            return end
+        return -1
+    if label not in reference_labels:
         return -1
     return end
 
