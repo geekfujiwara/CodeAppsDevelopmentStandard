@@ -154,8 +154,20 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
     )
 
 
-def _fence_parts(line: str) -> tuple[str, str, int, int | None] | None:
+def _fence_parts(
+    line: str,
+    *,
+    active_list_quote_depth: int | None = None,
+    active_list_indent: int | None = None,
+) -> tuple[str, str, int, int | None] | None:
     content, quote_depth, indent, list_indent = _container_line(line)
+    if (
+        list_indent is None
+        and active_list_indent is not None
+        and quote_depth == active_list_quote_depth
+        and indent >= active_list_indent
+    ):
+        list_indent = active_list_indent
     if quote_depth == 0 and list_indent is None and indent > 3:
         return None
     match = _FENCE_MARKER.fullmatch(content)
@@ -357,7 +369,7 @@ def normalize_teams_markdown(text: str) -> str:
             if content.strip():
                 reference_waiting_target = False
                 reference_title_delimiter = _title_delimiter(content)
-                reference_maybe_title = reference_title_delimiter is None
+                reference_maybe_title = not _has_title_opener(content)
             if line.strip() or reference_waiting_target:
                 continue
         if reference_maybe_title:
@@ -468,7 +480,11 @@ def normalize_teams_markdown(text: str) -> str:
                 reference_title_delimiter,
             ) = reference
             continue
-        match = _fence_parts(line)
+        match = _fence_parts(
+            line,
+            active_list_quote_depth=list_quote_depth,
+            active_list_indent=list_content_indent,
+        )
         if match is not None:
             flush_normal()
             marker, _suffix, fence_quote_depth, fence_list_indent = match

@@ -106,10 +106,40 @@ class OutboundFormattingTests(unittest.TestCase):
                 '"普通 **重要** です"\n'
             ),
         )
+        ordered_list_fence = (
+            "1. item\n"
+            "   ~~~\n"
+            "   code**raw**text\n"
+            "   ~~~\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(ordered_list_fence),
+            (
+                "1. item\n"
+                "   ~~~\n"
+                "   code**raw**text\n"
+                "   ~~~\n"
+                "普通 **重要** です\n"
+            ),
+        )
         blank_before_prose = "[ref]:\n\n普通**重要**です\n"
         self.assertEqual(
             MODULE.normalize_teams_markdown(blank_before_prose),
             "[ref]:\n\n普通 **重要** です\n",
+        )
+        continued_target_title = (
+            "[ref]:\n"
+            '  /url "title"\n'
+            '  "普通**重要**です"\n'
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(continued_target_title),
+            (
+                "[ref]:\n"
+                '  /url "title"\n'
+                '  "普通 **重要** です"\n'
+            ),
         )
 
     def test_multiline_code_and_container_fences_are_preserved(self):
