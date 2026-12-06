@@ -8,7 +8,7 @@ from bisect import bisect_right
 
 from markdown_it import MarkdownIt
 
-_BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
+_BOLD = re.compile(r"(?<![\\*])\*\*(?=\S)(.+?)(?<=\S)(?<!\\)\*\*(?!\*)")
 _URL = re.compile(
     r"(?:https?://|mailto:)[^\s<>`\"']+",
     re.IGNORECASE,
@@ -176,11 +176,13 @@ def _reference_usage_end(
 
 def _protected_lines(
     text: str,
-) -> tuple[set[int], set[int], set[str]]:
+) -> tuple[set[int], set[int], set[int], set[int], set[str]]:
     environment: dict = {}
     tokens = _MARKDOWN.parse(text, environment)
     protected: set[int] = set()
     inline_code: set[int] = set()
+    multiline_inline_code: set[int] = set()
+    strong: set[int] = set()
     for token in tokens:
         if token.map and (
             token.type in {"fence", "code_block"}
@@ -196,6 +198,16 @@ def _protected_lines(
             )
         ):
             inline_code.update(range(token.map[0], token.map[1]))
+            multiline_inline_code.update(range(token.map[0], token.map[1]))
+        if (
+            token.map
+            and token.type == "inline"
+            and any(
+                child.type == "strong_open"
+                for child in token.children or []
+            )
+        ):
+            strong.update(range(token.map[0], token.map[1]))
         elif (
             token.map
             and token.type == "inline"
@@ -228,7 +240,13 @@ def _protected_lines(
         ):
             protected.update(range(source_map[0], source_map[1]))
     protected.update(_reference_usage_lines(text, labels))
-    return protected, inline_code, labels
+    return (
+        protected,
+        inline_code,
+        multiline_inline_code,
+        strong,
+        labels,
+    )
 
 
 def _matching_backticks(
@@ -250,19 +268,23 @@ def _matching_backticks(
 def _normalize_line(
     line: str,
     reference_labels: set[str],
-    code_span_ticks: int | None,
     allow_inline_code: bool,
+    allow_bold: bool,
+    code_span_ticks: int | None,
+    allow_multiline_inline_code: bool,
 ) -> tuple[str, int | None]:
     output: list[str] = []
     plain: list[str] = []
 
     def flush() -> None:
         if plain:
-            output.append(_normalize_bold("".join(plain)))
+            value = "".join(plain)
+            output.append(
+                _normalize_bold(value) if allow_bold else value
+            )
             plain.clear()
 
     index = 0
-    protected_code_span_on_line = False
     while index < len(line):
         if code_span_ticks is not None:
             close = _matching_backticks(
@@ -276,7 +298,6 @@ def _normalize_line(
             output.append(line[index:close + code_span_ticks])
             index = close + code_span_ticks
             code_span_ticks = None
-            protected_code_span_on_line = True
             continue
         if line[index] == "`" and allow_inline_code:
             slash_count = 0
@@ -299,16 +320,23 @@ def _normalize_line(
             )
             flush()
             if close < 0:
-                if protected_code_span_on_line:
-                    plain.extend(line[index:index + count])
-                    index += count
-                    continue
-                output.append(line[index:])
-                return "".join(output), count
+                if allow_multiline_inline_code:
+                    flush()
+                    output.append(line[index:])
+                    return "".join(output), count
+                plain.extend(line[index:index + count])
+                index += count
+                continue
             output.append(line[index:close + count])
             index = close + count
-            protected_code_span_on_line = True
             continue
+        if line[index] == "<":
+            tag_end = line.find(">", index + 1)
+            if tag_end >= 0:
+                flush()
+                output.append(line[index:tag_end + 1])
+                index = tag_end + 1
+                continue
         reference_end = _reference_usage_end(
             line, index, reference_labels
         )
@@ -338,7 +366,13 @@ def _normalize_line(
 
 def normalize_teams_markdown(text: str) -> str:
     """Add outer spaces around bold text only in plain Markdown lines."""
-    protected, inline_code, reference_labels = _protected_lines(text)
+    (
+        protected,
+        inline_code,
+        multiline_inline_code,
+        strong,
+        reference_labels,
+    ) = _protected_lines(text)
     lines = text.splitlines(keepends=True)
     output: list[str] = []
     code_span_ticks: int | None = None
@@ -349,8 +383,10 @@ def normalize_teams_markdown(text: str) -> str:
         rendered, code_span_ticks = _normalize_line(
             line,
             reference_labels,
-            code_span_ticks,
             index in inline_code,
+            index in strong,
+            code_span_ticks,
+            index in multiline_inline_code,
         )
         output.append(rendered)
     return "".join(output)

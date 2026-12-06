@@ -65,6 +65,13 @@ class OutboundFormattingTests(unittest.TestCase):
                 "raw**code**value`` and 確認 **重要** です\n"
             ),
         )
+        raw_html = '<a href="/a**b**c">確認**重要**です</a>'
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(raw_html),
+            '<a href="/a**b**c">確認 **重要** です</a>',
+        )
+        escaped = r"foo\**bar**baz"
+        self.assertEqual(MODULE.normalize_teams_markdown(escaped), escaped)
 
     def test_link_destinations_and_bare_urls_are_not_reformatted(self):
         source = (
