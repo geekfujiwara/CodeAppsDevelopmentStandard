@@ -7,14 +7,15 @@ import unicodedata
 
 _BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
 _FENCE_MARKER = re.compile(r"(`{3,}|~{3,})(.*)$")
-_LIST_MARKER = re.compile(r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+)")
+_LIST_TOKEN = re.compile(r"(?:[-+*]|\d{1,9}[.)])")
 _REFERENCE_LINE = re.compile(
     r"^[ \t]*\[(?:\\.|[^\]\\])+\]:[ \t]*"
     r"(?:"
     r"\r?\n[ \t]*\S[^\r\n]*(?:\r?\n|$)"
     r"|[^\r\n]+(?:\r?\n|$)"
     r")"
-    r"(?:[ \t]+[^\r\n]*(?:\r?\n|$))*",
+    r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)\r\n]*\))[ \t]*"
+    r"(?:\r?\n|$))?",
     re.MULTILINE,
 )
 _URL = re.compile(
@@ -102,6 +103,7 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
     position = 0
     quote_depth = 0
     list_content_indent: int | None = None
+    quote_base = 0
     while True:
         whitespace = position
         while whitespace < len(text) and text[whitespace] in " \t":
@@ -111,20 +113,46 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
             position = whitespace + 1
             if position < len(text) and text[position] in " \t":
                 position += 1
+            quote_base = position
             continue
-        if match := _LIST_MARKER.match(text, whitespace):
-            list_content_indent = _visual_columns(text[:match.end()])
-            position = match.end()
+        token = _LIST_TOKEN.match(text, whitespace)
+        if token is not None:
+            whitespace_end = token.end()
+            while (
+                whitespace_end < len(text)
+                and text[whitespace_end] in " \t"
+            ):
+                whitespace_end += 1
+            padding = text[token.end():whitespace_end]
+            if not padding:
+                break
+            padding_columns = _visual_columns(
+                text[token.start():token.end()]
+                + padding
+            ) - _visual_columns(text[token.start():token.end()])
+            if padding_columns <= 4:
+                position = whitespace_end
+            else:
+                position = token.end()
+                target = _visual_columns(text[token.start():token.end()]) + 1
+                while (
+                    position < whitespace_end
+                    and _visual_columns(text[token.start():position + 1])
+                    <= target
+                ):
+                    position += 1
+            list_content_indent = (
+                _visual_columns(text[quote_base:position])
+            )
             continue
         break
-    prefix = text[:position]
     indentation = position
     while indentation < len(text) and text[indentation] in " \t":
         indentation += 1
     return (
         text[indentation:],
         quote_depth,
-        _visual_columns(prefix) + _visual_columns(text[position:indentation]),
+        _visual_columns(text[position:indentation]),
         list_content_indent,
     )
 
@@ -163,7 +191,7 @@ def _closes_fence(
 
 def _is_indented_code(line: str) -> bool:
     content, _quote_depth, indent, list_indent = _container_line(line)
-    return bool(content) and list_indent is None and indent >= 4
+    return bool(content) and indent >= 4
 
 
 def _normalize_chunk(chunk: str) -> str:

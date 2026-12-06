@@ -64,6 +64,14 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(column_zero),
             column_zero,
         )
+        ordinary_after = (
+            "[ref]: /url\n"
+            "  普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(ordinary_after),
+            "[ref]: /url\n  普通 **重要** です\n",
+        )
 
     def test_multiline_code_and_container_fences_are_preserved(self):
         source = (
@@ -132,6 +140,25 @@ class OutboundFormattingTests(unittest.TestCase):
         self.assertEqual(
             MODULE.normalize_teams_markdown("  \traw**code**value\n"),
             "  \traw**code**value\n",
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown("-     raw**code**value\n"),
+            "-     raw**code**value\n",
+        )
+        blockquote_fence = (
+            ">   ```\n"
+            "> raw**code**value\n"
+            ">   ```\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(blockquote_fence),
+            (
+                ">   ```\n"
+                "> raw**code**value\n"
+                ">   ```\n"
+                "普通 **重要** です\n"
+            ),
         )
 
     def test_case_insensitive_urls_and_angle_link_destinations_are_preserved(self):
