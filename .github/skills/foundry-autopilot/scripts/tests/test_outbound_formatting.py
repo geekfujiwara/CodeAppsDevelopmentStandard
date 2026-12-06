@@ -110,6 +110,29 @@ class OutboundFormattingTests(unittest.TestCase):
                 "普通 **重要** です\n"
             ),
         )
+        top_level_false_close = (
+            "```\n"
+            "inside\n"
+            "    ```\n"
+            "still**code**value\n"
+            "```\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(top_level_false_close),
+            (
+                "```\n"
+                "inside\n"
+                "    ```\n"
+                "still**code**value\n"
+                "```\n"
+                "普通 **重要** です\n"
+            ),
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown("  \traw**code**value\n"),
+            "  \traw**code**value\n",
+        )
 
     def test_case_insensitive_urls_and_angle_link_destinations_are_preserved(self):
         source = (
@@ -118,6 +141,11 @@ class OutboundFormattingTests(unittest.TestCase):
             "[ref]: /docs/a**b**c\n"
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+        escaped_label = "[a\\]]: /docs/a**b**c\n"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(escaped_label),
+            escaped_label,
+        )
 
 
 if __name__ == "__main__":

@@ -6,18 +6,10 @@ import re
 import unicodedata
 
 _BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
-_FENCE = re.compile(
-    r"^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t]+)?"
-    r"(`{3,}|~{3,})(.*?)(?:\r?\n)?$"
-)
-_CLOSING_FENCE = re.compile(
-    r"^[ \t>]*(`{3,}|~{3,})[ \t]*(?:\r?\n)?$"
-)
-_INDENTED_CODE = re.compile(
-    r"^(?:[ \t]*>[ \t]?)*(?: {4}|\t)"
-)
+_FENCE_MARKER = re.compile(r"(`{3,}|~{3,})(.*)$")
+_LIST_MARKER = re.compile(r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+)")
 _REFERENCE_LINE = re.compile(
-    r"^[ \t]*\[[^\]]+\]:[ \t]*"
+    r"^[ \t]*\[(?:\\.|[^\]\\])+\]:[ \t]*"
     r"(?:"
     r"\r?\n[ \t]*\S[^\r\n]*(?:\r?\n|$)"
     r"|[^\r\n]+(?:\r?\n|$)"
@@ -95,6 +87,85 @@ def _link_destination_end(text: str, start: int) -> int:
     return -1
 
 
+def _visual_columns(text: str) -> int:
+    columns = 0
+    for char in text:
+        if char == "\t":
+            columns += 4 - (columns % 4)
+        else:
+            columns += 1
+    return columns
+
+
+def _container_line(line: str) -> tuple[str, int, int, int | None]:
+    text = line.rstrip("\r\n")
+    position = 0
+    quote_depth = 0
+    list_content_indent: int | None = None
+    while True:
+        whitespace = position
+        while whitespace < len(text) and text[whitespace] in " \t":
+            whitespace += 1
+        if whitespace < len(text) and text[whitespace] == ">":
+            quote_depth += 1
+            position = whitespace + 1
+            if position < len(text) and text[position] in " \t":
+                position += 1
+            continue
+        if match := _LIST_MARKER.match(text, whitespace):
+            list_content_indent = _visual_columns(text[:match.end()])
+            position = match.end()
+            continue
+        break
+    prefix = text[:position]
+    indentation = position
+    while indentation < len(text) and text[indentation] in " \t":
+        indentation += 1
+    return (
+        text[indentation:],
+        quote_depth,
+        _visual_columns(prefix) + _visual_columns(text[position:indentation]),
+        list_content_indent,
+    )
+
+
+def _fence_parts(line: str) -> tuple[str, str, int, int | None] | None:
+    content, quote_depth, indent, list_indent = _container_line(line)
+    if quote_depth == 0 and list_indent is None and indent > 3:
+        return None
+    match = _FENCE_MARKER.fullmatch(content)
+    if match is None:
+        return None
+    return match.group(1), match.group(2), quote_depth, list_indent
+
+
+def _closes_fence(
+    line: str,
+    *,
+    fence_character: str,
+    fence_length: int,
+    quote_depth: int,
+    list_content_indent: int | None,
+) -> bool:
+    content, current_quote_depth, indent, list_indent = _container_line(line)
+    if current_quote_depth != quote_depth or list_indent is not None:
+        return False
+    marker = re.fullmatch(r"(`{3,}|~{3,})[ \t]*", content)
+    if marker is None:
+        return False
+    value = marker.group(1)
+    if value[0] != fence_character or len(value) < fence_length:
+        return False
+    if list_content_indent is None:
+        return indent <= 3
+    return list_content_indent <= indent <= list_content_indent + 3
+
+
+def _is_indented_code(line: str) -> bool:
+    content, _quote_depth, indent, list_indent = _container_line(line)
+    return bool(content) and list_indent is None and indent >= 4
+
+
 def _normalize_chunk(chunk: str) -> str:
     output: list[str] = []
     plain: list[str] = []
@@ -151,6 +222,8 @@ def normalize_teams_markdown(text: str) -> str:
     in_indented_code = False
     fence_character = ""
     fence_length = 0
+    fence_quote_depth = 0
+    fence_list_indent: int | None = None
 
     def flush_normal() -> None:
         if normal:
@@ -160,34 +233,36 @@ def normalize_teams_markdown(text: str) -> str:
     for line in text.splitlines(keepends=True):
         if in_fence:
             output.append(line)
-            closing = _CLOSING_FENCE.match(line)
-            if closing is not None:
-                marker = closing.group(1)
-                if (
-                    marker[0] == fence_character
-                    and len(marker) >= fence_length
-                ):
-                    in_fence = False
-                    fence_character = ""
-                    fence_length = 0
+            if _closes_fence(
+                line,
+                fence_character=fence_character,
+                fence_length=fence_length,
+                quote_depth=fence_quote_depth,
+                list_content_indent=fence_list_indent,
+            ):
+                in_fence = False
+                fence_character = ""
+                fence_length = 0
+                fence_quote_depth = 0
+                fence_list_indent = None
             continue
         if in_indented_code:
             if not line.strip() and "\n" in line:
                 output.append(line)
                 continue
-            if _INDENTED_CODE.match(line):
+            if _is_indented_code(line):
                 output.append(line)
                 continue
             in_indented_code = False
-        if _INDENTED_CODE.match(line):
+        if _is_indented_code(line):
             flush_normal()
             in_indented_code = True
             output.append(line)
             continue
-        match = _FENCE.match(line)
+        match = _fence_parts(line)
         if match is not None:
             flush_normal()
-            marker = match.group(1)
+            marker, _suffix, fence_quote_depth, fence_list_indent = match
             in_fence = True
             fence_character = marker[0]
             fence_length = len(marker)
