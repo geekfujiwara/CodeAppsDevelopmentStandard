@@ -492,6 +492,24 @@ def audit_static(
         if source.is_file():
             source_hash = file_hash(source)
     profile_asset = target / "assets" / "profile.png"
+    approval = load_json(target / "autopilot-approval.json")
+    approved_user_id = str(approval.get("hiredUserId") or "")
+    configured_user_id = str(env.get("AGENTIC_USER_ID") or "")
+    configured_upn = str(env.get("AGENT_UPN") or "")
+    configured_parent = str(env.get("AGENT_INSTANCE_APP_ID") or "")
+    configured_display = str(env.get("AGENT_DISPLAY_NAME") or "").strip()
+    identity_contract_valid = bool(
+        approved_user_id
+        and configured_user_id
+        and configured_upn
+        and configured_parent
+        and configured_display
+        and re.fullmatch(r"[0-9a-fA-F-]{36}", approved_user_id)
+        and re.fullmatch(r"[0-9a-fA-F-]{36}", configured_user_id)
+        and re.fullmatch(r"[0-9a-fA-F-]{36}", configured_parent)
+        and re.fullmatch(r"[^@\s]+@[^@\s]+", configured_upn)
+        and approved_user_id.casefold() == configured_user_id.casefold()
+    )
     profile_contract = {
         "mode": mode or ("existing-file" if profile_asset.is_file() else ""),
         "sourceHash": source_hash,
@@ -508,6 +526,12 @@ def audit_static(
             else ""
         ),
         "assetHash": file_hash(profile_asset),
+        "approvedUserId": approved_user_id,
+        "configuredUserId": configured_user_id,
+        "configuredUpn": configured_upn,
+        "configuredInstanceAppId": configured_parent,
+        "configuredDisplayName": configured_display,
+        "valid": identity_contract_valid,
     }
 
     host_path = package_dir / "host_agent_server.py"
@@ -521,7 +545,7 @@ def audit_static(
     prompt_marker_missing = expected_prompt != prompt
     missing_env = [
         key for key in (
-            "AGENT_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX",
+            "AGENT_NAME", "AGENT_DISPLAY_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX",
             "FOUNDRY_PROJECT_ENDPOINT", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
         ) if not env.get(key)
     ]
@@ -535,6 +559,7 @@ def audit_static(
         "work-iq-13-tools": not missing_work_iq,
         "first-stage-cases": not missing_cases,
         "business-flow-scenarios": not missing_scenarios,
+        "profile-identity-contract": identity_contract_valid,
         "managed-prompt": not prompt_marker_missing,
         "deployment-environment": not missing_env,
     }
@@ -884,12 +909,32 @@ def prepare_existing_profile_photo(
     decisions_path: Path,
     root: Path,
     scaffold,
+    planned_profile: dict,
 ) -> dict[str, str]:
     profile = decisions.get("profileImage") or {}
     if isinstance(profile, str):
         profile = {"mode": "file", "path": profile}
     mode = str(profile.get("mode") or "").strip()
     asset = target / "assets" / "profile.png"
+    approval = load_json(target / "autopilot-approval.json")
+    user_id = str(env.get("AGENTIC_USER_ID") or "").strip()
+    upn = str(env.get("AGENT_UPN") or "").strip()
+    instance_app_id = str(env.get("AGENT_INSTANCE_APP_ID") or "").strip()
+    approved_user_id = str(approval.get("hiredUserId") or "").strip()
+    if (
+        not approved_user_id
+        or not user_id
+        or not upn
+        or not instance_app_id
+        or approved_user_id.casefold() != user_id.casefold()
+        or not re.fullmatch(r"[0-9a-fA-F-]{36}", approved_user_id)
+        or not re.fullmatch(r"[0-9a-fA-F-]{36}", user_id)
+        or not re.fullmatch(r"[0-9a-fA-F-]{36}", instance_app_id)
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+", upn)
+    ):
+        raise ValueError(
+            "The existing-audit identity is not bound to the hired agent user."
+        )
     child_env = {
         **os.environ,
         **env,
@@ -950,23 +995,62 @@ def prepare_existing_profile_photo(
         raise ValueError(
             "The existing project has no assets/profile.png for first-stage E2E."
         )
-    upn = str(env.get("AGENT_UPN") or "").strip()
-    if not upn:
+    display_name = str(env.get("AGENT_DISPLAY_NAME") or "").strip()
+    planned_display_name = str(
+        planned_profile.get("configuredDisplayName") or ""
+    ).strip()
+    planned_identity = {
+        "userId": str(planned_profile.get("configuredUserId") or ""),
+        "upn": str(planned_profile.get("configuredUpn") or ""),
+        "instanceAppId": str(
+            planned_profile.get("configuredInstanceAppId") or ""
+        ),
+    }
+    current_identity = {
+        "userId": user_id,
+        "upn": upn,
+        "instanceAppId": instance_app_id,
+    }
+    if (
+        display_name != planned_display_name
+        or current_identity != planned_identity
+    ):
         raise ValueError(
-            "AGENT_UPN is required to upload the approved agent profile photo."
+            "The approved profile identity changed after the audit plan hash."
         )
+    if not display_name:
+        raise ValueError(
+            "AGENT_DISPLAY_NAME is required for "
+            "first-stage profile verification."
+        )
+    run(
+        "set_agent_user_display_name.py",
+        "--user-id",
+        user_id,
+        "--display-name",
+        display_name,
+        "--expected-upn",
+        upn,
+        "--identity-parent-id",
+        instance_app_id,
+    )
     run(
         "set_agent_user_photo.py",
         "--env",
         str(env_path),
-        "--upn",
+        "--user-id",
+        user_id,
+        "--expected-upn",
         upn,
+        "--identity-parent-id",
+        instance_app_id,
         "--icon",
         str(asset),
     )
     return {
         "mode": mode or "existing-file",
         "asset": "assets/profile.png",
+        "displayName": display_name,
         "uploadedTo": upn,
     }
 
@@ -1102,6 +1186,7 @@ def main() -> int:
                 args.decisions or target / "first-stage.decisions.json",
                 root,
                 scaffold,
+                plan["static"]["profilePhoto"],
             )
             final["postApplyE2E"] = run_e2e(
                 target, env_path, root, args.runtime_version or ""

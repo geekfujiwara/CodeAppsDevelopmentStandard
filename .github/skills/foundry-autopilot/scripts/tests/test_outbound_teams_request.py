@@ -110,6 +110,46 @@ class OutboundTeamsRequestTests(unittest.TestCase):
             activity.type = "event"
             self.assertFalse(verify(activity))
 
+    def test_profile_tool_can_resolve_the_fresh_hired_user_from_activity(self):
+        tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "recipient_agent_user_id"
+        )
+        namespace = {"Activity": object}
+        exec(
+            compile(
+                ast.fix_missing_locations(
+                    ast.Module(body=[function], type_ignores=[])
+                ),
+                str(TEMPLATE),
+                "exec",
+            ),
+            namespace,
+        )
+        resolve = namespace["recipient_agent_user_id"]
+        self.assertEqual(
+            resolve(SimpleNamespace(
+                recipient=SimpleNamespace(
+                    agentic_user_id="agent-id",
+                    id="8:orgid:agent-id",
+                )
+            )),
+            "agent-id",
+        )
+        recipient = SimpleNamespace(
+            model_dump=lambda **_kwargs: {
+                "agenticUserId": "agent-from-dump"
+            },
+            id="8:orgid:fallback-id",
+        )
+        self.assertEqual(
+            resolve(SimpleNamespace(recipient=recipient)),
+            "agent-from-dump",
+        )
+
     def test_history_presentation_gate_requires_an_image_reference(self):
         tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
         function = next(

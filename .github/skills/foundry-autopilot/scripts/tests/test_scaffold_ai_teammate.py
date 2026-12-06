@@ -70,6 +70,20 @@ def base_decisions(**overrides: object) -> dict[str, object]:
 
 
 class FoundryDeployScriptTests(unittest.TestCase):
+    def test_existing_scaffold_gets_new_overlay_requirements_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            requirements = Path(temporary) / "requirements.txt"
+            requirements.write_text(
+                "# base\nmcp>=2.0.0\n"
+                + scaffold_ai_teammate.OVERLAY_MARKER
+                + "\ngithub-copilot-sdk>=1.0.13\n",
+                encoding="utf-8",
+            )
+            scaffold_ai_teammate.ensure_overlay_requirements(requirements)
+            scaffold_ai_teammate.ensure_overlay_requirements(requirements)
+            content = requirements.read_text(encoding="utf-8")
+        self.assertEqual(content.count("markdown-it-py>=3.0.0"), 1)
+
     def test_default_is_full_publish_and_container_only_requires_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)

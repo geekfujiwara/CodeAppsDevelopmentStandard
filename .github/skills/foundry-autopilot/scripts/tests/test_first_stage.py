@@ -1262,6 +1262,53 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class PostHireRoleTests(unittest.TestCase):
+    def test_post_hire_setup_can_reuse_the_verified_approval(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_path = Path(temporary) / ".env"
+            env_path.write_text("", encoding="utf-8")
+            (Path(temporary) / "autopilot-approval.json").write_text(
+                json.dumps({"hiredUserId": "approved-agent-user"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                instance_setup.approved_hired_user_id(env_path),
+                "approved-agent-user",
+            )
+            self.assertEqual(
+                instance_setup.resolve_hired_user_id(env_path, None),
+                "approved-agent-user",
+            )
+            self.assertEqual(
+                instance_setup.resolve_hired_user_id(
+                    env_path, "approved-agent-user"
+                ),
+                "approved-agent-user",
+            )
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                instance_setup.resolve_hired_user_id(
+                    env_path, "different-agent-user"
+                )
+
+    def test_post_hire_lookup_uses_the_approved_object_id(self):
+        user = {
+            "id": "approved-user",
+            "userPrincipalName": "agent@example.com",
+        }
+        with patch.object(
+            instance_setup,
+            "graph_get",
+            return_value=user,
+        ) as get:
+            result = instance_setup.find_agent_user(
+                "display",
+                "agent@example.com",
+                "approved-user",
+            )
+        self.assertEqual(result, user)
+        self.assertTrue(
+            get.call_args.args[0].endswith("/beta/users/approved-user")
+        )
+
     def test_post_hire_plan_grants_every_file_and_m365_scope_needed_by_skills(self):
         user = {
             "id": "agent-user",
@@ -1288,6 +1335,20 @@ class PostHireRoleTests(unittest.TestCase):
             "ChatMessage.Send", "Mail.ReadWrite", "Mail.Send",
             "Calendars.ReadWrite",
         } <= scopes)
+        display_command, = [
+            step for step in steps
+            if "set_agent_user_display_name.py" in " ".join(step)
+        ]
+        self.assertEqual(
+            display_command[display_command.index("--display-name") + 1],
+            "Agent",
+        )
+        self.assertEqual(
+            display_command[
+                display_command.index("--identity-parent-id") + 1
+            ],
+            "instance-app",
+        )
 
     def test_post_hire_plan_grants_work_iq_to_only_the_agent_user(self):
         user = {"id": "agent-user", "displayName": "Agent", "userPrincipalName": "agent@example.com"}

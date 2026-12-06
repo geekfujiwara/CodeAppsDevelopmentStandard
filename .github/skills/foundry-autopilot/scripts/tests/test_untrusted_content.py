@@ -118,6 +118,7 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(uc.is_trusted("deliver_file"))
         self.assertTrue(uc.is_trusted("send_approved_email"))
         self.assertTrue(uc.is_trusted("create_custom_skill"))
+        self.assertTrue(uc.is_trusted("show_own_profile_photo"))
 
     def test_work_iq_all_tools_keep_writes_behind_explicit_teams_approval(self):
         for tool, args in (

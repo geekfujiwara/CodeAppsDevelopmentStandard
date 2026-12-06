@@ -568,6 +568,7 @@ OVERLAY_REQUIREMENTS = f"""
 github-copilot-sdk>=1.0.13
 # Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
 mcp>=2.0.0
+markdown-it-py>=3.0.0
 Pillow>=10.0.0
 python-pptx>=1.0.2
 # Foundry state store for schedules (B11); only Invocations sessions use it.
@@ -595,6 +596,37 @@ def append_once(path: Path, addition: str) -> None:
         return
     separator = "" if content.endswith("\n") else "\n"
     path.write_text(content + separator + addition, encoding="utf-8", newline="\n")
+
+
+def ensure_overlay_requirements(path: Path) -> None:
+    """Keep newly required overlay packages in clean and previously scaffolded projects."""
+    if not path.is_file():
+        return
+    content = path.read_text(encoding="utf-8")
+    if OVERLAY_MARKER not in content:
+        append_once(path, OVERLAY_REQUIREMENTS)
+        return
+    package_pattern = re.compile(r"^([A-Za-z0-9_.-]+)(?=[<=>!~]|$)")
+    existing = {
+        (match.group(1) or "").casefold()
+        for line in content.splitlines()
+        if (match := package_pattern.match(line.strip()))
+    }
+    additions = [
+        line.strip()
+        for line in OVERLAY_REQUIREMENTS.splitlines()
+        if line.strip()
+        and not line.lstrip().startswith("#")
+        and (match := package_pattern.match(line.strip()))
+        and match.group(1).casefold() not in existing
+    ]
+    if additions:
+        separator = "" if content.endswith("\n") else "\n"
+        path.write_text(
+            content + separator + "\n".join(additions) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
 
 # The quickstart opens every turn with a hardcoded English line. That answers a Japanese user in
@@ -1228,7 +1260,7 @@ def scaffold_foundry_autopilot(
 
     unresolved = render_tree(template_root / "__PKG__", package_dir, variables)
     unresolved |= render_tree(template_root / "prompts", package_dir / "prompts", variables)
-    append_once(package_dir / "requirements.txt", OVERLAY_REQUIREMENTS)
+    ensure_overlay_requirements(package_dir / "requirements.txt")
     append_once(package_dir / "foundry-infra" / "Dockerfile", OVERLAY_DOCKERFILE)
     if not patch_acknowledgement(package_dir / "host_agent_server.py"):
         print(

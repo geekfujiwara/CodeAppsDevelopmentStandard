@@ -310,6 +310,19 @@ Custom Skillの作成・activationはverified ownerと`msteams`のpersonal 1対1
 `mode=generate` は画像モデルで生成する。3経路とも採用済みagent userへJPEGを登録し、
 Graphからbytesを再取得して648×648・画素RMSを照合する。
 
+写真の登録だけでは「Molが自分の写真を会話へ返せる」ことを保証しない。
+`profile-photo-reply` は agent token の Graph `/me?$select=id` を `AGENTIC_USER_ID` と照合し、
+`/me/photo/$value` を1回取得してTeamsへ画像attachmentとして投稿する。
+Work IQのプロフィール写真APIが404でも、Graph写真がある場合は成功しなければならない。
+Teamsで受け取った画像のSHA-256をGraph `/users/{id}/photo/$value` の実バイトと照合する。
+
+`markdown-bold` は「重要」などの語を文中で太字化し、TeamsのGraph message bodyに
+`strong` / `b` elementが現れることまで確認する。Code fence・inline code・既に空白があるMarkdownは
+書き換えない。送信直前の正規化だけで、内容やURLは変更しない。
+
+初回setupは採用済みagent userの表示名を `AGENT_DISPLAY_NAME` へ同期する。
+`Mol-agent` のようなUPN由来表示名を残さず、Graph read-backで完全一致を確認する。
+
 既存プロジェクトの `existing-audit` は、適用前 baseline で現行21ケースを無理に要求しない。
 ターゲット側の旧 `scripts/test_first_stage.py` / `regression/first-stage.json` をそのまま測定し、
 新しいrunner・scenario・profile gateはhash承認後の post-E2E から適用する。

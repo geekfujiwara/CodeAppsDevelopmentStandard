@@ -30,6 +30,9 @@ def environment() -> dict[str, str]:
     return {
         "AGENT_NAME": "sample-agent",
         "AGENT_DISPLAY_NAME": "Sample Agent",
+        "AGENTIC_USER_ID": "-" * 36,
+        "AGENT_UPN": "agent@example.com",
+        "AGENT_INSTANCE_APP_ID": "f" * 36,
         "DATAVERSE_URL": "https://example.crm.dynamics.com/",
         "PUBLISHER_PREFIX": "pfx",
         "FOUNDRY_PROJECT_ENDPOINT": (
@@ -63,6 +66,10 @@ SKILL_CHECK = {
 def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     root.joinpath(".env").write_text(
         "\n".join(f"{key}={value}" for key, value in environment().items()) + "\n",
+        encoding="utf-8",
+    )
+    root.joinpath("autopilot-approval.json").write_text(
+        json.dumps({"hiredUserId": environment()["AGENTIC_USER_ID"]}),
         encoding="utf-8",
     )
     package_dir = root / "src" / "sample"
@@ -191,10 +198,12 @@ class ExistingAuditTests(unittest.TestCase):
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
-        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 21)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 23)
         self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
         self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
         self.assertIn("custom-skill-use", manifest["requiredAcceptanceCases"])
+        self.assertIn("profile-photo-reply", manifest["requiredAcceptanceCases"])
+        self.assertIn("markdown-bold", manifest["requiredAcceptanceCases"])
         self.assertEqual(
             set(manifest["requiredScenarios"]),
             {
@@ -224,6 +233,28 @@ class ExistingAuditTests(unittest.TestCase):
         self.assertTrue(result["hostPreview"]["expectedHash"])
         self.assertEqual(result["actions"], [])
         self.assertTrue(all(result["capabilityChecks"].values()))
+
+    def test_existing_profile_mutation_requires_the_approved_agent_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(
+                Path(temporary)
+            )
+            (target / "autopilot-approval.json").write_text(
+                json.dumps({"hiredUserId": "different-agent-user"}),
+                encoding="utf-8",
+            )
+            result = audit.audit_static(
+                target,
+                env,
+                variables,
+                package,
+                SCRIPTS.parent,
+                scaffold,
+            )
+        self.assertFalse(
+            result["capabilityChecks"]["profile-identity-contract"]
+        )
+        self.assertEqual(result["status"], "gaps-found")
 
     def test_scaffold_records_a_managed_baseline_for_future_safe_upgrades(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -334,6 +365,36 @@ class ExistingAuditTests(unittest.TestCase):
             audit.build_plan(first, baseline, target)["planHash"],
             audit.build_plan(second, baseline, target)["planHash"],
         )
+
+    def test_plan_hash_binds_the_display_name_profile_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target, env, variables, package = setup_clean_target(
+                Path(temporary)
+            )
+            first = audit.audit_static(
+                target, env, variables, package, SCRIPTS.parent, scaffold
+            )
+            changed = dict(env, AGENT_DISPLAY_NAME="Other Agent")
+            changed_variables = dict(
+                variables, AGENT_DISPLAY_NAME="Other Agent"
+            )
+            second = audit.audit_static(
+                target,
+                changed,
+                changed_variables,
+                package,
+                SCRIPTS.parent,
+                scaffold,
+            )
+            baseline = {
+                "measured": True,
+                "status": "passed",
+                "returnCode": 0,
+            }
+            self.assertNotEqual(
+                audit.build_plan(first, baseline, target)["planHash"],
+                audit.build_plan(second, baseline, target)["planHash"],
+            )
 
     def test_apply_rechecks_the_exact_host_hash_before_any_mutation(self):
         with tempfile.TemporaryDirectory() as temporary:

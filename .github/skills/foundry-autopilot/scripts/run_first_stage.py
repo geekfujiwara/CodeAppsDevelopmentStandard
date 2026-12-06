@@ -367,7 +367,16 @@ def main() -> int:
         if environment.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
             run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
         run("provision_foundry_toolbox.py", "--env", str(env_path), "--check")
-        run("setup_autopilot_instance.py", "--env", str(env_path), "--upn", user["userPrincipalName"], "--execute")
+        run(
+            "setup_autopilot_instance.py",
+            "--env",
+            str(env_path),
+            "--hired-user-id",
+            evidence["hiredUserId"],
+            "--upn",
+            user["userPrincipalName"],
+            "--execute",
+        )
         run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
         if not environment.get("TEAMS_E2E_GRAPH_CLIENT_ID"):
             raise ValueError(

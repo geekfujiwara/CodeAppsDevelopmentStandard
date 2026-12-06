@@ -10,19 +10,21 @@ and conversation turns never reach the evaluation hub. This script runs every st
   3. connect_agent_dataverse.py   agent user in the environment, MCP client, role
   4. setup_agent_dataverse_user.py  the container identity's hub application user
   5. setup_evaluation_dataverse.py  hub tables and this teammate's row
-  6. set_agent_user_photo.py        assets/profile.png, when the scaffold placed one
+  6. set_agent_user_display_name.py agent user display name
+  7. set_agent_user_photo.py        assets/profile.png, when the scaffold placed one
 
 Dry-run by default; ``--execute`` applies. Afterwards run run_regression_tests.py --check.
 
 Usage:
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env --execute
-    python scripts/setup_autopilot_instance.py --env <teammate>/.env --upn kai@contoso.com --execute
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id>
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id> --execute
+    python scripts/setup_autopilot_instance.py --env <teammate>/.env --hired-user-id <object-id> --upn kai@contoso.com --execute
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -76,7 +78,16 @@ def graph_get(path: str, **params) -> dict:
     return response.json()
 
 
-def find_agent_user(display_name: str, upn: str) -> dict:
+def find_agent_user(display_name: str, upn: str, user_id: str = "") -> dict:
+    if user_id:
+        return graph_get(
+            f"/beta/users/{user_id}",
+            **{
+                "$select": (
+                    "id,displayName,userPrincipalName,identityParentId"
+                )
+            },
+        )
     if upn:
         return graph_get(f"/beta/users/{upn}", **{"$select": "id,displayName,userPrincipalName,identityParentId"})
     found = graph_get("/beta/users", **{
@@ -109,14 +120,41 @@ def is_work_iq_consent(step: list[str]) -> bool:
     return WORK_IQ_APP_ID in step and "--principal-id" in step
 
 
+def approved_hired_user_id(env_path: Path) -> str:
+    approval_path = env_path.parent / "autopilot-approval.json"
+    if not approval_path.is_file():
+        return ""
+    value = json.loads(approval_path.read_text(encoding="utf-8"))
+    return str(value.get("hiredUserId") or "").strip()
+
+
+def resolve_hired_user_id(env_path: Path, explicit: str | None) -> str:
+    approved = approved_hired_user_id(env_path)
+    selected = (explicit or "").strip()
+    if not approved:
+        raise SystemExit(
+            "autopilot-approval.json must contain the verified hiredUserId."
+        )
+    if selected and selected.casefold() != approved.casefold():
+        raise SystemExit(
+            "The explicit --hired-user-id does not match the verified "
+            "autopilot-approval.json hiredUserId."
+        )
+    return approved
+
+
 def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, env_id: str) -> list[list[str]]:
     py = sys.executable
     prefix = env.get("PUBLISHER_PREFIX", "")
     agent = re.sub(r"[^a-z0-9]", "", (env.get("AGENT_NAME") or "agent").lower())
-    display = env.get("AGENT_DISPLAY_NAME") or env.get("AGENT_NAME", "")
+    display = env["AGENT_DISPLAY_NAME"].strip()
     role = (["--existing-role", env["DATAVERSE_EXISTING_ROLE"]] if env.get("DATAVERSE_EXISTING_ROLE") else
             ["--role-name", f"{display} Reader", "--read-prefix", env.get("DATAVERSE_READ_PREFIX") or prefix])
     steps = [
+        [py, str(SCRIPTS / "set_agent_user_display_name.py"),
+         "--user-id", user["id"], "--display-name", display,
+         "--expected-upn", user["userPrincipalName"],
+         "--identity-parent-id", instance_app_id],
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
          "--instance-id", instance_app_id, "--scopes", GRAPH_SCOPES],
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path),
@@ -125,7 +163,7 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path), "--instance-id", instance_app_id,
          "--resource-app-id", DATAVERSE_APP_ID, "--scopes", DATAVERSE_SCOPES],
         [py, str(SCRIPTS / "connect_agent_dataverse.py"), "--env-id", env_id, "--agent-user-id", user["id"],
-         "--instance-app-id", instance_app_id, "--client-name", user.get("displayName") or display,
+         "--instance-app-id", instance_app_id, "--client-name", display,
          "--client-unique-name", f"{prefix}_{agent}", *role],
         [py, str(SCRIPTS / "setup_agent_dataverse_user.py"), "--env", str(env_path)],
         [py, str(SCRIPTS / "setup_evaluation_dataverse.py"), "--env", str(env_path)],
@@ -133,7 +171,8 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
     photo = env_path.parent / "assets" / "profile.png"
     if photo.is_file():
         steps.append([py, str(SCRIPTS / "set_agent_user_photo.py"), "--env", str(env_path),
-                      "--upn", user["userPrincipalName"], "--icon", str(photo)])
+                      "--user-id", user["id"], "--expected-upn", user["userPrincipalName"],
+                      "--identity-parent-id", instance_app_id, "--icon", str(photo)])
     return steps
 
 
@@ -141,15 +180,49 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env", type=Path, required=True, help="the teammate's .env")
     parser.add_argument("--upn", default="", help="agent user UPN when the display name matches several")
+    parser.add_argument(
+        "--hired-user-id",
+        help=(
+            "immutable hired agent user object ID. Defaults to the verified "
+            "autopilot-approval.json beside .env."
+        ),
+    )
     parser.add_argument("--execute", action="store_true", help="apply (default: show the plan)")
     args = parser.parse_args()
 
     env = load_env(args.env)
     missing = [k for k in ("AGENT_NAME", "DATAVERSE_URL", "PUBLISHER_PREFIX", "SOLUTION_NAME", "AGENT_IDENTITY_CLIENT_ID") if not env.get(k)]
+    required_display = "AGENT_DISPLAY_NAME"
+    if not env.get(required_display, "").strip():
+        missing.append(required_display)
     if missing:
         raise SystemExit(f"{args.env} is missing {', '.join(missing)} (scaffold writes the first four, deploy.ps1 the last)")
 
-    user = find_agent_user(env.get("AGENT_DISPLAY_NAME") or env["AGENT_NAME"], args.upn)
+    hired_user_id = resolve_hired_user_id(
+        args.env, args.hired_user_id
+    )
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", hired_user_id):
+        raise SystemExit(
+            "--hired-user-id is required, or autopilot-approval.json must "
+            "contain the verified hiredUserId."
+        )
+    user = find_agent_user(
+        env["AGENT_DISPLAY_NAME"],
+        args.upn,
+        hired_user_id,
+    )
+    if str(user.get("id") or "").casefold() != hired_user_id.casefold():
+        raise SystemExit(
+            "The resolved agent user does not match the approved hiredUserId."
+        )
+    if (
+        args.upn
+        and str(user.get("userPrincipalName") or "").casefold()
+        != args.upn.casefold()
+    ):
+        raise SystemExit(
+            "The approved agent user no longer has the expected UPN."
+        )
     instance_app_id = user.get("identityParentId") or ""
     if not instance_app_id:
         raise SystemExit(f"{user.get('userPrincipalName')} is not an agent user (no identityParentId)")

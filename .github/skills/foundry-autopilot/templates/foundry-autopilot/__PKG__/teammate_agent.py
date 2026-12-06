@@ -37,6 +37,7 @@ from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
 from .conversation_assets import ConversationAssets
 from .incoming_files import IncomingFiles, describe as describe_files
+from .outbound_formatting import normalize_teams_markdown
 from .skill_activation import activate_requested
 from .usage import build_usage_tool, record_turn
 
@@ -60,7 +61,7 @@ def clean_acknowledgement(text: str | None) -> Optional[str]:
     line = (text or "").strip().strip("「」\"'")
     if not line or line.upper().rstrip(".。") == "NONE":
         return None
-    return line
+    return normalize_teams_markdown(line)
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 # The quickstart manifest still uses the lowercase legacy token.
 PLACEHOLDER_ALIASES = {"organization": "AZURE_DEVOPS_ORGANIZATION"}
@@ -107,6 +108,29 @@ def is_owner_private_teams(activity: Activity) -> bool:
         and str(conversation_type).casefold() in {"personal", "oneonone"}
         and caller == os.getenv("TEAMMATE_OWNER_ID", "")
     )
+
+
+def recipient_agent_user_id(activity: Activity) -> str:
+    recipient = getattr(activity, "recipient", None)
+    candidates = [
+        getattr(recipient, "agentic_user_id", ""),
+        getattr(recipient, "agentic_app_user_id", ""),
+    ]
+    dumped = getattr(recipient, "model_dump", None)
+    if callable(dumped):
+        values = dumped(mode="json", by_alias=True, exclude_none=True)
+        candidates.extend((
+            values.get("agenticUserId", ""),
+            values.get("agentic_user_id", ""),
+        ))
+    for value in candidates:
+        if value:
+            return str(value)
+    recipient_id = str(getattr(recipient, "id", "") or "")
+    prefix = "8:orgid:"
+    if recipient_id.startswith(prefix):
+        return recipient_id[len(prefix):]
+    return ""
 
 
 def history_presentation_filename(message: str) -> Optional[str]:
@@ -498,7 +522,7 @@ class TeammateAgent(AgentInterface):
                 )
                 _BACKGROUND.add(task)
                 task.add_done_callback(_BACKGROUND.discard)
-            return response
+            return normalize_teams_markdown(response)
         requested_presentation = history_presentation_filename(raw_message)
         if (
             requested_presentation
@@ -586,7 +610,7 @@ class TeammateAgent(AgentInterface):
                 )
                 _BACKGROUND.add(task)
                 task.add_done_callback(_BACKGROUND.discard)
-            return response
+            return normalize_teams_markdown(response)
         # A scheduled run arrives as an event; nobody is watching it happen.
         scheduled = getattr(activity, "type", "") == "event"
         document_deliveries: list[tuple[str, str]] = []
@@ -619,6 +643,7 @@ class TeammateAgent(AgentInterface):
         if document_deliveries:
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
             answer = f"{names} を OneDrive に保存し、同じ Teams 会話へ組織内の閲覧リンクを投稿しました。"
+        answer = normalize_teams_markdown(answer)
         from .eval_turns import acceptance_marker
 
         marker = acceptance_marker(message)
@@ -1068,20 +1093,11 @@ class TeammateAgent(AgentInterface):
         )
         if usage_tool is not None:
             tools.append(usage_tool)
-        deployment = os.getenv("IMAGE_MODEL_DEPLOYMENT", "").strip()
-        if os.getenv("IMAGE_GENERATION_ENABLED", "").lower() == "false":
-            return tools
-        if not deployment:
-            return tools
-        from .image_tools import build_image_tool
-
-        async def token_provider() -> str:
-            return (await self._credential.get_token(FOUNDRY_SCOPE)).token
-
-        async def send_image(data: bytes, content_type: str, prompt: str) -> None:
+        async def send_inline_image(
+            data: bytes, content_type: str, prompt: str
+        ) -> None:
             if assets:
                 assets.remember_output_image(data, content_type, prompt[:60])
-            # Posting the picture itself beats returning a link: people asked to see it.
             encoded = base64.b64encode(data).decode("ascii")
             await context.send_activity(
                 Activity(
@@ -1095,6 +1111,42 @@ class TeammateAgent(AgentInterface):
                     ],
                 )
             )
+
+        if (
+            not scheduled
+            and (getattr(context.activity, "channel_id", "") or "").startswith(
+                "msteams"
+            )
+        ):
+            from .profile_photo import build_profile_photo_tool
+
+            profile_tool = build_profile_photo_tool(
+                graph_token=graph_token,
+                agent_id=(
+                    os.getenv("AGENTIC_USER_ID", "")
+                    or recipient_agent_user_id(context.activity)
+                ),
+                display_name=os.getenv(
+                    "TEAMMATE_DISPLAY_NAME",
+                    os.getenv("AGENT_DISPLAY_NAME", "Mol"),
+                ),
+                on_photo=send_inline_image,
+            )
+            if profile_tool is not None:
+                tools.append(profile_tool)
+        deployment = os.getenv("IMAGE_MODEL_DEPLOYMENT", "").strip()
+        if os.getenv("IMAGE_GENERATION_ENABLED", "").lower() == "false":
+            return tools
+        if not deployment:
+            return tools
+        from .image_tools import build_image_tool
+
+        async def token_provider() -> str:
+            return (await self._credential.get_token(FOUNDRY_SCOPE)).token
+
+        # Posting the picture itself beats returning a link: people asked to see it.
+        async def send_image(data: bytes, content_type: str, prompt: str) -> None:
+            await send_inline_image(data, content_type, prompt)
 
         tool = build_image_tool(
             project_endpoint=self._project_endpoint,
