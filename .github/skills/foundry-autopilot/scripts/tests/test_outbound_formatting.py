@@ -54,6 +54,17 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(unmatched),
             "`code` and ` literal 確認 **重要** です",
         )
+        unmatched_then_next_line = (
+            "` literal 確認**重要**です\n"
+            "次も**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(unmatched_then_next_line),
+            (
+                "` literal 確認 **重要** です\n"
+                "次も **重要** です\n"
+            ),
+        )
         multiline_code = (
             "before ``code\n"
             "raw**code**value`` and 確認**重要**です\n"
@@ -75,10 +86,26 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(quoted_html),
             '<span title="a>b**c**d">確認 **重要** です</span>',
         )
+        multiline_html = (
+            '<span title="first\n'
+            'second**raw**line">確認**重要**です</span>'
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(multiline_html),
+            (
+                '<span title="first\n'
+                'second**raw**line">確認 **重要** です</span>'
+            ),
+        )
         strong_and_code = "確認**重要**です `raw**code**value`"
         self.assertEqual(
             MODULE.normalize_teams_markdown(strong_and_code),
             "確認 **重要** です `raw**code**value`",
+        )
+        strong_with_code = "確認**重要`code`値**です"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(strong_with_code),
+            "確認 **重要`code`値** です",
         )
         escaped = r"foo\**bar**baz"
         self.assertEqual(MODULE.normalize_teams_markdown(escaped), escaped)

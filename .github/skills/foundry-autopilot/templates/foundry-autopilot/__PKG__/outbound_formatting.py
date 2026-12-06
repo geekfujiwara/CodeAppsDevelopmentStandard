@@ -8,7 +8,9 @@ from bisect import bisect_right
 
 from markdown_it import MarkdownIt
 
-_BOLD = re.compile(r"(?<![\\*])\*\*(?=\S)(.+?)(?<=\S)(?<!\\)\*\*(?!\*)")
+_BOLD_SOURCE = re.compile(
+    r"(?<![\\*])\*\*(?=\S)([\s\S]+?)(?<=\S)(?<!\\)\*\*(?!\*)"
+)
 _URL = re.compile(
     r"(?:https?://|mailto:)[^\s<>`\"']+",
     re.IGNORECASE,
@@ -22,23 +24,57 @@ def _needs_separator(character: str) -> bool:
     return unicodedata.category(character)[0] in {"L", "N"}
 
 
-def _normalize_bold(segment: str) -> str:
-    if "**" not in segment:
+def _normalize_bold(
+    segment: str,
+    source_start: int,
+    strong_ranges: set[tuple[int, int]],
+    source: str,
+) -> str:
+    source_end = source_start + len(segment)
+    insertions: set[int] = set()
+    for start, end in strong_ranges:
+        if source_start <= start <= source_end:
+            if start and _needs_separator(source[start - 1]):
+                insertions.add(start - source_start)
+        if source_start <= end <= source_end:
+            if end < len(source) and _needs_separator(source[end]):
+                insertions.add(end - source_start)
+    if not insertions:
         return segment
-    parts: list[str] = []
-    cursor = 0
-    for match in _BOLD.finditer(segment):
-        parts.append(segment[cursor:match.start()])
-        before = segment[match.start() - 1] if match.start() else ""
-        after = segment[match.end()] if match.end() < len(segment) else ""
-        if _needs_separator(before):
-            parts.append(" ")
-        parts.append(match.group(0))
-        if _needs_separator(after):
-            parts.append(" ")
-        cursor = match.end()
-    parts.append(segment[cursor:])
-    return "".join(parts)
+    output: list[str] = []
+    for index, character in enumerate(segment):
+        if index in insertions:
+            output.append(" ")
+        output.append(character)
+    if len(segment) in insertions:
+        output.append(" ")
+    return "".join(output)
+
+
+def _strong_open_count(text: str) -> int:
+    return sum(
+        child.type == "strong_open"
+        for token in _MARKDOWN.parse(text, {})
+        for child in token.children or []
+    )
+
+
+def _strong_ranges(text: str) -> set[tuple[int, int]]:
+    expected = _strong_open_count(text)
+    if expected == 0 or "**" not in text:
+        return set()
+    ranges: set[tuple[int, int]] = set()
+    for match in _BOLD_SOURCE.finditer(text):
+        neutralized = (
+            text[:match.start()]
+            + "~~"
+            + match.group(1)
+            + "~~"
+            + text[match.end():]
+        )
+        if _strong_open_count(neutralized) < expected:
+            ranges.add(match.span())
+    return ranges
 
 
 def _bracket_end(text: str, start: int) -> int:
@@ -176,16 +212,15 @@ def _reference_usage_end(
 
 def _protected_lines(
     text: str,
-) -> tuple[set[int], set[int], set[int], set[int], set[str]]:
+) -> tuple[set[int], set[int], set[int], set[str]]:
     environment: dict = {}
     tokens = _MARKDOWN.parse(text, environment)
     protected: set[int] = set()
     inline_code: set[int] = set()
     multiline_inline_code: set[int] = set()
-    strong: set[int] = set()
     for token in tokens:
         if token.map and (
-            token.type in {"fence", "code_block"}
+            token.type in {"fence", "code_block", "html_block"}
         ):
             protected.update(range(token.map[0], token.map[1]))
         elif (
@@ -199,15 +234,6 @@ def _protected_lines(
         ):
             inline_code.update(range(token.map[0], token.map[1]))
             multiline_inline_code.update(range(token.map[0], token.map[1]))
-        if (
-            token.map
-            and token.type == "inline"
-            and any(
-                child.type == "strong_open"
-                for child in token.children or []
-            )
-        ):
-            strong.update(range(token.map[0], token.map[1]))
         if (
             token.map
             and token.type == "inline"
@@ -254,7 +280,6 @@ def _protected_lines(
         protected,
         inline_code,
         multiline_inline_code,
-        strong,
         labels,
     )
 
@@ -299,9 +324,11 @@ def _html_tag_end(text: str, start: int) -> int:
 
 def _normalize_line(
     line: str,
+    line_start: int,
+    source: str,
     reference_labels: set[str],
     allow_inline_code: bool,
-    allow_bold: bool,
+    strong_ranges: set[tuple[int, int]],
     code_span_ticks: int | None,
     allow_multiline_inline_code: bool,
 ) -> tuple[str, int | None]:
@@ -312,7 +339,12 @@ def _normalize_line(
         if plain:
             value = "".join(plain)
             output.append(
-                _normalize_bold(value) if allow_bold else value
+                _normalize_bold(
+                    value,
+                    line_start + index - len(value),
+                    strong_ranges,
+                    source,
+                )
             )
             plain.clear()
 
@@ -366,8 +398,8 @@ def _normalize_line(
             tag_end = _html_tag_end(line, index)
             if tag_end >= 0:
                 flush()
-                output.append(line[index:tag_end + 1])
-                index = tag_end + 1
+                output.append(line[index:tag_end])
+                index = tag_end
                 continue
         reference_end = _reference_usage_end(
             line, index, reference_labels
@@ -402,23 +434,28 @@ def normalize_teams_markdown(text: str) -> str:
         protected,
         inline_code,
         multiline_inline_code,
-        strong,
         reference_labels,
     ) = _protected_lines(text)
+    strong_ranges = _strong_ranges(text)
     lines = text.splitlines(keepends=True)
     output: list[str] = []
     code_span_ticks: int | None = None
+    line_start = 0
     for index, line in enumerate(lines):
         if index in protected:
             output.append(line)
+            line_start += len(line)
             continue
         rendered, code_span_ticks = _normalize_line(
             line,
+            line_start,
+            text,
             reference_labels,
             index in inline_code,
-            index in strong,
+            strong_ranges,
             code_span_ticks,
             index in multiline_inline_code,
         )
         output.append(rendered)
+        line_start += len(line)
     return "".join(output)
