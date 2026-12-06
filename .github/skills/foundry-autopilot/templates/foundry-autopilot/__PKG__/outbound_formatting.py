@@ -312,7 +312,61 @@ def _reference_definition(line: str) -> tuple[bool, bool, str | None] | None:
     return False, not _has_title_opener(remainder), delimiter
 
 
-def _normalize_chunk(chunk: str) -> str:
+def _reference_label(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _bracket_end(text: str, start: int) -> int:
+    escaped = False
+    for index in range(start + 1, len(text)):
+        char = text[index]
+        if char in "\r\n":
+            return -1
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+        elif char == "]":
+            return index + 1
+    return -1
+
+
+def _defined_reference_labels(text: str) -> set[str]:
+    labels: set[str] = set()
+    for line in text.splitlines():
+        content, _quote_depth, _indent, _list_indent = _container_line(
+            line
+        )
+        match = _REFERENCE_START.match(content)
+        if match is None:
+            continue
+        end = _bracket_end(content, 0)
+        if end >= 0:
+            labels.add(_reference_label(content[1:end - 1]))
+    return labels
+
+
+def _reference_usage_end(
+    text: str, start: int, reference_labels: set[str]
+) -> int:
+    if text[start] != "[" or not reference_labels:
+        return -1
+    end = _bracket_end(text, start)
+    if end < 0:
+        return -1
+    label = _reference_label(text[start + 1:end - 1])
+    if label not in reference_labels:
+        return -1
+    following = end
+    if following < len(text) and text[following] == "(":
+        return -1
+    return end
+
+
+def _normalize_chunk(
+    chunk: str, reference_labels: set[str]
+) -> str:
     output: list[str] = []
     plain: list[str] = []
 
@@ -324,6 +378,14 @@ def _normalize_chunk(chunk: str) -> str:
     index = 0
     while index < len(chunk):
         char = chunk[index]
+        reference_end = _reference_usage_end(
+            chunk, index, reference_labels
+        )
+        if reference_end >= 0:
+            flush()
+            output.append(chunk[index:reference_end])
+            index = reference_end
+            continue
         if char == "`":
             count = 1
             while index + count < len(chunk) and chunk[index + count] == "`":
@@ -376,9 +438,12 @@ def normalize_teams_markdown(text: str) -> str:
 
     def flush_normal() -> None:
         if normal:
-            output.append(_normalize_chunk("".join(normal)))
+            output.append(_normalize_chunk(
+                "".join(normal), reference_labels
+            ))
             normal.clear()
 
+    reference_labels = _defined_reference_labels(text)
     for line in text.splitlines(keepends=True):
         if reference_title_delimiter is not None:
             if not line.strip():

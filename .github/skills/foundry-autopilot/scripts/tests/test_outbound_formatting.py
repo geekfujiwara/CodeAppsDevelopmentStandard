@@ -360,6 +360,25 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(escaped_label),
             escaped_label,
         )
+        shortcut = (
+            "[foo**bar**baz]\n\n"
+            "[foo**bar**baz]: https://example.test\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(shortcut),
+            shortcut,
+        )
+        full_reference = (
+            "[before**display**after][foo**bar**baz]\n\n"
+            "[foo**bar**baz]: https://example.test\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(full_reference),
+            (
+                "[before **display** after][foo**bar**baz]\n\n"
+                "[foo**bar**baz]: https://example.test\n"
+            ),
+        )
 
 
 if __name__ == "__main__":
