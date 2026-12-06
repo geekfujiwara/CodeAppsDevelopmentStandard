@@ -352,6 +352,7 @@ class OutboundFormattingTests(unittest.TestCase):
         source = (
             "HTTPS://example.test/a**b**c\n"
             "[label](<https://example.test/a)b**c**d>)\n"
+            "\n"
             "[ref]: /docs/a**b**c\n"
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)

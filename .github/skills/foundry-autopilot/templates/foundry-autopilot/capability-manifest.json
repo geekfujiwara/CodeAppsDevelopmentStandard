@@ -54,6 +54,7 @@
   "requiredPackages": [
     "github-copilot-sdk>=1.0.13",
     "mcp>=2.0.0",
+    "markdown-it-py>=3.0.0",
     "Pillow>=10.0.0",
     "python-pptx>=1.0.2",
     "azure-ai-agentserver-core==2.2.0",
