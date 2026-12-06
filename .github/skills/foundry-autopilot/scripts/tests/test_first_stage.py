@@ -1262,6 +1262,19 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class PostHireRoleTests(unittest.TestCase):
+    def test_post_hire_setup_can_reuse_the_verified_approval(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_path = Path(temporary) / ".env"
+            env_path.write_text("", encoding="utf-8")
+            (Path(temporary) / "autopilot-approval.json").write_text(
+                json.dumps({"hiredUserId": "approved-agent-user"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                instance_setup.approved_hired_user_id(env_path),
+                "approved-agent-user",
+            )
+
     def test_post_hire_lookup_uses_the_approved_object_id(self):
         user = {
             "id": "approved-user",

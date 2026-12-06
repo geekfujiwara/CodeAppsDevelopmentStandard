@@ -297,8 +297,10 @@ Requests の Type と Agents for your team からの hire を確認済みのテ�
 
    ```powershell
    $s = ".github/skills/foundry-autopilot/scripts"
-   python $s/setup_autopilot_instance.py --env <チームメイトの .env>            # 計画だけ表示
-   python $s/setup_autopilot_instance.py --env <チームメイトの .env> --execute
+   python $s/setup_autopilot_instance.py --env <チームメイトの .env> `
+     --hired-user-id <autopilot-approval.json の hiredUserId>              # 計画だけ表示
+   python $s/setup_autopilot_instance.py --env <チームメイトの .env> `
+     --hired-user-id <autopilot-approval.json の hiredUserId> --execute
    # Teams で 1 通話しかけてから、不変条件 → 振る舞い（振る舞いは行を積んでから tick で起こす。#96）
    python $s/run_regression_tests.py --target <チームメイト> --env <チームメイトの .env> --check
    python $s/run_regression_tests.py --target <チームメイト> --env <チームメイトの .env> --execute   # 別ターミナル

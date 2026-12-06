@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -119,6 +120,14 @@ def is_work_iq_consent(step: list[str]) -> bool:
     return WORK_IQ_APP_ID in step and "--principal-id" in step
 
 
+def approved_hired_user_id(env_path: Path) -> str:
+    approval_path = env_path.parent / "autopilot-approval.json"
+    if not approval_path.is_file():
+        return ""
+    value = json.loads(approval_path.read_text(encoding="utf-8"))
+    return str(value.get("hiredUserId") or "").strip()
+
+
 def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, env_id: str) -> list[list[str]]:
     py = sys.executable
     prefix = env.get("PUBLISHER_PREFIX", "")
@@ -158,8 +167,10 @@ def main() -> int:
     parser.add_argument("--upn", default="", help="agent user UPN when the display name matches several")
     parser.add_argument(
         "--hired-user-id",
-        required=True,
-        help="immutable hired agent user object ID from the verified approval",
+        help=(
+            "immutable hired agent user object ID. Defaults to the verified "
+            "autopilot-approval.json beside .env."
+        ),
     )
     parser.add_argument("--execute", action="store_true", help="apply (default: show the plan)")
     args = parser.parse_args()
@@ -172,14 +183,21 @@ def main() -> int:
     if missing:
         raise SystemExit(f"{args.env} is missing {', '.join(missing)} (scaffold writes the first four, deploy.ps1 the last)")
 
-    if not re.fullmatch(r"[0-9a-fA-F-]{36}", args.hired_user_id):
-        raise SystemExit("--hired-user-id must be an Entra object ID.")
+    hired_user_id = (
+        args.hired_user_id.strip()
+        or approved_hired_user_id(args.env)
+    )
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", hired_user_id):
+        raise SystemExit(
+            "--hired-user-id is required, or autopilot-approval.json must "
+            "contain the verified hiredUserId."
+        )
     user = find_agent_user(
         env["AGENT_DISPLAY_NAME"],
         args.upn,
-        args.hired_user_id,
+        hired_user_id,
     )
-    if str(user.get("id") or "").casefold() != args.hired_user_id.casefold():
+    if str(user.get("id") or "").casefold() != hired_user_id.casefold():
         raise SystemExit(
             "The resolved agent user does not match the approved hiredUserId."
         )
