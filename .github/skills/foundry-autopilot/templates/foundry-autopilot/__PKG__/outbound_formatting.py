@@ -100,10 +100,7 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
         while whitespace < len(text) and text[whitespace] in " \t":
             whitespace += 1
         relative_indent = _visual_columns(text[quote_base:whitespace])
-        if (
-            list_content_indent is None
-            and relative_indent >= 4
-        ):
+        if list_content_indent is None and relative_indent >= 4:
             break
         if whitespace < len(text) and text[whitespace] == ">":
             quote_depth += 1
@@ -154,6 +151,27 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
     )
 
 
+def _leading_list_marker_column(line: str) -> int | None:
+    text = line.rstrip("\r\n")
+    position = 0
+    quote_base = 0
+    while True:
+        whitespace = position
+        while whitespace < len(text) and text[whitespace] in " \t":
+            whitespace += 1
+        if _visual_columns(text[quote_base:whitespace]) >= 4:
+            return None
+        if whitespace < len(text) and text[whitespace] == ">":
+            position = whitespace + 1
+            if position < len(text) and text[position] in " \t":
+                position += 1
+            quote_base = position
+            continue
+        if _LIST_TOKEN.match(text, whitespace):
+            return _visual_columns(text[quote_base:whitespace])
+        return None
+
+
 def _fence_parts(
     line: str,
     *,
@@ -177,6 +195,15 @@ def _fence_parts(
     if marker[0] == "`" and "`" in suffix:
         return None
     return marker, suffix, quote_depth, list_indent
+
+
+def _is_reference_destination_line(text: str) -> bool:
+    value = text.strip()
+    if not value or value.startswith(("```", "~~~")):
+        return False
+    destination = r"(?:<[^>\r\n]+>|(?:\\.|[^\s])+)"
+    title = r'(?:[ \t]+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\((?:\\.|[^)\\])*\)))?'
+    return re.fullmatch(destination + title + r"[ \t]*", value) is not None
 
 
 def _closes_fence(
@@ -336,8 +363,10 @@ def normalize_teams_markdown(text: str) -> str:
     fence_length = 0
     fence_quote_depth = 0
     fence_list_indent: int | None = None
+    fence_list_marker_column: int | None = None
     list_quote_depth: int | None = None
     list_content_indent: int | None = None
+    list_marker_column: int | None = None
     reference_waiting_target = False
     reference_maybe_title = False
     reference_title_delimiter: str | None = None
@@ -363,15 +392,14 @@ def normalize_teams_markdown(text: str) -> str:
             if not line.strip():
                 reference_waiting_target = False
                 reference_maybe_title = False
-            else:
-                output.append(line)
             content, _quote_depth, _indent, _list_indent = _container_line(line)
-            if content.strip():
+            if content.strip() and _is_reference_destination_line(content):
+                output.append(line)
                 reference_waiting_target = False
                 reference_title_delimiter = _title_delimiter(content)
                 reference_maybe_title = not _has_title_opener(content)
-            if line.strip() or reference_waiting_target:
                 continue
+            reference_waiting_target = False
         if reference_maybe_title:
             content, quote_depth, indent, _list_indent = _container_line(line)
             same_container = (
@@ -395,6 +423,10 @@ def normalize_teams_markdown(text: str) -> str:
             _content, quote_depth, indent, line_list_indent = (
                 _container_line(line)
             )
+            if fence_list_indent is not None and not line.strip():
+                output.append(line)
+                continue
+            sibling_column = _leading_list_marker_column(line)
             if (
                 quote_depth < fence_quote_depth
                 or (
@@ -408,6 +440,11 @@ def normalize_teams_markdown(text: str) -> str:
                             line_list_indent is None
                             and indent < fence_list_indent
                         )
+                        or (
+                            sibling_column is not None
+                            and fence_list_marker_column is not None
+                            and sibling_column <= fence_list_marker_column
+                        )
                     )
                 )
             ):
@@ -416,6 +453,7 @@ def normalize_teams_markdown(text: str) -> str:
                 fence_length = 0
                 fence_quote_depth = 0
                 fence_list_indent = None
+                fence_list_marker_column = None
             if in_fence:
                 output.append(line)
                 if _closes_fence(
@@ -430,6 +468,7 @@ def normalize_teams_markdown(text: str) -> str:
                     fence_length = 0
                     fence_quote_depth = 0
                     fence_list_indent = None
+                    fence_list_marker_column = None
                 continue
         content, quote_depth, indent, line_list_indent = _container_line(
             line
@@ -437,12 +476,14 @@ def normalize_teams_markdown(text: str) -> str:
         if line_list_indent is not None:
             list_quote_depth = quote_depth
             list_content_indent = line_list_indent
+            list_marker_column = _leading_list_marker_column(line)
         elif list_content_indent is not None and (
             quote_depth != list_quote_depth
             or (indent < list_content_indent and line.strip())
         ):
             list_quote_depth = None
             list_content_indent = None
+            list_marker_column = None
         if in_indented_code:
             if not line.strip() and "\n" in line:
                 output.append(line)
@@ -488,6 +529,12 @@ def normalize_teams_markdown(text: str) -> str:
         if match is not None:
             flush_normal()
             marker, _suffix, fence_quote_depth, fence_list_indent = match
+            direct_marker_column = _leading_list_marker_column(line)
+            fence_list_marker_column = (
+                direct_marker_column
+                if direct_marker_column is not None
+                else list_marker_column
+            )
             in_fence = True
             fence_character = marker[0]
             fence_length = len(marker)

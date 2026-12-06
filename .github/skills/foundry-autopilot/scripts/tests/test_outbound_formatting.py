@@ -123,10 +123,61 @@ class OutboundFormattingTests(unittest.TestCase):
                 "普通 **重要** です\n"
             ),
         )
+        blank_in_list_fence = (
+            "- item\n"
+            "  ```\n"
+            "  one**raw**\n"
+            "\n"
+            "  two**raw**\n"
+            "  ```\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(blank_in_list_fence),
+            (
+                "- item\n"
+                "  ```\n"
+                "  one**raw**\n"
+                "\n"
+                "  two**raw**\n"
+                "  ```\n"
+                "普通 **重要** です\n"
+            ),
+        )
+        changing_list_marker = (
+            "- ```\n"
+            "  code\n"
+            "1. outside**bold**text\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(changing_list_marker),
+            (
+                "- ```\n"
+                "  code\n"
+                "1. outside **bold** text\n"
+            ),
+        )
         blank_before_prose = "[ref]:\n\n普通**重要**です\n"
         self.assertEqual(
             MODULE.normalize_teams_markdown(blank_before_prose),
             "[ref]:\n\n普通 **重要** です\n",
+        )
+        fence_after_reference = (
+            "[ref]:\n"
+            "```\n"
+            "code**raw**\n"
+            "```\n"
+            "after**bold**\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(fence_after_reference),
+            (
+                "[ref]:\n"
+                "```\n"
+                "code**raw**\n"
+                "```\n"
+                "after **bold**\n"
+            ),
         )
         continued_target_title = (
             "[ref]:\n"
