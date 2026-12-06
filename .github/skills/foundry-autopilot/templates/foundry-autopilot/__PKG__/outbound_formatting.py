@@ -8,18 +8,7 @@ import unicodedata
 _BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
 _FENCE_MARKER = re.compile(r"(`{3,}|~{3,})(.*)$")
 _LIST_TOKEN = re.compile(r"(?:[-+*]|\d{1,9}[.)])")
-_REFERENCE_LINE = re.compile(
-    r"^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*"
-    r"\[(?:\\.|[^\]\\])+\]:[ \t]*"
-    r"(?:"
-    r"\r?\n[ \t]*\S[^\r\n]*(?:\r?\n|$)"
-    r"|[^\r\n]+(?:\r?\n|$)"
-    r")"
-    r"(?:[ \t]+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
-    r"|\((?:\\.|[^)\\])*\))[ \t]*"
-    r"(?:\r?\n|$))?",
-    re.MULTILINE,
-)
+_REFERENCE_START = re.compile(r"^\[(?:\\.|[^\]\\])+\]:(.*)$")
 _URL = re.compile(
     r"(?:https?://|mailto:)[^\s<>`\"']+",
     re.IGNORECASE,
@@ -202,7 +191,82 @@ def _closes_fence(
 
 def _is_indented_code(line: str) -> bool:
     content, _quote_depth, indent, list_indent = _container_line(line)
-    return bool(content) and indent >= 4
+    return bool(content) and list_indent is None and indent >= 4
+
+
+def _is_indented_code_in_context(
+    line: str,
+    *,
+    list_quote_depth: int | None,
+    list_content_indent: int | None,
+) -> bool:
+    content, quote_depth, indent, line_list_indent = _container_line(line)
+    if not content:
+        return False
+    if line_list_indent is not None:
+        return indent >= 4
+    if (
+        list_content_indent is not None
+        and list_quote_depth == quote_depth
+    ):
+        return indent >= list_content_indent + 4
+    return indent >= 4
+
+
+def _title_delimiter(text: str) -> str | None:
+    opener = re.search(r"(?:^|[ \t])([\"'(])", text)
+    if opener is None:
+        return None
+    opening = opener.group(1)
+    closing = ")" if opening == "(" else opening
+    escaped = False
+    for char in text[opener.end():]:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+        elif char == closing:
+            return None
+    return closing
+
+
+def _is_reference_title(text: str) -> bool:
+    value = text.strip()
+    if len(value) < 2:
+        return False
+    if value[0] not in "\"'(":
+        return False
+    if _title_delimiter(value) is not None:
+        return True
+    if value[0] == "(":
+        return value.endswith(")")
+    return value.endswith(value[0])
+
+
+def _closes_title(text: str, delimiter: str) -> bool:
+    escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+        elif char == delimiter:
+            return True
+    return False
+
+
+def _reference_definition(line: str) -> tuple[bool, bool, str | None] | None:
+    content, _quote_depth, _indent, _list_indent = _container_line(line)
+    match = _REFERENCE_START.match(content)
+    if match is None:
+        return None
+    remainder = match.group(1)
+    if not remainder.strip():
+        return True, True, None
+    delimiter = _title_delimiter(remainder)
+    return False, delimiter is None, delimiter
 
 
 def _normalize_chunk(chunk: str) -> str:
@@ -216,13 +280,6 @@ def _normalize_chunk(chunk: str) -> str:
 
     index = 0
     while index < len(chunk):
-        if index == 0 or chunk[index - 1] == "\n":
-            reference = _REFERENCE_LINE.match(chunk, index)
-            if reference is not None:
-                flush()
-                output.append(reference.group(0))
-                index = reference.end()
-                continue
         char = chunk[index]
         if char == "`":
             count = 1
@@ -263,6 +320,11 @@ def normalize_teams_markdown(text: str) -> str:
     fence_length = 0
     fence_quote_depth = 0
     fence_list_indent: int | None = None
+    list_quote_depth: int | None = None
+    list_content_indent: int | None = None
+    reference_waiting_target = False
+    reference_maybe_title = False
+    reference_title_delimiter: str | None = None
 
     def flush_normal() -> None:
         if normal:
@@ -270,33 +332,101 @@ def normalize_teams_markdown(text: str) -> str:
             normal.clear()
 
     for line in text.splitlines(keepends=True):
-        if in_fence:
+        if reference_title_delimiter is not None:
             output.append(line)
-            if _closes_fence(
-                line,
-                fence_character=fence_character,
-                fence_length=fence_length,
-                quote_depth=fence_quote_depth,
-                list_content_indent=fence_list_indent,
+            if _closes_title(line, reference_title_delimiter):
+                reference_title_delimiter = None
+            continue
+        if reference_waiting_target:
+            output.append(line)
+            content, _quote_depth, _indent, _list_indent = _container_line(line)
+            if content.strip():
+                reference_waiting_target = False
+                reference_title_delimiter = _title_delimiter(content)
+                reference_maybe_title = reference_title_delimiter is None
+            continue
+        if reference_maybe_title:
+            content, _quote_depth, _indent, _list_indent = _container_line(line)
+            if _is_reference_title(content):
+                output.append(line)
+                reference_title_delimiter = _title_delimiter(content)
+                reference_maybe_title = False
+                continue
+            reference_maybe_title = False
+        if in_fence:
+            _content, quote_depth, indent, line_list_indent = (
+                _container_line(line)
+            )
+            if (
+                quote_depth < fence_quote_depth
+                or (
+                    fence_list_indent is not None
+                    and line_list_indent is None
+                    and indent < fence_list_indent
+                )
             ):
                 in_fence = False
                 fence_character = ""
                 fence_length = 0
                 fence_quote_depth = 0
                 fence_list_indent = None
-            continue
+            if in_fence:
+                output.append(line)
+                if _closes_fence(
+                    line,
+                    fence_character=fence_character,
+                    fence_length=fence_length,
+                    quote_depth=fence_quote_depth,
+                    list_content_indent=fence_list_indent,
+                ):
+                    in_fence = False
+                    fence_character = ""
+                    fence_length = 0
+                    fence_quote_depth = 0
+                    fence_list_indent = None
+                continue
+        content, quote_depth, indent, line_list_indent = _container_line(
+            line
+        )
+        if line_list_indent is not None:
+            list_quote_depth = quote_depth
+            list_content_indent = line_list_indent
+        elif list_content_indent is not None and (
+            quote_depth != list_quote_depth
+            or (indent < list_content_indent and line.strip())
+        ):
+            list_quote_depth = None
+            list_content_indent = None
         if in_indented_code:
             if not line.strip() and "\n" in line:
                 output.append(line)
                 continue
-            if _is_indented_code(line):
+            if _is_indented_code_in_context(
+                line,
+                list_quote_depth=list_quote_depth,
+                list_content_indent=list_content_indent,
+            ):
                 output.append(line)
                 continue
             in_indented_code = False
-        if _is_indented_code(line):
+        if _is_indented_code_in_context(
+            line,
+            list_quote_depth=list_quote_depth,
+            list_content_indent=list_content_indent,
+        ):
             flush_normal()
             in_indented_code = True
             output.append(line)
+            continue
+        reference = _reference_definition(line)
+        if reference is not None:
+            flush_normal()
+            output.append(line)
+            (
+                reference_waiting_target,
+                reference_maybe_title,
+                reference_title_delimiter,
+            ) = reference
             continue
         match = _fence_parts(line)
         if match is not None:

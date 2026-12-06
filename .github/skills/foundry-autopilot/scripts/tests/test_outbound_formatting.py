@@ -64,6 +64,15 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(column_zero),
             column_zero,
         )
+        multiline_title = (
+            '[ref]: /url "first\n'
+            'second**bold**line"\n\n'
+            "[ref]\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(multiline_title),
+            multiline_title,
+        )
         container = "> [ref]: /docs/a**b**c\n"
         self.assertEqual(
             MODULE.normalize_teams_markdown(container),
@@ -131,6 +140,25 @@ class OutboundFormattingTests(unittest.TestCase):
                 "    ```\n"
                 "普通 **重要** です\n"
             ),
+        )
+        exiting_blockquote_fence = (
+            "> ```\n"
+            "> code\n"
+            "outside**bold**text\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(exiting_blockquote_fence),
+            (
+                "> ```\n"
+                "> code\n"
+                "outside **bold** text\n"
+            ),
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(
+                "- item\n    普通**重要**です\n"
+            ),
+            "- item\n    普通 **重要** です\n",
         )
         top_level_false_close = (
             "```\n"
