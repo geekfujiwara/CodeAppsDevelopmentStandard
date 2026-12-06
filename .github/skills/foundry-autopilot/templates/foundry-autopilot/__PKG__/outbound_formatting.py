@@ -367,6 +367,7 @@ def normalize_teams_markdown(text: str) -> str:
     list_quote_depth: int | None = None
     list_content_indent: int | None = None
     list_marker_column: int | None = None
+    list_item_empty = False
     reference_waiting_target = False
     reference_maybe_title = False
     reference_title_delimiter: str | None = None
@@ -401,19 +402,8 @@ def normalize_teams_markdown(text: str) -> str:
                 continue
             reference_waiting_target = False
         if reference_maybe_title:
-            content, quote_depth, indent, _list_indent = _container_line(line)
-            same_container = (
-                quote_depth == reference_quote_depth
-                and (
-                    reference_quote_depth > 0
-                    or (
-                        reference_list_indent is not None
-                        and indent >= reference_list_indent
-                    )
-                    or indent > 0
-                )
-            )
-            if same_container and _is_reference_title(content):
+            content, _quote_depth, _indent, _list_indent = _container_line(line)
+            if _is_reference_title(content):
                 output.append(line)
                 reference_title_delimiter = _title_delimiter(content)
                 reference_maybe_title = False
@@ -477,13 +467,16 @@ def normalize_teams_markdown(text: str) -> str:
             list_quote_depth = quote_depth
             list_content_indent = line_list_indent
             list_marker_column = _leading_list_marker_column(line)
+            list_item_empty = not content.strip()
         elif list_content_indent is not None and (
-            quote_depth != list_quote_depth
+            (list_item_empty and not line.strip())
+            or quote_depth != list_quote_depth
             or (indent < list_content_indent and line.strip())
         ):
             list_quote_depth = None
             list_content_indent = None
             list_marker_column = None
+            list_item_empty = False
         if in_indented_code:
             if not line.strip() and "\n" in line:
                 output.append(line)

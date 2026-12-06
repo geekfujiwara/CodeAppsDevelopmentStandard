@@ -106,6 +106,14 @@ class OutboundFormattingTests(unittest.TestCase):
                 '"普通 **重要** です"\n'
             ),
         )
+        column_zero_title = (
+            "[ref]: /url\n"
+            '"普通**重要**"\n'
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(column_zero_title),
+            column_zero_title,
+        )
         ordered_list_fence = (
             "1. item\n"
             "   ~~~\n"
@@ -269,6 +277,12 @@ class OutboundFormattingTests(unittest.TestCase):
                 "- item\n    普通**重要**です\n"
             ),
             "- item\n    普通 **重要** です\n",
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(
+                "- \n\n    code**raw**value\n"
+            ),
+            "- \n\n    code**raw**value\n",
         )
         top_level_false_close = (
             "```\n"
