@@ -75,6 +75,27 @@ class OutboundFormattingTests(unittest.TestCase):
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
 
+    def test_indented_code_and_list_marker_inside_fence_are_preserved(self):
+        source = (
+            "    raw**code**value\n"
+            "\n"
+            "普通**重要**です\n"
+            "```\n"
+            "- ```\n"
+            "raw**code**value\n"
+            "```\n"
+        )
+        expected = (
+            "    raw**code**value\n"
+            "\n"
+            "普通 **重要** です\n"
+            "```\n"
+            "- ```\n"
+            "raw**code**value\n"
+            "```\n"
+        )
+        self.assertEqual(MODULE.normalize_teams_markdown(source), expected)
+
     def test_case_insensitive_urls_and_angle_link_destinations_are_preserved(self):
         source = (
             "HTTPS://example.test/a**b**c\n"

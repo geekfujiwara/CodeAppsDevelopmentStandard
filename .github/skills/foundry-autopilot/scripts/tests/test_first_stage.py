@@ -1274,6 +1274,20 @@ class PostHireRoleTests(unittest.TestCase):
                 instance_setup.approved_hired_user_id(env_path),
                 "approved-agent-user",
             )
+            self.assertEqual(
+                instance_setup.resolve_hired_user_id(env_path, None),
+                "approved-agent-user",
+            )
+            self.assertEqual(
+                instance_setup.resolve_hired_user_id(
+                    env_path, "approved-agent-user"
+                ),
+                "approved-agent-user",
+            )
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                instance_setup.resolve_hired_user_id(
+                    env_path, "different-agent-user"
+                )
 
     def test_post_hire_lookup_uses_the_approved_object_id(self):
         user = {

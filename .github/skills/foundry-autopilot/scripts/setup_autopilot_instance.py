@@ -128,6 +128,21 @@ def approved_hired_user_id(env_path: Path) -> str:
     return str(value.get("hiredUserId") or "").strip()
 
 
+def resolve_hired_user_id(env_path: Path, explicit: str | None) -> str:
+    approved = approved_hired_user_id(env_path)
+    selected = (explicit or "").strip()
+    if not approved:
+        raise SystemExit(
+            "autopilot-approval.json must contain the verified hiredUserId."
+        )
+    if selected and selected.casefold() != approved.casefold():
+        raise SystemExit(
+            "The explicit --hired-user-id does not match the verified "
+            "autopilot-approval.json hiredUserId."
+        )
+    return approved
+
+
 def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, env_id: str) -> list[list[str]]:
     py = sys.executable
     prefix = env.get("PUBLISHER_PREFIX", "")
@@ -183,9 +198,8 @@ def main() -> int:
     if missing:
         raise SystemExit(f"{args.env} is missing {', '.join(missing)} (scaffold writes the first four, deploy.ps1 the last)")
 
-    hired_user_id = (
-        args.hired_user_id.strip()
-        or approved_hired_user_id(args.env)
+    hired_user_id = resolve_hired_user_id(
+        args.env, args.hired_user_id
     )
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", hired_user_id):
         raise SystemExit(

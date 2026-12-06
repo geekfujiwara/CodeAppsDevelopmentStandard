@@ -10,6 +10,12 @@ _FENCE = re.compile(
     r"^[ \t>]*(?:(?:[-+*]|\d+[.)])[ \t]+)?"
     r"(`{3,}|~{3,})(.*?)(?:\r?\n)?$"
 )
+_CLOSING_FENCE = re.compile(
+    r"^[ \t>]*(`{3,}|~{3,})[ \t]*(?:\r?\n)?$"
+)
+_INDENTED_CODE = re.compile(
+    r"^(?:[ \t]*>[ \t]?)*(?: {4}|\t)"
+)
 _REFERENCE_LINE = re.compile(
     r"^[ \t]*\[[^\]]+\]:[ \t]*"
     r"(?:"
@@ -142,6 +148,7 @@ def normalize_teams_markdown(text: str) -> str:
     output: list[str] = []
     normal: list[str] = []
     in_fence = False
+    in_indented_code = False
     fence_character = ""
     fence_length = 0
 
@@ -151,16 +158,28 @@ def normalize_teams_markdown(text: str) -> str:
             normal.clear()
 
     for line in text.splitlines(keepends=True):
+        if in_indented_code:
+            if not line.strip() and "\n" in line:
+                output.append(line)
+                continue
+            if _INDENTED_CODE.match(line):
+                output.append(line)
+                continue
+            in_indented_code = False
+        if _INDENTED_CODE.match(line):
+            flush_normal()
+            in_indented_code = True
+            output.append(line)
+            continue
         match = _FENCE.match(line)
         if in_fence:
             output.append(line)
-            if match is not None:
-                marker = match.group(1)
-                suffix = match.group(2).strip()
+            closing = _CLOSING_FENCE.match(line)
+            if closing is not None:
+                marker = closing.group(1)
                 if (
                     marker[0] == fence_character
                     and len(marker) >= fence_length
-                    and not suffix
                 ):
                     in_fence = False
                     fence_character = ""
