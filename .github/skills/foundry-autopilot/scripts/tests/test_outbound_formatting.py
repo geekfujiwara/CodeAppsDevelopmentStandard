@@ -419,6 +419,26 @@ class OutboundFormattingTests(unittest.TestCase):
                 "alpha[foo **bar** baz]omega\n"
             ),
         )
+        multiline_references = (
+            "[foo\nbar**baz**qux]\n\n"
+            "[display][foo\nbar**baz**qux]\n\n"
+            "[foo\nbar**baz**qux][]\n\n"
+            "[foo\nbar**baz**qux]: https://example.test\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(multiline_references),
+            multiline_references,
+        )
+        duplicate_definition = (
+            "[ref]: /first\n"
+            "[ref]: /docs/a**b**c\n"
+            "\n"
+            "[ref]\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(duplicate_definition),
+            duplicate_definition,
+        )
 
 
 if __name__ == "__main__":

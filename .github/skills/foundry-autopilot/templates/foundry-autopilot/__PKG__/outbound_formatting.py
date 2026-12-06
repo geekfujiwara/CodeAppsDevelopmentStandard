@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 
 from markdown_it import MarkdownIt
 
@@ -85,6 +86,71 @@ def _reference_label(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _bracket_end_multiline(text: str, start: int) -> int:
+    escaped = False
+    for index in range(start + 1, len(text)):
+        char = text[index]
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+        elif char == "]":
+            return index + 1
+    return -1
+
+
+def _reference_usage_lines(
+    text: str, reference_labels: set[str]
+) -> set[int]:
+    protected: set[int] = set()
+    line_starts = [0]
+    line_starts.extend(
+        index + 1
+        for index, char in enumerate(text)
+        if char == "\n"
+    )
+
+    def lines_between(start: int, end: int) -> range:
+        first = bisect_right(line_starts, start) - 1
+        last = bisect_right(line_starts, end - 1) - 1
+        return range(first, last + 1)
+
+    def protect_multiline(start: int, end: int) -> None:
+        lines = lines_between(start, end)
+        if len(lines) > 1:
+            protected.update(lines)
+
+    index = 0
+    while index < len(text):
+        start = text.find("[", index)
+        if start < 0:
+            break
+        end = _bracket_end_multiline(text, start)
+        if end < 0:
+            index = start + 1
+            continue
+        label = _reference_label(text[start + 1:end - 1])
+        if end < len(text) and text[end] == "(":
+            index = end
+            continue
+        if end < len(text) and text[end] == "[":
+            second_end = _bracket_end_multiline(text, end)
+            if second_end >= 0:
+                second_label = _reference_label(text[end + 1:second_end - 1])
+                if not second_label:
+                    if label in reference_labels:
+                        protect_multiline(start, end)
+                elif second_label in reference_labels:
+                    protect_multiline(end, second_end)
+                index = second_end
+                continue
+        elif label in reference_labels:
+            protect_multiline(start, end)
+        index = end
+    return protected
+
+
 def _reference_usage_end(
     text: str, start: int, reference_labels: set[str]
 ) -> int:
@@ -125,11 +191,20 @@ def _protected_lines(text: str) -> tuple[set[int], set[str]]:
         ):
             protected.update(range(token.map[0], token.map[1]))
     references = environment.get("references") or {}
+    duplicate_references = environment.get("duplicate_refs") or []
     labels = {
         _reference_label(str(label))
         for label in references
     }
-    for reference in references.values():
+    labels.update(
+        _reference_label(str(reference.get("label")))
+        for reference in duplicate_references
+        if reference.get("label")
+    )
+    for reference in [
+        *references.values(),
+        *duplicate_references,
+    ]:
         source_map = reference.get("map")
         if (
             isinstance(source_map, list)
@@ -137,6 +212,7 @@ def _protected_lines(text: str) -> tuple[set[int], set[str]]:
             and all(isinstance(value, int) for value in source_map)
         ):
             protected.update(range(source_map[0], source_map[1]))
+    protected.update(_reference_usage_lines(text, labels))
     return protected, labels
 
 
