@@ -605,6 +605,19 @@ CSP を追加した環境では `.env` に `CODE_APP_CSP_ALLOW=connect-src` の�
 
 → 詳細: **[CSP 構成](references/csp.md)**
 
+### 初期表示と実行時の性能を既定で守る
+
+- `node_modules` 全体を 1 つの `vendor` へ分けない。ルートの `lazy()` と明示的な重いライブラリ分割（例: `three` 本体だけ）を使い、初期入口の静的 import だけを `detect-performance-hazards.mjs` で計測する。
+- Tailwind は `@import "tailwindcss" source(none)` と `@source "../src"` で、生成されるアプリのソースだけを探索する。
+- モーダルや編集モードの Lookup、AI、3D は閉じたまま・表示されていない間に呼ばない。UI で必要な対象テーブルや機能フラグに応じて `enabled` を付ける。
+- 3D は連続レンダーループを既定にしない。操作・リサイズ・ダンピングの継続があるフレームだけ描画し、controls・scene・geometry・material・texture・renderer を離脱時に破棄する。
+- 推論結果を画面ごとに毎回作り直さない。成功結果は環境・アプリ・利用者・対象レコードで名前空間を分け、再訪では表示し、明示ボタンだけで再生成する。失敗時は前回の検証済み結果を上書きしない。
+
+`CODE_APP_INITIAL_JS_GZIP_LIMIT_KIB` は生成した `dist/index.html` を起点に静的 JavaScript の gzip 合計を測る任意の予算。
+predeploy と Player E2E は分け、初期読み込みの削減と機能・接続の成立を別々に実測する。
+
+→ 詳細: **[Foundry・Cowork 連携の教訓](references/integration-lessons.md)** / [トラブルシューティング](references/troubleshooting.md#98-code-apps-の重い依存や推論を初期表示で常に動かしている)
+
 ### マイク・録音・音声ストリーミング
 
 マイクは使えるが、`AudioContext` はクリック ハンドラ内（`await` より前）で開始する。1 本の `MediaStream` を録音と PCM 変換で共有し、
@@ -874,6 +887,7 @@ Copilot Studio 応答は JSON 配列文字列で返るため `JSON.parse()` → 
 | [pa_cli.py](scripts/pa_cli.py) | 公式ローカル CLI 解決、プロジェクト `.env` 優先、環境・接続の検証、承認付き追加認証。上記2スクリプトで共用 |
 | [pre-deploy-check.mjs](scripts/pre-deploy-check.mjs) | `.env` / `power.config.json` / モック実行基盤の本番混入を検証（`npm run predeploy`）。プロジェクト直下の `scripts/` にコピーして使う |
 | [detect-csp-hazards.mjs](scripts/detect-csp-hazards.mjs) | 既定 CSP で無言で失敗する書き方を検出（predeploy チェック 13 が呼ぶ。`pre-deploy-check.mjs` と同じ場所にコピーする） |
+| [detect-performance-hazards.mjs](scripts/detect-performance-hazards.mjs) | 依存全体の vendor 集約、Tailwind の探索範囲、初期入口の静的 JavaScript gzip 合計を検査する |
 | [templates/csp-safe-gltf.ts](templates/csp-safe-gltf.ts) | 既定 CSP の中で GLB を読む GLTFLoader（埋め込みテクスチャを `createImageBitmap` でデコード・外部参照は明示エラー・同梱 GLB の base64 デコード） |
 | [validate_3d_assets.py](scripts/validate_3d_assets.py) | 素材ライブラリ manifest・テクスチャ・GLB の契約（サイズ・色の偏り・光沢フラグ・ライセンス・名前空間）を検証 |
 | [capture_3d.mjs](scripts/capture_3d.mjs) | ヘッドレス Edge（DevTools プロトコル、Playwright 不要）で 3D 画面を撮り、描画状態を `window.__viewer` などから取得する。`--ready` で描画完了を待ち、`--fail-on-error` でページのエラーを失敗にする |

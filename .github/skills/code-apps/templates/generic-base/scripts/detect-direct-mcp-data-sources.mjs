@@ -16,7 +16,7 @@ function nonDataverseSections(content) {
 
 function containsDirectMcp(root, filePath, content) {
   const relativePath = path.relative(root, filePath).replaceAll("\\", "/")
-  if (relativePath.startsWith(`.power/schemas/${BUNDLED_DATA_SOURCE}/`)) return false
+  if (relativePath.startsWith(".power/schemas/" + BUNDLED_DATA_SOURCE + "/")) return false
   if (relativePath === ".power/schemas/appschemas/dataSourcesInfo.ts") {
     return nonDataverseSections(content).some(body => markers.some(marker => marker.test(body)))
   }

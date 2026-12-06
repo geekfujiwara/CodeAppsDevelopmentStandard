@@ -16,6 +16,9 @@
 | 障害の切り分けとトレース | `firstPartyLogin` の `400` は接続・同意側、Broker の `expired_token` やスコープ不足の `401` は推論前の認可拒否。別の試行の時刻や相関 ID を混同しない。Foundry の Application Insights は Broker・Player のログとは別に設定・確認する。 | Player の操作時刻 → Broker の相関 ID・応答 ID → Foundry の対象 Agent・時間帯・成功 span を照合する。ID の形式が異なる場合は完全一致したと書かない。トークン・個人識別子・業務本文は診断ログに出さない。 |
 | Code Apps から Cowork への引き継ぎ | コピーした業務依頼文は、Code Apps の接続情報やテーブル定義を継承しない。スキルの `description` を依頼文の用語に合わせ、テーブル・列・Lookup・選択肢をスキーマの正本から生成して同梱する。標準 Dataverse が利用できるなら[業務スキルだけを配布](../../cowork/references/standard-dataverse-plugin.md#4-必要な場合だけ業務スキルを配布する)し、接続を重複させない。 | ZIP の `agentSkills`、各 `SKILL.md` と参照ファイル、コネクタ 0 件を検査。実行時にも標準プラグインで対象環境とスキーマを確認。未確認の真偽値や数値を `false` やゼロに置換して保存しない。 |
 | Cowork の受け入れ | 配布・インストール済みでも、自動選択や本人権限の確認にはならない。新しいタスクでアプリからコピーした依頼文を使い、業務スキルと標準 Dataverse ツールが使われることを確かめる。 | 合成データで読み取りを確認。書き込みが要件なら承認前は変更なし、承認後は対象行だけ変更され、Code Apps 側にも反映されることを確認。ZIP 検査や直接 MCP の疎通で代替しない。 |
+| 初期 bundle とデータ取得 | `lazy()` のルート分割後も `node_modules` 全体を `vendor` に入れると初期入口へ戻る。チャート・3D・生成サービスのような重い依存だけを遅延し、フォームを開くまで Lookup を取得しない。Tailwind の探索もアプリのソースへ限定する。ページング上限で途切れた一覧を「全件」と見せない。 | `dist/index.html` から静的 import の推移閉包を計算した gzip 合計を記録し、`lazy` の対象ルート・必要な Lookup・閉じたフォームのリクエスト数を試験する。継続トークンが進まない、または上限を超えた場合は一覧をエラー表示する。 |
+| 3D の CPU とメモリ | 見た目が静止していても `requestAnimationFrame` の連続描画、controls、地面・グリッド・model の resource が残るとタブ切替後も CPU / GPU / メモリを使う。 | 操作・resize・damping 時だけ描画し、離脱時に controls、scene の geometry / material / texture、renderer を破棄する。反復表示してレンダリング・リソース増加を確認する。 |
+| 推論結果の再利用 | AI 応答の表示と再生成を同じトリガーにすると、案件の再訪・focus・データ更新で高価な推論が再実行される。成功結果は環境・アプリ・利用者・対象レコード単位で保持し、初回生成と明示した再生成だけを呼ぶ。 | 生成の時刻と応答 ID を表示し、再訪では追加の Foundry 呼び出しが 0 件。再生成の失敗では前回の検証済み結果を保持し、根拠を読めなくなった結果は非表示にする。 |
 | Foundry Autopilot との境界 | [公式 Autopilot][autopilot] は Hosted Agent を Agent Template として発行する別経路。対応と権限を確認できる場合に、Code Apps 側や Hosted Agent が呼ぶ**独立した補助推論**の第一候補として Harness 付き Prompt Agent を評価する。Autopilot 本体や Agent Template を Prompt Agent で置き換えない。 | 補助推論の成功と、同じ版の blueprint、M365 Requests の `Type = Agent template`、Teams での採用と agent user の払い出しを別々に確認。 |
 
 ## 実測済みと未検証を分けて記録する
@@ -28,6 +31,11 @@
   **本人の新しい接続での推論と結果表示は受け入れ待ち**。旧 Agent の削除や実稼働判定はしない。
 - **パッケージまで実測済み**: Cowork の業務スキル専用 ZIP とアプリの依頼文の対応、対象環境のテーブル定義を照合した。
   **公開・インストール後の実タスクでのスキル選択と Dataverse の読み書きは未検証**。既存の標準プラグインがインストール済みでも代替にならない。
+- **性能改善を実測済み（2026年12月）**: 一構成でチャンク分割・Tailwind 探索範囲の絞り込み・閉じたフォームの Lookup 抑止・
+  3D の on-demand 描画を行い、初期 JavaScript は 321.4 → 170.7 KiB gzip、CSS は 29.0 → 12.9 KiB gzip だった。
+  値は当該画面・依存関係での実測であり、一般的な固定上限や全アプリの速度保証ではない。
+- **推論の再利用を実測済み（2026年12月）**: 同じ案件・利用者・環境で成功結果を保存し、再訪・focus・Dataverse 更新では再生成せず、
+  手動ボタンだけで更新する回帰試験を通した。本人の Player での推論・再訪は別ゲートとして実測する。
 
 [harness]: https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness
 [autopilot]: https://learn.microsoft.com/azure/foundry/agents/how-to/agent-365

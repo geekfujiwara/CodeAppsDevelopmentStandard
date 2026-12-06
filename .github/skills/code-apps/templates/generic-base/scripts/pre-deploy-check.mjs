@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { findDirectMcpDataSources } from "./detect-direct-mcp-data-sources.mjs";
 import { findCspHazards, cspAllowFromEnv } from "./detect-csp-hazards.mjs";
 import { findTutorialHazards } from "./detect-tutorial-hazards.mjs";
+import { findPerformanceHazards } from "./detect-performance-hazards.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 // scripts/ の一つ上がプロジェクトルート
@@ -21,6 +22,11 @@ const root = path.resolve(path.dirname(__filename), "..");
 
 const errors = [];
 errors.push(...findTutorialHazards(root));
+const performance = findPerformanceHazards(root);
+errors.push(...performance.errors.map((item) => `${item.file}:${item.line} ${item.message}`));
+for (const item of performance.warnings) {
+  console.warn(`⚠ ${item.file}:${item.line} ${item.message}`);
+}
 // config.ts は "/dashboard"、router.tsx の子ルートは "dashboard" と書くため先頭スラッシュを揃える
 const norm = (p) => p.replace(/^\//, "");
 
@@ -37,6 +43,21 @@ if (!fs.existsSync(envPath)) {
     const match = envContent.match(new RegExp(`^${key}=(.+)$`, "m"));
     if (!match || match[1].includes("{") || match[1].trim() === "") {
       errors.push(`.env の ${key} が未設定またはプレースホルダーのままです。`);
+    }
+  }
+
+  // 1a. 実測した初期 JavaScript が、テンプレートで設定した上限を超えないか
+  const bundleMatch = envContent.match(/^CODE_APP_INITIAL_JS_GZIP_LIMIT_KIB=(.+)$/m);
+  const bundleLimit = Number(bundleMatch?.[1].trim());
+  if (performance.initialJavaScript && Number.isFinite(bundleLimit) && bundleLimit > 0) {
+    const actual = performance.initialJavaScript.gzipBytes / 1024;
+    if (actual > bundleLimit) {
+      errors.push(
+        `初期 JavaScript は ${actual.toFixed(1)} KiB gzip で、CODE_APP_INITIAL_JS_GZIP_LIMIT_KIB=${bundleLimit} を超えています。` +
+        `静的 import: ${performance.initialJavaScript.files.map((file) => file.name).join(", ")}`
+      );
+    } else {
+      console.log(`✅ 初期 JavaScript: ${actual.toFixed(1)} KiB gzip（上限 ${bundleLimit} KiB）`);
     }
   }
 }

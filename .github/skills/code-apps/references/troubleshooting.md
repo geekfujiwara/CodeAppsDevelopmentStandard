@@ -3249,6 +3249,35 @@ EntitySetName、主キー、NavigationProperty/ReferencingAttributeを最初の�
 メタデータ確認は既定で読み取りのみ、CRUDは承認済み `--apply`。
 SDKのCRUD、型チェック/build、配信後の画面CRUDと同意、ロール別アクセス・AI/承認は別ゲートで記録する。
 ソリューションの展開で既存ファイルを削除しない場合は、余剰ファイルの可能性とzipの保存時点を明記する。
+
+## 98. Code Apps の重い依存や推論を初期表示で常に動かしている
+
+### 症状
+
+Today や営業一覧だけを開いても、Pipeline 用チャート、3D、未表示フォームの Lookup、重い生成機能が初期読み込みや再訪で発火する。
+画面の表示内容は変わらないのに、起動後のCPU・ネットワーク・Foundry の回数が増える。
+
+### 原因
+
+- `manualChunks` が `node_modules` 全体を `vendor` に集約し、遅延ルートが初期入口の静的依存へ戻っている
+- Tailwind がリポジトリ全体を探索して未使用クラスまで CSS を生成している
+- Dialog / 編集モードが閉じていても Lookup を含む query が有効
+- 3D が静止状態にも毎フレーム render し、離脱時に controls や scene の資源を残している
+- AI 推論の query key に案件更新時刻を入れ、focus・再訪・データ更新を再生成として扱っている
+
+### 対処
+
+画面を `lazy()` で分け、`three` 等は本当に独立した依存だけを手動チャンクへ入れる。Tailwind は
+`@import "tailwindcss" source(none)` と `@source "../src"` を使う。Lookup query は表示中のフォームと必要な参照先だけを
+`enabled` にする。3D は change / resize のときだけ render を coalesce し、controls と scene 全体を破棄する。
+AI の成功結果は環境・アプリ・利用者・対象レコードで保存し、再訪時は再利用する。再生成ボタンを押した場合だけ新しい推論を行い、
+失敗時に前回結果を上書きしない。根拠を読めなくなった保存結果は表示しない。
+
+**恒久対策済み** — generic-base の `vite.config.ts` / `styles/index.pcss` と
+`scripts/detect-performance-hazards.mjs` が広域 vendor と Tailwind 探索を検査し、
+`CODE_APP_INITIAL_JS_GZIP_LIMIT_KIB` が `dist/index.html` から初期静的 JavaScript の gzip 合計を測る。
+パフォーマンスの静的検査と Player の接続・CRUD・AI E2E は別のゲートで記録する。
+
 ## キャッシュ更新が追加認証を要求する場合
 
 Python共有キャッシュが使えてもnpm CLIの別resource認証が必要な場合がある。
