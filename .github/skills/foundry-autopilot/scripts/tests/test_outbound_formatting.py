@@ -49,15 +49,20 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(surrounding),
             "コード `x` と確認 **重要** です",
         )
+        unmatched = "`code` and ` literal 確認**重要**です"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(unmatched),
+            "`code` and ` literal 確認 **重要** です",
+        )
         multiline_code = (
-            "before `code\n"
-            "raw**code**value` and 確認**重要**です\n"
+            "before ``code\n"
+            "raw**code**value`` and 確認**重要**です\n"
         )
         self.assertEqual(
             MODULE.normalize_teams_markdown(multiline_code),
             (
-                "before `code\n"
-                "raw**code**value` and 確認 **重要** です\n"
+                "before ``code\n"
+                "raw**code**value`` and 確認 **重要** です\n"
             ),
         )
 

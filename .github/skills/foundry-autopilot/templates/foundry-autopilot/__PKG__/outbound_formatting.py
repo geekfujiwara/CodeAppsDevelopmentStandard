@@ -189,6 +189,16 @@ def _protected_lines(
         elif (
             token.map
             and token.type == "inline"
+            and token.map[1] - token.map[0] > 1
+            and any(
+                child.type == "code_inline"
+                for child in token.children or []
+            )
+        ):
+            inline_code.update(range(token.map[0], token.map[1]))
+        elif (
+            token.map
+            and token.type == "inline"
             and any(
                 child.type == "code_inline"
                 for child in token.children or []
@@ -252,9 +262,12 @@ def _normalize_line(
             plain.clear()
 
     index = 0
+    protected_code_span_on_line = False
     while index < len(line):
         if code_span_ticks is not None:
-            close = _matching_backticks(line, index, code_span_ticks)
+            close = _matching_backticks(
+                line, index, code_span_ticks
+            )
             if close < 0:
                 flush()
                 output.append(line[index:])
@@ -263,8 +276,18 @@ def _normalize_line(
             output.append(line[index:close + code_span_ticks])
             index = close + code_span_ticks
             code_span_ticks = None
+            protected_code_span_on_line = True
             continue
         if line[index] == "`" and allow_inline_code:
+            slash_count = 0
+            cursor = index - 1
+            while cursor >= 0 and line[cursor] == "\\":
+                slash_count += 1
+                cursor -= 1
+            if slash_count % 2:
+                plain.append(line[index])
+                index += 1
+                continue
             count = 1
             while (
                 index + count < len(line)
@@ -276,10 +299,15 @@ def _normalize_line(
             )
             flush()
             if close < 0:
+                if protected_code_span_on_line:
+                    plain.extend(line[index:index + count])
+                    index += count
+                    continue
                 output.append(line[index:])
                 return "".join(output), count
             output.append(line[index:close + count])
             index = close + count
+            protected_code_span_on_line = True
             continue
         reference_end = _reference_usage_end(
             line, index, reference_labels
