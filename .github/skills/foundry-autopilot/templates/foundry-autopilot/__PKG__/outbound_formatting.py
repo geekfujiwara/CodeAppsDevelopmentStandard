@@ -158,6 +158,19 @@ def normalize_teams_markdown(text: str) -> str:
             normal.clear()
 
     for line in text.splitlines(keepends=True):
+        if in_fence:
+            output.append(line)
+            closing = _CLOSING_FENCE.match(line)
+            if closing is not None:
+                marker = closing.group(1)
+                if (
+                    marker[0] == fence_character
+                    and len(marker) >= fence_length
+                ):
+                    in_fence = False
+                    fence_character = ""
+                    fence_length = 0
+            continue
         if in_indented_code:
             if not line.strip() and "\n" in line:
                 output.append(line)
@@ -172,19 +185,6 @@ def normalize_teams_markdown(text: str) -> str:
             output.append(line)
             continue
         match = _FENCE.match(line)
-        if in_fence:
-            output.append(line)
-            closing = _CLOSING_FENCE.match(line)
-            if closing is not None:
-                marker = closing.group(1)
-                if (
-                    marker[0] == fence_character
-                    and len(marker) >= fence_length
-                ):
-                    in_fence = False
-                    fence_character = ""
-                    fence_length = 0
-            continue
         if match is not None:
             flush_normal()
             marker = match.group(1)

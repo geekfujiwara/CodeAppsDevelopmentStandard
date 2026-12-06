@@ -95,6 +95,21 @@ class OutboundFormattingTests(unittest.TestCase):
             "```\n"
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), expected)
+        list_fence = (
+            "1.  ```\n"
+            "    raw**code**value\n"
+            "    ```\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(list_fence),
+            (
+                "1.  ```\n"
+                "    raw**code**value\n"
+                "    ```\n"
+                "普通 **重要** です\n"
+            ),
+        )
 
     def test_case_insensitive_urls_and_angle_link_destinations_are_preserved(self):
         source = (
