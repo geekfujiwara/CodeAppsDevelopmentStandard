@@ -1,0 +1,28 @@
+{
+  "id": "refinery-unit-v2-csp",
+  "title": "Refinery Column Unit",
+  "version": 2,
+  "lod": 2,
+  "file": "refinery-unit-v2-csp.glb",
+  "bytes": 200384,
+  "sha256": "8c29b719abd2886f68802d5d72ad4fde5b5a4900c915e4a94dbdc153c18635a40",
+  "license": "CC0-1.0",
+  "source": "https://tevy.dev/models/refinery-unit",
+  "download": "https://tevy.dev/models/refinery-unit/v2/lod2.glb",
+  "updated": "2026-11-06",
+  "transform": {
+    "script": "scripts/prepare_csp_glb.py",
+    "sourceFile": "refinery-unit-v2-lod2.glb",
+    "sourceBytes": 192912,
+    "sourceSha256": "9adeb7832c12079dd8e00906026b2973cb9db08f4e33893e1948074d6416e209",
+    "change": "Remove KTX2 texture references and replace named colors, then decode Meshopt and dequantize geometry for a no-worker/no-extension Code Apps build."
+  },
+  "dimensionsMeters": {
+    "x": 44,
+    "y": 53.8,
+    "z": 30
+  },
+  "up": "+Y",
+  "forward": "+Z",
+  "purpose": "Fictional construction-sales presentation sample only; not for engineering or safety decisions."
+}

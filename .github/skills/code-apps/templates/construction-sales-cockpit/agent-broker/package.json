@@ -1,0 +1,22 @@
+{
+  "name": "construction-sales-agent-broker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/src/server.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "start": "node dist/src/server.js"
+  },
+  "dependencies": {
+    "@azure/identity": "4.14.1",
+    "express": "5.1.0",
+    "jose": "6.2.18"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.5",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

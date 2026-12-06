@@ -1,0 +1,127 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "{{CONNECTOR_TITLE}}",
+    "description": "建設営業案件の確認済みコンテキストを受け取り、Foundry Agent の推奨アクションを返す。CRM更新は行わない。",
+    "version": "1.1"
+  },
+  "host": "{{API_HOST}}",
+  "basePath": "/api",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "paths": {
+    "/agent/recommendations": {
+      "post": {
+        "operationId": "CreateRecommendations",
+        "summary": "案件の推奨アクションを作成",
+        "description": "現在案件と過去の受注・失注事例から、確認前の営業活動案を最大3件返す。書き込みはしない。",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RecommendationRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "schema": { "$ref": "#/definitions/RecommendationResponse" }
+          },
+          "400": { "description": "入力不足" },
+          "401": { "description": "未認証" },
+          "502": { "description": "Foundry応答異常" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "RecommendationRequest": {
+      "type": "object",
+      "required": ["opportunity", "similarCases"],
+      "properties": {
+        "opportunity": { "$ref": "#/definitions/OpportunityContext" },
+        "similarCases": {
+          "type": "array",
+          "maxItems": 6,
+          "items": { "$ref": "#/definitions/SimilarCaseContext" }
+        },
+        "question": { "type": "string", "description": "任意の質問。命令文ではなく営業判断の確認に限定する。" }
+      }
+    },
+    "OpportunityContext": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "accountName": { "type": "string" },
+        "description": { "type": "string" },
+        "stage": { "type": "string" },
+        "amount": { "type": "number" },
+        "probability": { "type": "number" },
+        "closeDate": { "type": "string" },
+        "nextStep": { "type": "string" }
+      }
+    },
+    "SimilarCaseContext": {
+      "type": "object",
+      "required": ["id", "name", "outcome", "reason"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["受注", "失注"] },
+        "reason": { "type": "string" },
+        "nextLesson": { "type": "string" },
+        "similarity": { "type": "number" }
+      }
+    },
+    "RecommendationResponse": {
+      "type": "object",
+      "required": ["summary", "recommendations", "model", "runId"],
+      "properties": {
+        "summary": { "type": "string" },
+        "model": { "type": "string" },
+        "runId": { "type": "string" },
+        "recommendations": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/definitions/Recommendation" }
+        }
+      }
+    },
+    "Recommendation": {
+      "type": "object",
+      "required": ["title", "reason", "activity"],
+      "properties": {
+        "title": { "type": "string" },
+        "reason": { "type": "string" },
+        "sourceOpportunityId": { "type": "string" },
+        "activity": { "$ref": "#/definitions/RecommendedActivity" }
+      }
+    },
+    "RecommendedActivity": {
+      "type": "object",
+      "required": ["type", "name", "description"],
+      "properties": {
+        "type": { "type": "string", "enum": ["meeting", "task"] },
+        "name": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    }
+  },
+  "securityDefinitions": {
+    "oauth2-auth": {
+      "type": "oauth2",
+      "flow": "accessCode",
+      "authorizationUrl": "https://login.microsoftonline.com/{{TENANT_ID}}/oauth2/v2.0/authorize",
+      "tokenUrl": "https://login.microsoftonline.com/{{TENANT_ID}}/oauth2/v2.0/token",
+      "scopes": { "{{API_SCOPE}}": "{{API_SCOPE}}" }
+    }
+  },
+  "security": [{ "oauth2-auth": ["{{API_SCOPE}}"] }],
+  "tags": []
+}
