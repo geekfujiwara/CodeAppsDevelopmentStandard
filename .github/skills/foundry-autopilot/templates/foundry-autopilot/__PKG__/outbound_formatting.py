@@ -208,7 +208,7 @@ def _protected_lines(
             )
         ):
             strong.update(range(token.map[0], token.map[1]))
-        elif (
+        if (
             token.map
             and token.type == "inline"
             and any(
@@ -217,6 +217,16 @@ def _protected_lines(
             )
         ):
             inline_code.update(range(token.map[0], token.map[1]))
+        if (
+            token.map
+            and token.type == "inline"
+            and token.map[1] - token.map[0] > 1
+            and any(
+                child.type == "link_open"
+                for child in token.children or []
+            )
+        ):
+            protected.update(range(token.map[0], token.map[1]))
     references = environment.get("references") or {}
     duplicate_references = environment.get("duplicate_refs") or []
     labels = {
@@ -263,6 +273,28 @@ def _matching_backticks(
         if before != "`" and after != "`":
             return found
         cursor = found + 1
+
+
+def _html_tag_end(text: str, start: int) -> int:
+    quote = ""
+    escaped = False
+    for index in range(start + 1, len(text)):
+        char = text[index]
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == ">":
+            return index + 1
+    return -1
 
 
 def _normalize_line(
@@ -331,7 +363,7 @@ def _normalize_line(
             index = close + count
             continue
         if line[index] == "<":
-            tag_end = line.find(">", index + 1)
+            tag_end = _html_tag_end(line, index)
             if tag_end >= 0:
                 flush()
                 output.append(line[index:tag_end + 1])

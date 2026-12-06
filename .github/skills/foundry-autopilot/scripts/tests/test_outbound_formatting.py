@@ -70,6 +70,16 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(raw_html),
             '<a href="/a**b**c">確認 **重要** です</a>',
         )
+        quoted_html = '<span title="a>b**c**d">確認**重要**です</span>'
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(quoted_html),
+            '<span title="a>b**c**d">確認 **重要** です</span>',
+        )
+        strong_and_code = "確認**重要**です `raw**code**value`"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(strong_and_code),
+            "確認 **重要** です `raw**code**value`",
+        )
         escaped = r"foo\**bar**baz"
         self.assertEqual(MODULE.normalize_teams_markdown(escaped), escaped)
 
@@ -79,6 +89,11 @@ class OutboundFormattingTests(unittest.TestCase):
             "https://example.test/x**y**z\n"
         )
         self.assertEqual(MODULE.normalize_teams_markdown(source), source)
+        multiline_link = "[x](\n /a**b**c\n)\n"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(multiline_link),
+            multiline_link,
+        )
 
     def test_reference_link_target_is_not_reformatted(self):
         source = "[source]: https://example.test/a**b**c\n"
