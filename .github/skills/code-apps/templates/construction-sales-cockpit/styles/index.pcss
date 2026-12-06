@@ -1,0 +1,294 @@
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@source "../src";
+@source not "../src/components/list-table.tsx";
+@source not "../src/components/loading-skeleton.tsx";
+@source not "../src/components/crm/health-badge.tsx";
+@source not "../src/components/ui/calendar.tsx";
+@source not "../src/components/ui/checkbox.tsx";
+@source not "../src/components/ui/combobox.tsx";
+@source not "../src/components/ui/command.tsx";
+@source not "../src/components/ui/popover.tsx";
+@source not "../src/components/ui/scroll-area.tsx";
+@source not "../src/components/ui/select.tsx";
+@source not "../src/components/ui/separator.tsx";
+@source not "../src/components/ui/tooltip.tsx";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Hiragino Sans",
+    "Yu Gothic UI",
+    Meiryo,
+    sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: light;
+  --radius: 0.75rem;
+  --background: #f5f3fb;
+  --foreground: #211b36;
+  --card: #ffffff;
+  --card-foreground: #211b36;
+  --popover: #ffffff;
+  --popover-foreground: #211b36;
+  --primary: #5636b4;
+  --primary-foreground: #ffffff;
+  --primary-hover: #42298d;
+  --secondary: #ede8f8;
+  --secondary-foreground: #3a2a57;
+  --muted: #efedf7;
+  --muted-foreground: #5b536f;
+  --accent: #ede5fc;
+  --accent-foreground: #452681;
+  --accent-hover: #e7dcfa;
+  --success: #126449;
+  --warning: #855013;
+  --destructive: #a8264f;
+  --destructive-foreground: #ffffff;
+  --border: #ddd6ea;
+  --input: #8a7b9f;
+  --ring: #6645bc;
+  --chart-1: #5636b4;
+  --chart-2: #356291;
+  --chart-3: #7b4ca8;
+  --chart-4: #994e84;
+  --chart-5: #65558a;
+  --badge-beginner: #dbeafe;
+  --badge-beginner-foreground: #1e3a8a;
+  --badge-intermediate: #fef9c3;
+  --badge-intermediate-foreground: #713f12;
+  --badge-advanced: #fecdd3;
+  --badge-advanced-foreground: #881337;
+  --badge-administrator: #f3e8ff;
+  --badge-administrator-foreground: #6b21a8;
+  --badge-developer: #d1fae5;
+  --badge-developer-foreground: #065f46;
+  --sidebar: #15132d;
+  --sidebar-foreground: #e5dcf3;
+  --sidebar-primary: #ddccff;
+  --sidebar-primary-foreground: #271744;
+  --sidebar-accent: #342653;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #423758;
+  --sidebar-ring: #b99dfb;
+  --header-bg: #16132d;
+  --menu-bg: #15132d;
+  --canvas-glow: #eae1fa;
+  --heading-glow: #e9dcfb;
+  --spotlight-start: #14142e;
+  --spotlight-end: #382457;
+  --spotlight-glow: #573580;
+  --spotlight-text: #f9f5ff;
+  --spotlight-muted: #d3c7e9;
+  --tour-scrim: rgba(12, 9, 28, 0.66);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-hover: var(--accent-hover);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-badge-beginner: var(--badge-beginner);
+  --color-badge-beginner-foreground: var(--badge-beginner-foreground);
+  --color-badge-intermediate: var(--badge-intermediate);
+  --color-badge-intermediate-foreground: var(--badge-intermediate-foreground);
+  --color-badge-advanced: var(--badge-advanced);
+  --color-badge-advanced-foreground: var(--badge-advanced-foreground);
+  --color-badge-administrator: var(--badge-administrator);
+  --color-badge-administrator-foreground: var(--badge-administrator-foreground);
+  --color-badge-developer: var(--badge-developer);
+  --color-badge-developer-foreground: var(--badge-developer-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-header-bg: var(--header-bg);
+  --color-menu-bg: var(--menu-bg);
+  --color-spotlight-muted: var(--spotlight-muted);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #100e22;
+  --foreground: #f3edfd;
+  --card: #1b1730;
+  --card-foreground: #f3edfd;
+  --popover: #241d39;
+  --popover-foreground: #f3edfd;
+  --primary: #d7c3ff;
+  --primary-foreground: #24143d;
+  --primary-hover: #e7d8ff;
+  --secondary: #302544;
+  --secondary-foreground: #efe5ff;
+  --muted: #28213b;
+  --muted-foreground: #c2b5d7;
+  --accent: #392953;
+  --accent-foreground: #f2e7ff;
+  --accent-hover: #44325f;
+  --success: #8be2bd;
+  --warning: #f3ce97;
+  --destructive: #f5a1b6;
+  --destructive-foreground: #360d20;
+  --border: #3e3454;
+  --input: #726489;
+  --ring: #ba9af6;
+  --chart-1: #c5a5ff;
+  --chart-2: #86bbef;
+  --chart-3: #ac90ee;
+  --chart-4: #ed9ccc;
+  --chart-5: #b0abde;
+  --badge-beginner: #1e3a8a;
+  --badge-beginner-foreground: #dbeafe;
+  --badge-intermediate: #713f12;
+  --badge-intermediate-foreground: #fef9c3;
+  --badge-advanced: #881337;
+  --badge-advanced-foreground: #fecdd3;
+  --badge-administrator: #6b21a8;
+  --badge-administrator-foreground: #f3e8ff;
+  --badge-developer: #065f46;
+  --badge-developer-foreground: #d1fae5;
+  --canvas-glow: #201833;
+  --heading-glow: #34224e;
+}
+
+@layer components {
+  .cockpit-canvas {
+    background: radial-gradient(ellipse at 82% 0%, var(--canvas-glow), transparent 38rem) var(--background);
+  }
+
+  .cockpit-heading {
+    background: linear-gradient(112deg, var(--card) 35%, var(--heading-glow));
+  }
+
+  .cockpit-chrome, .cockpit-feature {
+    --foreground: var(--spotlight-text);
+    --card: #28203f;
+    --card-foreground: var(--spotlight-text);
+    --primary: var(--sidebar-primary);
+    --primary-foreground: var(--sidebar-primary-foreground);
+    --primary-hover: #eee2ff;
+    --secondary: #3d2e58;
+    --secondary-foreground: var(--spotlight-text);
+    --muted: #322747;
+    --muted-foreground: var(--spotlight-muted);
+    --accent: #473461;
+    --accent-foreground: #ffffff;
+    --accent-hover: #523e70;
+    --border: #5b4874;
+    --input: #9c84bd;
+    --ring: var(--sidebar-ring);
+    --success: #a4e7ca;
+    --warning: #f7d8a8;
+    --destructive: #ffc0cf;
+    --destructive-foreground: #381124;
+    color: var(--foreground);
+  }
+
+  .cockpit-chrome {
+    background: linear-gradient(108deg, var(--header-bg) 40%, #30204c);
+  }
+
+  .cockpit-feature {
+    background: linear-gradient(125deg, var(--spotlight-start), var(--spotlight-end));
+  }
+
+  .cockpit-hero {
+    background: radial-gradient(ellipse at 92% 18%, var(--spotlight-glow), transparent 54%),
+      linear-gradient(120deg, var(--spotlight-start) 25%, var(--spotlight-end));
+  }
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  [data-slot="card"] {
+    border-color: color-mix(in srgb, var(--border) 86%, transparent);
+    box-shadow: 0 2px 6px rgba(27, 16, 49, 0.05), 0 12px 32px rgba(27, 16, 49, 0.04);
+  }
+
+  /* クリック可能な要素にカーソルポインターを適用 */
+  a, button, [role="button"], [type="button"], [type="submit"], [type="reset"],
+  input[type="checkbox"], input[type="radio"], select, label[for],
+  summary, [tabindex]:not([tabindex="-1"]), [onclick] {
+    cursor: pointer;
+  }
+
+  /* 無効な要素は通常のカーソル */
+  a[disabled], button[disabled], [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  /* スクロールバーを非表示にする */
+  .scrollbar-hide {
+    -ms-overflow-style: none;  /* IE and Edge */
+    scrollbar-width: none;  /* Firefox */
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;  /* Chrome, Safari, Opera */
+  }
+
+  /* アンカーリンクのスクロール位置調整（ヘッダーの高さ分） */
+  [id] {
+    scroll-margin-top: 6rem; /* ヘッダー高さ (64px) + 余白 (32px) = 96px = 6rem */
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      scroll-behavior: auto !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

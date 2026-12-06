@@ -1,0 +1,30 @@
+{
+  "description": "建設営業コックピット（発注者・案件・入札管制・建設KPI・日報・Cowork・Foundry案件推奨・CC0 3D）。generic-base を継承する完全テンプレート",
+  "extends": "../generic-base",
+  "variables": [
+    "PUBLISHER_PREFIX"
+  ],
+  "preserveUndeclaredVariables": true,
+  "questions": [
+    {
+      "variable": "PUBLISHER_PREFIX",
+      "question": "Dataverse の publisher prefix は？（例: contoso）",
+      "detect": ".env の PUBLISHER_PREFIX"
+    }
+  ],
+  "nextSteps": [
+    "Copy-Item .env.example .env  # DATAVERSE_URL / TENANT_ID / ENV_ID / SOLUTION_NAME / PUBLISHER_PREFIX を入力",
+    "python -m pip install -r requirements.txt",
+    "npm install --no-audit --no-fund",
+    "python scripts/setup_crm_dataverse.py  # スキーマ照合。承認後 --apply、架空デモは --apply --seed-demo",
+    "python .github/skills/code-apps/scripts/setup_code_app_auth.py --account <approved-upn> --edge-profile \"Profile N\" --approve-interactive",
+    "npx --no pa app init --environment-id $env:ENV_ID --display-name \"建設営業コックピット\" --app-type CodeApp --non-interactive",
+    "npm run deploy -- --solution-id $env:SOLUTION_ID  # VITE_DEMO_MODE=true ならデータソース追加前でも表示確認可能",
+    "python .github/skills/code-apps/scripts/setup_connection_reference.py --create-connection --allow-interactive --write-env .env",
+    "python .github/skills/code-apps/scripts/add_data_source.py --connector dataverse --allow-interactive",
+    "npm run test && npm run predeploy",
+    "npm run deploy",
+    "Cowork を配布する場合: .env の COWORK_* を入力し、python scripts/build_cowork_plugin.py && python -m unittest scripts/test_cowork_plugin.py",
+    "Foundry を使う場合: azure-infra/references/foundry-agent-code-apps.md の Entra API → Broker → コネクタ → 本人接続 → Player E2E の順で設定し、最後に VITE_FEATURE_FOUNDRY_AGENT=true"
+  ]
+}
