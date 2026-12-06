@@ -231,6 +231,10 @@ def _title_delimiter(text: str) -> str | None:
     return closing
 
 
+def _has_title_opener(text: str) -> bool:
+    return re.search(r"(?:^|[ \t])([\"'(])", text) is not None
+
+
 def _is_reference_title(text: str) -> bool:
     value = text.strip()
     if len(value) < 2:
@@ -266,7 +270,7 @@ def _reference_definition(line: str) -> tuple[bool, bool, str | None] | None:
     if not remainder.strip():
         return True, True, None
     delimiter = _title_delimiter(remainder)
-    return False, delimiter is None, delimiter
+    return False, not _has_title_opener(remainder), delimiter
 
 
 def _normalize_chunk(chunk: str) -> str:
@@ -325,6 +329,8 @@ def normalize_teams_markdown(text: str) -> str:
     reference_waiting_target = False
     reference_maybe_title = False
     reference_title_delimiter: str | None = None
+    reference_quote_depth = 0
+    reference_list_indent: int | None = None
 
     def flush_normal() -> None:
         if normal:
@@ -333,21 +339,41 @@ def normalize_teams_markdown(text: str) -> str:
 
     for line in text.splitlines(keepends=True):
         if reference_title_delimiter is not None:
-            output.append(line)
+            if not line.strip():
+                reference_title_delimiter = None
+            else:
+                output.append(line)
             if _closes_title(line, reference_title_delimiter):
                 reference_title_delimiter = None
-            continue
+            if reference_title_delimiter is not None or line.strip():
+                continue
         if reference_waiting_target:
-            output.append(line)
+            if not line.strip():
+                reference_waiting_target = False
+                reference_maybe_title = False
+            else:
+                output.append(line)
             content, _quote_depth, _indent, _list_indent = _container_line(line)
             if content.strip():
                 reference_waiting_target = False
                 reference_title_delimiter = _title_delimiter(content)
                 reference_maybe_title = reference_title_delimiter is None
-            continue
+            if line.strip() or reference_waiting_target:
+                continue
         if reference_maybe_title:
-            content, _quote_depth, _indent, _list_indent = _container_line(line)
-            if _is_reference_title(content):
+            content, quote_depth, indent, _list_indent = _container_line(line)
+            same_container = (
+                quote_depth == reference_quote_depth
+                and (
+                    reference_quote_depth > 0
+                    or (
+                        reference_list_indent is not None
+                        and indent >= reference_list_indent
+                    )
+                    or indent > 0
+                )
+            )
+            if same_container and _is_reference_title(content):
                 output.append(line)
                 reference_title_delimiter = _title_delimiter(content)
                 reference_maybe_title = False
@@ -361,8 +387,16 @@ def normalize_teams_markdown(text: str) -> str:
                 quote_depth < fence_quote_depth
                 or (
                     fence_list_indent is not None
-                    and line_list_indent is None
-                    and indent < fence_list_indent
+                    and (
+                        (
+                            line_list_indent is not None
+                            and line_list_indent <= fence_list_indent
+                        )
+                        or (
+                            line_list_indent is None
+                            and indent < fence_list_indent
+                        )
+                    )
                 )
             ):
                 in_fence = False
@@ -422,6 +456,12 @@ def normalize_teams_markdown(text: str) -> str:
         if reference is not None:
             flush_normal()
             output.append(line)
+            (
+                _content,
+                reference_quote_depth,
+                _indent,
+                reference_list_indent,
+            ) = _container_line(line)
             (
                 reference_waiting_target,
                 reference_maybe_title,

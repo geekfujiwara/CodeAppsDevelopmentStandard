@@ -95,6 +95,22 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(ordinary_after),
             "[ref]: /url\n  普通 **重要** です\n",
         )
+        completed_title_then_prose = (
+            '[ref]: /url "title"\n'
+            '"普通**重要**です"\n'
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(completed_title_then_prose),
+            (
+                '[ref]: /url "title"\n'
+                '"普通 **重要** です"\n'
+            ),
+        )
+        blank_before_prose = "[ref]:\n\n普通**重要**です\n"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(blank_before_prose),
+            "[ref]:\n\n普通 **重要** です\n",
+        )
 
     def test_multiline_code_and_container_fences_are_preserved(self):
         source = (
@@ -139,6 +155,19 @@ class OutboundFormattingTests(unittest.TestCase):
                 "    raw**code**value\n"
                 "    ```\n"
                 "普通 **重要** です\n"
+            ),
+        )
+        sibling_list = (
+            "- ```\n"
+            "  code**raw**\n"
+            "- outside**bold**text\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(sibling_list),
+            (
+                "- ```\n"
+                "  code**raw**\n"
+                "- outside **bold** text\n"
             ),
         )
         exiting_blockquote_fence = (
