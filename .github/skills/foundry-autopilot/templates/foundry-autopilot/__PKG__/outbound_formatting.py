@@ -9,12 +9,14 @@ _BOLD = re.compile(r"(?<!\*)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)")
 _FENCE_MARKER = re.compile(r"(`{3,}|~{3,})(.*)$")
 _LIST_TOKEN = re.compile(r"(?:[-+*]|\d{1,9}[.)])")
 _REFERENCE_LINE = re.compile(
-    r"^[ \t]*\[(?:\\.|[^\]\\])+\]:[ \t]*"
+    r"^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*"
+    r"\[(?:\\.|[^\]\\])+\]:[ \t]*"
     r"(?:"
     r"\r?\n[ \t]*\S[^\r\n]*(?:\r?\n|$)"
     r"|[^\r\n]+(?:\r?\n|$)"
     r")"
-    r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)\r\n]*\))[ \t]*"
+    r"(?:[ \t]+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
+    r"|\((?:\\.|[^)\\])*\))[ \t]*"
     r"(?:\r?\n|$))?",
     re.MULTILINE,
 )
@@ -108,6 +110,12 @@ def _container_line(line: str) -> tuple[str, int, int, int | None]:
         whitespace = position
         while whitespace < len(text) and text[whitespace] in " \t":
             whitespace += 1
+        relative_indent = _visual_columns(text[quote_base:whitespace])
+        if (
+            list_content_indent is None
+            and relative_indent >= 4
+        ):
+            break
         if whitespace < len(text) and text[whitespace] == ">":
             quote_depth += 1
             position = whitespace + 1
@@ -164,7 +172,10 @@ def _fence_parts(line: str) -> tuple[str, str, int, int | None] | None:
     match = _FENCE_MARKER.fullmatch(content)
     if match is None:
         return None
-    return match.group(1), match.group(2), quote_depth, list_indent
+    marker, suffix = match.groups()
+    if marker[0] == "`" and "`" in suffix:
+        return None
+    return marker, suffix, quote_depth, list_indent
 
 
 def _closes_fence(

@@ -64,6 +64,20 @@ class OutboundFormattingTests(unittest.TestCase):
             MODULE.normalize_teams_markdown(column_zero),
             column_zero,
         )
+        container = "> [ref]: /docs/a**b**c\n"
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(container),
+            container,
+        )
+        escaped_title = (
+            "[ref]:\n"
+            "  /docs/a**b**c\n"
+            '  "title with \\"quote\\" pre**bold**post"\n'
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(escaped_title),
+            escaped_title,
+        )
         ordinary_after = (
             "[ref]: /url\n"
             "  普通**重要**です\n"
@@ -137,6 +151,14 @@ class OutboundFormattingTests(unittest.TestCase):
                 "普通 **重要** です\n"
             ),
         )
+        invalid_info_fence = (
+            "```bad`info\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(invalid_info_fence),
+            "```bad`info\n普通 **重要** です\n",
+        )
         self.assertEqual(
             MODULE.normalize_teams_markdown("  \traw**code**value\n"),
             "  \traw**code**value\n",
@@ -144,6 +166,19 @@ class OutboundFormattingTests(unittest.TestCase):
         self.assertEqual(
             MODULE.normalize_teams_markdown("-     raw**code**value\n"),
             "-     raw**code**value\n",
+        )
+        indented_list_fence = (
+            "    - ```\n"
+            "    raw\n"
+            "普通**重要**です\n"
+        )
+        self.assertEqual(
+            MODULE.normalize_teams_markdown(indented_list_fence),
+            (
+                "    - ```\n"
+                "    raw\n"
+                "普通 **重要** です\n"
+            ),
         )
         blockquote_fence = (
             ">   ```\n"
