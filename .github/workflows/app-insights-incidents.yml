@@ -19,6 +19,7 @@ jobs:
       contents: read
       id-token: write
       issues: write
+      pull-requests: read
     outputs:
       has_incident: ${{ steps.detect.outputs.has_incident }}
       remediation_required: ${{ steps.publish.outputs.remediation_required }}
