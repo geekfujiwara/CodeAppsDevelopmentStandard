@@ -128,6 +128,14 @@ python ../../.github/skills/foundry-autopilot/scripts/connect_agent_dataverse.py
 コンテナ環境変数として渡すと `invalid_payload` で publish が失敗します。App Insights の接続文字列は
 Foundry 側が自動で注入します。
 
+full scaffold では `.github/workflows/app-insights-incidents.yml` も生成される。
+Application Insights のraw traceはjob内だけで処理し、
+`application_insights_incidents.py` が個人・テナント・token・URLを除いたIssueを起票する。
+Azure OIDC、Application Insights component、Log Analytics workspaceをGitHub
+variables / secretsへ設定すると30分ごとに検出を動かせる。
+完全検証済みのallowlist内修正だけauto-merge待機へ進み、
+未知・検証失敗・許可外のdiffはdraft PRとrepository owner reviewへ落とす。
+
 ## スキル
 
 `skills/` 以下の `*/SKILL.md` が Copilot SDK に読み込まれます（`enable_skills=True`）。

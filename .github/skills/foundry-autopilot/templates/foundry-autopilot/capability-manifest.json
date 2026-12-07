@@ -39,7 +39,8 @@
   "managedTargetScripts": [
     "run_first_stage.py",
     "test_first_stage.py",
-    "audit_existing_autopilot.py"
+    "audit_existing_autopilot.py",
+    "application_insights_incidents.py"
   ],
   "canonicalSkills": [
     "feedback-intake",
@@ -94,6 +95,8 @@
     "custom-skill-create",
     "custom-skill-use",
     "feedback-intake",
+    "feedback-intake-proposal",
+    "feedback-intake-confirmation",
     "internal-mail",
     "mail-retrieve",
     "owner-chat",
@@ -103,7 +106,8 @@
   "requiredScenarios": [
     "image-to-presentation",
     "news-to-presentation",
-    "custom-skill-lifecycle"
+    "custom-skill-lifecycle",
+    "feedback-intake-lifecycle"
   ],
   "requiredSetupEvidence": [
     "profile-photo"

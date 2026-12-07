@@ -543,6 +543,57 @@ class NativeToolEvidenceTests(unittest.TestCase):
         )
         self.assertIsNotNone(normal)
         self.assertEqual(normal.marker, "")
+        improvement = feedback.parse_feedback(
+            request.replace("目的は新機能提案", "目的は改善要望")
+            .replace("カテゴリはTeamsチャット", "カテゴリはTeamsチャット")
+        )
+        self.assertIsNotNone(improvement)
+        self.assertEqual(improvement.purpose, "改善要望")
+        ongoing_approval = feedback.parse_feedback(
+            request.replace("承認済みです", "承認しています")
+        )
+        self.assertIsNotNone(ongoing_approval)
+
+    def test_feedback_supports_every_dataverse_choice_value(self):
+        for purpose, purpose_value in feedback._PURPOSES.items():
+            for category, category_value in feedback._CATEGORIES.items():
+                with self.subTest(purpose=purpose, category=category):
+                    params = feedback.FeedbackParams(
+                        title="choice coverage",
+                        summary="Dataverse choices match",
+                        requirements="Every selected value must be accepted",
+                        purpose=purpose,
+                        category=category,
+                    )
+                    client = Mock()
+                    row = {
+                        "pfx_aiteammatefeedbackid": feedback.feedback_row_id(
+                            params, "owner@example.com"
+                        ),
+                        "pfx_name": params.title,
+                        "pfx_summary": params.summary,
+                        "pfx_requirements": params.requirements,
+                        "pfx_purpose": purpose_value,
+                        "pfx_category": category_value,
+                        "pfx_status": 1,
+                        "pfx_requestedbyname": "Owner",
+                        "pfx_requestedbyemail": "owner@example.com",
+                    }
+                    client.get = AsyncMock(side_effect=[{"value": []}, row])
+                    client.post = AsyncMock()
+                    client.delete = AsyncMock()
+                    client.close = AsyncMock()
+                    with patch.object(feedback, "Dataverse", return_value=client):
+                        asyncio.run(feedback.record_feedback(
+                            params,
+                            url="https://example.crm.dynamics.com",
+                            prefix="pfx",
+                            requester_name="Owner",
+                            requester_email="owner@example.com",
+                        ))
+                    posted = client.post.await_args.args[1]
+                    self.assertEqual(posted["pfx_purpose"], purpose_value)
+                    self.assertEqual(posted["pfx_category"], category_value)
 
     def test_feedback_requester_is_bound_to_the_verified_owner_identity(self):
         self.assertEqual(
@@ -555,6 +606,14 @@ class NativeToolEvidenceTests(unittest.TestCase):
             feedback.verified_requester(
                 "other-id", "Other", "owner-id", "owner@example.com"
             )
+        )
+        self.assertEqual(
+            feedback.feedback_error_code(
+                ValueError(
+                    "The feedback purpose or category is not a Dataverse choice value."
+                )
+            ),
+            "dataverse-choice-mismatch",
         )
 
     def test_feedback_create_uses_created_id_and_rolls_back_a_failed_readback(self):

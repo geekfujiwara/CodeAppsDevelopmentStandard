@@ -181,6 +181,34 @@ class GuardTests(unittest.TestCase):
             message="予定の作成について相談したい", channel="msteams",
         ))
 
+    def test_feedback_accepts_natural_short_confirmations_only_for_owner_teams(self):
+        for message in (
+            "OK",
+            "はい",
+            "了解です",
+            "お願いします",
+            "そのまま登録して",
+            "登録してください",
+            "内容と登録先は承認しています",
+            "『ニュース要約に関西弁バージョンを追加』の登録を承認します",
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(uc.guard_work_iq_write(
+                    "record_feedback", {},
+                    message=message,
+                    channel="msteams",
+                ))
+                self.assertIsNotNone(uc.guard_work_iq_write(
+                    "record_feedback", {},
+                    message=message,
+                    channel="agents:email",
+                ))
+        self.assertIsNotNone(uc.guard_work_iq_write(
+            "create_calendar_event", {},
+            message="OK",
+            channel="msteams",
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,9 +7,9 @@ and conversation turns never reach the evaluation hub. This script runs every st
 
   1. find the hired agent user (Graph) and record AGENTIC_USER_ID / AGENT_UPN / AGENT_INSTANCE_APP_ID
   2. delegated scopes on the instance: Graph, principal-bound Work IQ, and Dataverse MCP
-  3. connect_agent_dataverse.py   agent user in the environment, MCP client, role
-  4. setup_agent_dataverse_user.py  the container identity's hub application user
-  5. setup_evaluation_dataverse.py  hub tables and this teammate's row
+  3. setup_evaluation_dataverse.py  hub tables and this teammate's row
+  4. connect_agent_dataverse.py   agent user in the environment, MCP client, role
+  5. setup_agent_dataverse_user.py  the container identity's hub application user
   6. set_agent_user_display_name.py agent user display name
   7. set_agent_user_photo.py        assets/profile.png, when the scaffold placed one
 
@@ -162,11 +162,11 @@ def plan(env_path: Path, env: dict[str, str], user: dict, instance_app_id: str, 
          "--scopes", WORK_IQ_SCOPES, "--principal-id", user["id"]],
         [py, str(SCRIPTS / "grant_agent_graph_scopes.py"), "--env", str(env_path), "--instance-id", instance_app_id,
          "--resource-app-id", DATAVERSE_APP_ID, "--scopes", DATAVERSE_SCOPES],
+        [py, str(SCRIPTS / "setup_evaluation_dataverse.py"), "--env", str(env_path)],
         [py, str(SCRIPTS / "connect_agent_dataverse.py"), "--env-id", env_id, "--agent-user-id", user["id"],
          "--instance-app-id", instance_app_id, "--client-name", display,
          "--client-unique-name", f"{prefix}_{agent}", *role],
         [py, str(SCRIPTS / "setup_agent_dataverse_user.py"), "--env", str(env_path)],
-        [py, str(SCRIPTS / "setup_evaluation_dataverse.py"), "--env", str(env_path)],
     ]
     photo = env_path.parent / "assets" / "profile.png"
     if photo.is_file():

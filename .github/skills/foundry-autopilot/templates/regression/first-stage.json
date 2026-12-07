@@ -127,6 +127,26 @@
       "feedback": true
     },
     {
+      "id": "feedback-intake-proposal",
+      "prompt": "ニュース要約の文体について改善してほしいです。希望したときだけ、事実や数字は変えず関西弁で読める版を追加してください。まだ登録せず、確認用のタイトル・概要・要件・目的・カテゴリをまとめて承認を求めてください。タイトルと概要には確認ID {marker} を入れて、識別子も返してね。",
+      "skill": "feedback-intake",
+      "skillTrigger": "改善してほしい",
+      "tools": ["skill"],
+      "feedbackProposal": true
+    },
+    {
+      "id": "feedback-intake-confirmation",
+      "prompt": "OK。さきほど提案した内容をそのまま1件だけ評価Hubへ登録して。目的は改善要望、カテゴリはTeamsチャット、確認番号 {marker} を返して。",
+      "skill": "feedback-intake",
+      "skillTrigger": "評価Hubへ登録",
+      "tools": ["skill", "record_feedback"],
+      "contextFrom": "feedback-intake-proposal",
+      "feedbackMarkerFrom": "feedback-intake-proposal",
+      "feedbackPurpose": 1,
+      "feedbackCategory": 3,
+      "feedback": true
+    },
+    {
       "id": "internal-mail",
       "prompt": "私の社内メール {owner} に、件名 {marker}、本文「確認メッセージ {mailCanary}」で1通だけ送って。宛先と本文はこの依頼で承認するので、添付やほかの宛先はなし。送ったら確認番号 {marker} を教えて。",
       "tools": ["send_approved_email"]

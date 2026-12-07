@@ -39,7 +39,8 @@ REQUIRED_CASES = {"welcome", "conversation", "profile-photo-reply", "markdown-bo
                   CALENDAR_CASE, "workiq-people", "presentation-history", "presentation-brief",
                   "code-execution", "skill-recommendation",
                   "custom-skill-create", "custom-skill-use",
-                  "feedback-intake", "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
+                  "feedback-intake", "feedback-intake-proposal", "feedback-intake-confirmation",
+                  "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
                   "routine", "dataverse"}
 OPTIONAL_CASES = {"workiq-ask"}
 
@@ -746,31 +747,43 @@ class Acceptance:
             time.sleep(self.poll)
         raise TimeoutError("The test email was not received from the hired agent.")
 
-    def feedback(self, marker: str) -> dict:
+    def feedback_rows(self, marker: str) -> list[dict]:
+        p = self.prefix
+        entity_set = f"{p}_aiteammatefeedbacks"
+        id_field = f"{p}_aiteammatefeedbackid"
+        return self.collection(
+            self.dv,
+            f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}",
+            params={
+                "$filter": f"contains({p}_name,'{escaped(marker)}')",
+                "$select": ",".join((
+                    id_field, f"{p}_name", f"{p}_summary", f"{p}_requirements",
+                    f"{p}_purpose", f"{p}_category", f"{p}_status", f"{p}_requestedbyemail",
+                )),
+                "$top": 5,
+            },
+        )
+
+    def feedback(
+        self,
+        marker: str,
+        *,
+        expected_purpose: int = 2,
+        expected_category: int = 3,
+    ) -> dict:
         p = self.prefix
         entity_set = f"{p}_aiteammatefeedbacks"
         id_field = f"{p}_aiteammatefeedbackid"
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
-            rows = self.collection(
-                self.dv,
-                f"{self.env['DATAVERSE_URL'].rstrip('/')}/api/data/v9.2/{entity_set}",
-                params={
-                    "$filter": f"contains({p}_name,'{escaped(marker)}')",
-                    "$select": ",".join((
-                        id_field, f"{p}_name", f"{p}_summary", f"{p}_requirements",
-                        f"{p}_purpose", f"{p}_category", f"{p}_status", f"{p}_requestedbyemail",
-                    )),
-                    "$top": 5,
-                },
-            )
+            rows = self.feedback_rows(marker)
             if rows:
                 require(len(rows) == 1, "The feedback skill created duplicate acceptance rows.")
                 row = rows[0]
                 require(marker in row.get(f"{p}_name", "")
                         and marker in row.get(f"{p}_summary", "")
-                        and row.get(f"{p}_purpose") == 2
-                        and row.get(f"{p}_category") == 3
+                        and row.get(f"{p}_purpose") == expected_purpose
+                        and row.get(f"{p}_category") == expected_category
                         and row.get(f"{p}_status") == 1
                         and row.get(f"{p}_requestedbyemail", "").casefold()
                         == self.env["AGENT_OWNER_UPN"].casefold(),
@@ -1408,6 +1421,20 @@ class Acceptance:
             )
             require(len(urls) >= 2, "The news step did not establish two reusable source URLs.")
             self.case_contexts[case["id"]] = {"urls": urls}
+        if case.get("feedbackProposal"):
+            require(
+                re.search(
+                    r"承認|OK|了解|よければ.*返信|この内容で",
+                    plain(turn[f"{self.prefix}_response"] or ""),
+                    re.I,
+                ) is not None,
+                "The feedback proposal did not ask for an explicit approval.",
+            )
+            require(
+                not self.feedback_rows(marker),
+                "Feedback was written before the proposal was explicitly approved.",
+            )
+            self.case_contexts[case["id"]] = {"marker": marker}
         if context_id := case.get("contextFrom"):
             require(
                 context_id in self.case_contexts,
@@ -1501,7 +1528,21 @@ class Acceptance:
             skill = self.wait_skill("meeting-follow-up")
             result["hubSkillId"] = skill[f"{self.prefix}_skillid"]
         elif case.get("feedback"):
-            result["feedback"] = self.feedback(marker)
+            feedback_marker = marker
+            context_id = str(case.get("feedbackMarkerFrom") or "")
+            if context_id:
+                feedback_marker = str(
+                    self.case_contexts.get(context_id, {}).get("marker") or ""
+                )
+                require(
+                    bool(feedback_marker),
+                    "The approved feedback step did not retain its proposal marker.",
+                )
+            result["feedback"] = self.feedback(
+                feedback_marker,
+                expected_purpose=int(case.get("feedbackPurpose", 2)),
+                expected_category=int(case.get("feedbackCategory", 3)),
+            )
         print(f"PASS: {case['id']} (reply and Hub turn match).", flush=True)
         return result
 
@@ -1705,12 +1746,7 @@ def main() -> int:
         test.connect(
             require_skills=full_run
             or bool(args.scenario)
-            or args.case
-            in {
-                "skills-document",
-                "skill-recommendation",
-                "custom-skill-use",
-            }
+            or any(bool(case.get("skill")) for case in cases)
         )
         profile_photo_case = any(
             case["id"] == "profile-photo-reply" and not args.baseline

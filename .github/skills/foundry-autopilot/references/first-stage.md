@@ -202,7 +202,7 @@ python scripts/test_first_stage.py --target . --execute
 | スキルの提案 | 困りごとから会議フォローアップを提案し、依頼前に送信・更新しない。同じスキルの同期を評価 Hub で確認 |
 | 画像（許可時のみ） | 画像ツールの完了イベントと、同じターンにエージェントから届いたインライン画像の実データ・寸法 |
 | PowerPoint と履歴画像 | `powerpoint-builder` の Skill evidence、会話履歴の原本 JPEG、3枚の実PPTX、元画像 SHA-256 の byte 一致、OneDrive の受取人限定リンクを照合。履歴 asset は agent container の path を Code Interpreter の別 sandbox へ渡さず、host の専用 tool で処理する |
-| feedback スキル | `feedback-intake` の Skill evidence、`record_feedback` の承認済み1件作成・値・依頼者・cleanupを照合 |
+| feedback スキル | 1turnの登録に加え、提案→`OK` / `承認しています` の次turnで`record_feedback`が1件だけ作成・choice値・依頼者・cleanupを照合 |
 | Dataverse | Dataverse MCP の成功と、評価Hub のマスター行から別経路で取得した名前との一致 |
 | 社内メール | owner だけに送信した識別子付きメールを、owner の受信箱で差出人・件名・宛先と照合 |
 | メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
@@ -293,11 +293,12 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 テストで作成する資料と1回限りの配信は owner のチャットに限定し、報告の識別子から追跡できるよう残す。
 テスト会議は取り消しまで検証する。途中で失敗した場合は同じ識別子の予定を確認して取り消す。
 
-単体機能の成功だけで止めず、`regression/scenarios.json` の3業務フローを同じTeams 1対1会話で実行する。
+単体機能の成功だけで止めず、`regression/scenarios.json` の4業務フローを同じTeams 1対1会話で実行する。
 
 - `image-to-presentation`: 生成画像のバイトSHA-256を保持し、次turnのPPTXへ同じ画像が埋め込まれたことを確認する。
 - `news-to-presentation`: 先行turnで返した2つの公式URLが後続PPTXのrelationshipへ残り、同じ会話の文脈を使ったことを確認する。
 - `custom-skill-lifecycle`: ownerの明示承認でCustom SkillをDataverseへ作成し、次turnでtriggerからbodyを1件だけ水和して実行した後、scenario rowを削除する。
+- `feedback-intake-lifecycle`: 関西弁対応のような自然な改善要望を先に提案し、登録前0件を確認した後、次turnの`OK`で`改善要望` choiceを1件だけ登録・read-back・cleanupする。
 
 Custom Skillの作成・activationはverified ownerと`msteams`のpersonal 1対1に限定する。
 非owner、channel、email、定期実行turnでは保存toolを渡さず、triggerが一致してもbodyをsystem messageへ注入しない。
@@ -323,7 +324,7 @@ Teamsで受け取った画像のSHA-256をGraph `/users/{id}/photo/$value` の�
 初回setupは採用済みagent userの表示名を `AGENT_DISPLAY_NAME` へ同期する。
 `Mol-agent` のようなUPN由来表示名を残さず、Graph read-backで完全一致を確認する。
 
-既存プロジェクトの `existing-audit` は、適用前 baseline で現行21ケースを無理に要求しない。
+既存プロジェクトの `existing-audit` は、適用前 baseline で現行25ケースを無理に要求しない。
 ターゲット側の旧 `scripts/test_first_stage.py` / `regression/first-stage.json` をそのまま測定し、
 新しいrunner・scenario・profile gateはhash承認後の post-E2E から適用する。
 ターゲット側runnerが無ければ、現行runnerの `--baseline` で旧suiteのIDだけを実行する。

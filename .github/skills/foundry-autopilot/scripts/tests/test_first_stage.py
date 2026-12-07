@@ -104,6 +104,7 @@ class DecisionTests(unittest.TestCase):
                 "image-to-presentation",
                 "news-to-presentation",
                 "custom-skill-lifecycle",
+                "feedback-intake-lifecycle",
             ],
         )
 
@@ -1368,6 +1369,26 @@ class PostHireRoleTests(unittest.TestCase):
             "python", "grant_agent_graph_scopes.py", "--resource-app-id",
             instance_setup.DATAVERSE_APP_ID,
         ]))
+
+    def test_post_hire_plan_creates_dataverse_schema_before_roles(self):
+        user = {
+            "id": "agent-user",
+            "displayName": "Agent",
+            "userPrincipalName": "agent@example.com",
+        }
+        env = {
+            "PUBLISHER_PREFIX": "sample",
+            "AGENT_NAME": "agent",
+            "AGENT_DISPLAY_NAME": "Agent",
+            "DATAVERSE_READ_PREFIX": "sample",
+        }
+        steps = instance_setup.plan(
+            Path(".env"), env, user, "instance-app", "environment"
+        )
+        names = [Path(step[1]).name for step in steps]
+        schema = names.index("setup_evaluation_dataverse.py")
+        self.assertLess(schema, names.index("connect_agent_dataverse.py"))
+        self.assertLess(schema, names.index("setup_agent_dataverse_user.py"))
 
     def test_basic_user_resolves_by_template_not_by_localized_name(self):
         from connect_agent_dataverse import roles_to_assign
