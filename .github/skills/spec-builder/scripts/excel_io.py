@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
+from zipfile import ZipFile, BadZipFile as ZipBadZipFile
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
-from zipfile import BadZipFile
 
 
 class WorkbookExtractionError(RuntimeError):
@@ -61,8 +61,26 @@ def extract_workbook_markdown(source_path: Path) -> str:
         ) from exc
 
     try:
+        try:
+            with ZipFile(source_path) as archive:
+                if any(
+                    name.lower() == "xl/vbaproject.bin"
+                    for name in archive.namelist()
+                ):
+                    raise WorkbookExtractionError(
+                        f"{source_path.name} には VBA project が含まれます。"
+                        " セル抽出だけを完了扱いにせず、マクロを除いたコピーまたは別のコードレビュー経路を使用してください。"
+                    )
+        except WorkbookExtractionError:
+            raise
+        except ZipBadZipFile as exc:
+            raise WorkbookExtractionError(
+                f"xlsx を安全に読み取れませんでした: {source_path.name}"
+            ) from exc
         workbook = load_workbook(source_path, data_only=False, read_only=False, keep_links=False)
-    except (BadZipFile, InvalidFileException, OSError, KeyError, TypeError, ValueError) as exc:
+    except WorkbookExtractionError:
+        raise
+    except (ZipBadZipFile, InvalidFileException, OSError, KeyError, TypeError, ValueError) as exc:
         raise WorkbookExtractionError(
             f"xlsx を安全に読み取れませんでした: {source_path.name}"
         ) from exc

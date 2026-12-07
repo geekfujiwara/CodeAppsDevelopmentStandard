@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from document_io import SUPPORTED_EXTENSIONS, sha256_of
+from document_io import OOXML_SPREADSHEET_EXTENSIONS, SUPPORTED_EXTENSIONS, sha256_of
 from excel_io import WorkbookExtractionError, extract_workbook_markdown
+from office_io import DocumentExtractionError, extract_document_markdown
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -19,19 +21,17 @@ try:
 except Exception:
     pass
 
-TEXT_EXTENSIONS = {".md", ".txt", ".html", ".htm"}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
 PENDING_OCR_MARKER = "<!-- pending-ocr -->"
 PENDING_SKILLS_MARKER = "<!-- pending-skills -->"
-OCR_PROMPT_HINT = (
-    "画像内テキストを漏れなく markdown 化し、表は markdown table を使う。"
-    " 判読不能箇所は [判読不可] と明記する。"
-)
-SKILLS_CONTEXT_HINT = (
-    "ドキュメント全体を markdown 化する。表は markdown table、見出しは # を使う。"
-    " 業務要件・機能要件・設計要件として整理できる情報を漏れなく抽出する。"
-    " 判読不能箇所は [判読不可] と明記する。"
-)
+LOCAL_PROCESSORS = {
+    "openpyxl",
+    "python-docx",
+    "python-pptx",
+    "pdfplumber",
+    "beautifulsoup4",
+    "pytesseract",
+    "inline-text-copy",
+}
 
 
 @dataclass
@@ -96,9 +96,19 @@ def parse_args() -> argparse.Namespace:
         help="後方互換オプション（`--docs` と同義）",
     )
     parser.add_argument(
-        "--agent-ocr",
+        "--ocr-lang",
+        default=os.getenv("SPEC_BUILDER_OCR_LANG", "jpn+eng"),
+        help="Tesseract の言語コード。既定: jpn+eng（SPEC_BUILDER_OCR_LANG で変更可）",
+    )
+    parser.add_argument(
+        "--ocr-embedded-images",
         action="store_true",
-        help="画像を pending-ocr として出力し pending_ocr.json に記録する（既定: 自動判定で有効）",
+        help="Word / PowerPoint 内の画像もローカル Tesseract OCR する",
+    )
+    parser.add_argument(
+        "--enable-legacy-office",
+        action="store_true",
+        help="doc / ppt / xls をローカル LibreOffice で OOXML に一時変換する",
     )
     parser.add_argument(
         "--checklist",
@@ -242,25 +252,19 @@ def normalize_bool(value: object) -> bool:
     return False
 
 
-def build_pending_skills_markdown(source_path: Path) -> str:
-    return f"""{PENDING_SKILLS_MARKER}
-Anthropic Skills での抽出待ちです。
-
-- Source: `{source_path}`
-- 方針: 画像以外の文書は anthropics/skills で markdown 化
-"""
-
-
-
-def build_pending_ocr_markdown(source_path: Path) -> str:
-    return f"""{PENDING_OCR_MARKER}
-agent-ocr での抽出待ちです。
-
-- Source: `{source_path}`
-- 方針: 画像は agent-ocr で OCR 実行
-- 抽出ルール: {OCR_PROMPT_HINT}
-"""
-
+def extraction_config_for(extension: str, args: argparse.Namespace) -> dict[str, object]:
+    config: dict[str, object] = {"schema": 1}
+    if extension in {
+        ".docx", ".pptx",
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif",
+    }:
+        config["ocr_language"] = args.ocr_lang
+        config["ocr_embedded_images"] = args.ocr_embedded_images
+    if extension in {".doc", ".ppt", ".xls"}:
+        config["legacy_office_enabled"] = args.enable_legacy_office
+        config["ocr_language"] = args.ocr_lang
+        config["ocr_embedded_images"] = args.ocr_embedded_images
+    return config
 
 
 def _build_file_table_rows(results: list[ConversionResult]) -> str:
@@ -565,11 +569,6 @@ def build_index_doc(batch_started_at: str, results: list[ConversionResult]) -> s
 """
 
 
-def write_pending_json(path: Path, payload: list[dict[str, str]]) -> None:
-    write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
-
-
-
 def main() -> int:
     args = parse_args()
     input_path = resolve_input_path(args.input)
@@ -609,19 +608,10 @@ def main() -> int:
     docs_dir.mkdir(parents=True, exist_ok=True)
 
     batch_started_at = datetime.now(timezone.utc).isoformat()
-    agent_ocr_mode = args.agent_ocr or any(f.suffix.lower() in IMAGE_EXTENSIONS for f in files)
-
-    if agent_ocr_mode:
-        print("🖼️  画像は agent-ocr で処理します。")
-    print(
-        "📄  xlsx は openpyxl で直接抽出し、それ以外の Office 文書は "
-        "anthropics/skills で処理します。"
-    )
+    print("📄  文書は許可済みのローカル parser だけで抽出します。外部 AI へ送信しません。")
 
     base_dir = input_path if input_path.is_dir() else input_path.parent
     results: list[ConversionResult] = []
-    pending_ocr_items: list[dict[str, str]] = []
-    pending_skills_items: list[dict[str, str]] = []
     processed_count = 0
 
     existing_checklist = read_json_list(checklist_path)
@@ -643,30 +633,36 @@ def main() -> int:
         else:
             staging_path = ensure_unique_staging_path(output_staging, source_path, relative_path)
         ext = source_path.suffix.lower()
+        extraction_config = extraction_config_for(ext, args)
         previous_sha256 = previous.get("source_sha256")
         previous_completed = normalize_bool(previous.get("is_completed"))
+        previous_processor = previous.get("processor")
         actual_completed = previous_completed and is_staging_completed(staging_path)
+        local_processor = (
+            isinstance(previous_processor, str)
+            and (
+                previous_processor in LOCAL_PROCESSORS
+                or previous_processor.startswith("libreoffice+")
+            )
+        )
         should_reprocess = (
             not actual_completed
             or previous_sha256 != sha256
             or not staging_path.exists()
+            or not local_processor
+            or previous.get("extraction_config") != extraction_config
         )
 
-        processor = "anthropics/skills"
-        status = "pending-skills"
-        message = "anthropics/skills 抽出待機"
+        processor = "unknown"
+        status = "failed"
+        message = "ローカル抽出に失敗"
         is_completed = False
 
         if not should_reprocess:
             status = "already-completed"
             message = "既存 staging を再利用"
             is_completed = True
-            if ext in IMAGE_EXTENSIONS:
-                processor = "agent-ocr"
-            elif ext == ".xlsx":
-                processor = "openpyxl"
-            elif ext in TEXT_EXTENSIONS:
-                processor = "inline-text-copy"
+            processor = str(previous_processor or "unknown")
 
             results.append(
                 ConversionResult(
@@ -684,13 +680,14 @@ def main() -> int:
                 "staging_markdown_path": str(staging_path),
                 "source_sha256": sha256,
                 "processor": processor,
+                "extraction_config": extraction_config,
                 "is_completed": is_completed,
                 "updated_at": batch_started_at,
             })
             print(f"✅ already-completed: {relative_key} -> {staging_path.name}")
             continue
 
-        if ext == ".xlsx":
+        if ext in OOXML_SPREADSHEET_EXTENSIONS:
             try:
                 workbook_markdown = extract_workbook_markdown(source_path)
             except WorkbookExtractionError as exc:
@@ -702,61 +699,38 @@ def main() -> int:
             status = "success"
             message = "xlsx cells extracted with evidence coordinates"
             is_completed = True
-            print(f"✅ extracted-xlsx: {relative_key} -> {staging_path.name}")
-        elif ext in IMAGE_EXTENSIONS:
-            write_text(staging_path, build_pending_ocr_markdown(source_path))
-            pending_ocr_items.append({
-                "source_path": str(source_path),
-                "relative_path": relative_key,
-                "staging_markdown_path": str(staging_path),
-                "sha256": sha256,
-                "processor": "agent-ocr",
-                "ocr_prompt_hint": OCR_PROMPT_HINT,
-            })
-            processor = "agent-ocr"
-            status = "pending-ocr"
-            message = "agent-ocr 待機"
-            is_completed = False
-            print(f"⏳ pending-ocr: {relative_key} -> {staging_path.name}")
-        elif ext in TEXT_EXTENSIONS:
+            print(f"✅ extracted-spreadsheet: {relative_key} -> {staging_path.name}")
+        elif ext in {".md", ".txt"}:
             try:
                 text = read_text_like_file(source_path)
-                write_text(staging_path, text or "_抽出結果なし_")
-                processor = "inline-text-copy"
-                status = "success"
-                message = "utf-8 text copied"
-                is_completed = True
-                print(f"✅ copied-text: {relative_key} -> {staging_path.name}")
-            except UnicodeDecodeError:
-                write_text(staging_path, build_pending_skills_markdown(source_path))
-                pending_skills_items.append({
-                    "source_path": str(source_path),
-                    "relative_path": relative_key,
-                    "staging_markdown_path": str(staging_path),
-                    "sha256": sha256,
-                    "processor": "anthropics/skills",
-                    "context_hint": SKILLS_CONTEXT_HINT,
-                })
-                processor = "anthropics/skills"
-                status = "pending-skills"
-                message = "anthropics/skills 抽出待機"
-                is_completed = False
-                print(f"⏳ pending-skills: {relative_key} -> {staging_path.name}")
+            except UnicodeDecodeError as exc:
+                raise SystemExit(
+                    f"UTF-8 以外のテキストはローカルで解釈できません: {relative_key}"
+                ) from exc
+            write_text(staging_path, text or "_抽出結果なし_")
+            processor = "inline-text-copy"
+            status = "success"
+            message = "utf-8 text copied"
+            is_completed = True
+            print(f"✅ copied-text: {relative_key} -> {staging_path.name}")
         else:
-            write_text(staging_path, build_pending_skills_markdown(source_path))
-            pending_skills_items.append({
-                "source_path": str(source_path),
-                "relative_path": relative_key,
-                "staging_markdown_path": str(staging_path),
-                "sha256": sha256,
-                "processor": "anthropics/skills",
-                "context_hint": SKILLS_CONTEXT_HINT,
-            })
-            processor = "anthropics/skills"
-            status = "pending-skills"
-            message = "anthropics/skills 抽出待機"
-            is_completed = False
-            print(f"⏳ pending-skills: {relative_key} -> {staging_path.name}")
+            try:
+                extraction = extract_document_markdown(
+                    source_path,
+                    ocr_language=args.ocr_lang,
+                    ocr_embedded=args.ocr_embedded_images,
+                    enable_legacy_office=args.enable_legacy_office,
+                )
+            except DocumentExtractionError as exc:
+                raise SystemExit(
+                    f"文書抽出に失敗しました: {relative_key}. {exc}"
+                ) from exc
+            write_text(staging_path, extraction.markdown)
+            processor = extraction.processor
+            status = "success"
+            message = f"{processor} local extraction"
+            is_completed = True
+            print(f"✅ extracted-{processor}: {relative_key} -> {staging_path.name}")
 
         results.append(
             ConversionResult(
@@ -774,6 +748,7 @@ def main() -> int:
             "staging_markdown_path": str(staging_path),
             "source_sha256": sha256,
             "processor": processor,
+            "extraction_config": extraction_config,
             "is_completed": is_completed,
             "updated_at": batch_started_at,
         })
@@ -781,21 +756,13 @@ def main() -> int:
 
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    pending_ocr_json = cache_dir / "pending_ocr.json"
-    if pending_ocr_items:
-        write_pending_json(pending_ocr_json, pending_ocr_items)
-        print(f"📝 wrote: {pending_ocr_json}")
-    elif pending_ocr_json.exists():
-        pending_ocr_json.unlink()
-        print(f"🧹 removed: {pending_ocr_json}")
-
-    pending_skills_json = cache_dir / "pending_skills.json"
-    if pending_skills_items:
-        write_pending_json(pending_skills_json, pending_skills_items)
-        print(f"📝 wrote: {pending_skills_json}")
-    elif pending_skills_json.exists():
-        pending_skills_json.unlink()
-        print(f"🧹 removed: {pending_skills_json}")
+    for obsolete_manifest in (
+        cache_dir / "pending_ocr.json",
+        cache_dir / "pending_skills.json",
+    ):
+        if obsolete_manifest.exists():
+            obsolete_manifest.unlink()
+            print(f"🧹 removed obsolete: {obsolete_manifest}")
 
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
     write_text(
@@ -840,7 +807,7 @@ def main() -> int:
     print(f"📁 staging: {output_staging}")
     print(f"📁 docs: {docs_dir}")
     print(f"📋 checklist: {checklist_path}")
-    print("次のステップ: checklist で is_completed=false の項目を解消し、必要時のみ docs を更新してください。")
+    print("次のステップ: staging の Evidence を機能 SPEC と受入ケースへ反映してください。")
 
     return 0
 

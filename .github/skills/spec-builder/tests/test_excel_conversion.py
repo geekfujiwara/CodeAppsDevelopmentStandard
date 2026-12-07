@@ -126,6 +126,21 @@ class ExcelConversionTests(unittest.TestCase):
             "# Approved contract\n",
         )
 
+    def test_external_processor_is_reprocessed_with_local_parser(self):
+        first = self.run_converter()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        checklist = json.loads(self.checklist_path.read_text(encoding="utf-8"))
+        checklist[0]["processor"] = "anthropics/skills"
+        self.checklist_path.write_text(
+            json.dumps(checklist, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        result = self.run_converter()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        updated = json.loads(self.checklist_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated[0]["processor"], "openpyxl")
+
 
 if __name__ == "__main__":
     unittest.main()

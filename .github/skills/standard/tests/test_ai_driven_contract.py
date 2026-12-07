@@ -59,6 +59,9 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
             "spec/output/slices/",
             "spec/eval/cases/",
             "--overwrite-doc-templates",
+            "document-extraction-licenses.md",
+            "python-docx",
+            "pytesseract",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, skill)
@@ -81,6 +84,21 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 self.assertIn(field, template)
+
+    def test_spec_builder_has_no_external_document_skill_dependency(self):
+        converter = (
+            SPEC_BUILDER / "scripts/convert_documents.py"
+        ).read_text(encoding="utf-8")
+        guide = (
+            SPEC_BUILDER / "references/conversion-guide.md"
+        ).read_text(encoding="utf-8")
+        for text in (converter, guide):
+            self.assertNotIn("processor\": \"anthropics/skills\"", text)
+            self.assertNotIn("agent-ocr で", text)
+            self.assertNotIn("pending_skills_markdown", text)
+        self.assertIn("外部 AI へ送信しません", converter)
+        self.assertIn("Tesseract", guide)
+        self.assertIn("document-extraction-licenses.md", guide)
 
     def test_feature_spec_template_has_business_safety_boundaries(self):
         text = (
