@@ -36,23 +36,25 @@ triggers:
   - "メールフォーマット"
 ---
 
-# Power Platform 包括開発標準スキル
+# Power Platform / Azure / Foundry / Cowork 包括開発標準スキル
 
 全スキル共通の開発基盤。このスキルが扱うのは **認証 / .env / ソリューション運用** の 3 テーマのみ。
 個別コンポーネントの設計・構築ルールは各専門スキルが持つ（→ [スキルカタログ README](https://github.com/geekfujiwara/CodeAppsDevelopmentStandard/blob/main/.github/skills/README.md)）。
 
-## AI 駆動開発は「最小仕様 + 実行可能な受入契約」で進める
+## AI 駆動開発は「narrative SPEC + TEST-PLAN + BUILD-BACKLOG」で進める
 
-[AI 駆動開発の最小仕様・テスト標準](references/ai-driven-development.md) を全スキル共通で使う。
-既存の `spec/output/docs/` は案件全体のロールアップとし、実装の正は
-`spec/output/slices/<slice>/SPEC.md`、`spec/eval/cases/`、実テストの三点に置く。
+[AI 駆動開発の Narrative SPEC / TEST-PLAN / BUILD-BACKLOG standard](references/ai-driven-development.md) を全スキル共通で使う。
+新規案件の利用者向け正は `spec/SPEC.md`、テスト契約は `spec/TEST-PLAN.md`、可変詳細は `spec/BUILD-BACKLOG.md` とする。
 
-- 1 回の実装単位は 1〜3 ページの SPEC とする
-- 先に `AC-*` と `T-*` を定義し、実装前に期待どおり失敗することを確認する
+- 最初に `spec/SPEC.md` だけを preview 用として作成し、冒頭Mermaidとcustomer journeyを示して明示的な `OK / 承認` を待つ
+- SPECへ `AC-*` / `T-*` / field / API / state table を書かず、ナラティブと承認境界に専念する
+- 承認後だけ `TEST-PLAN.md` と `BUILD-BACKLOG.md` を作り、詳細を分離する
+- 承認後に `AC-*` と `T-*` を定義し、実装前に期待どおり失敗することを確認する
 - 初回は入力から結果表示・保存まで到達する最小の縦切りを作る
-- デモで見つかった事実を実装だけでなく SPEC・fixture・テストへ反映する
+- Cowork はデータ登録・レビュー・分析・Render UI・HTML report、Code Apps は内部業務 UI、Foundry は必要時の app-embedded Action Proposal Agent とする
+- デモで見つかった事実を実装・fixture・TEST-PLAN・BUILD-BACKLOGへ反映し、SPECのナラティブと矛盾しないか確認する
 - AI 出力は候補、確定処理は決定的バリデーション、人の承認は高リスク副作用の前に置く
-- 実装者とは別コンテキストの `SpecQualityReviewer` が SPEC と diff・証跡を照合する
+- 実装者とは別コンテキストの `SpecQualityReviewer` が SPEC・TEST-PLAN・BUILD-BACKLOGとdiff・証跡を照合する
 - テスト、型、lint、実デプロイの観測結果がそろうまで「全て完了」と報告しない
 
 この契約は重厚な設計書を減らすためのものだが、個人情報・金銭・権限・外部送信・
@@ -68,8 +70,9 @@ triggers:
 本人しか決められない境界事項が残る場合のみ、実行可能な独立作業を続けながら、一度の短い質問にまとめる。
 質問の回答待ちを、調査・ローカル実装・テストなど無関係な作業の停止理由にしない。
 Step 0〜3 の契約に従い、
-ルートの業務資料を `spec/input/` へ整理 → `spec-builder` → `architecture`・既存テンプレート提案 →
-認証キャッシュで既存環境・必要時の Azure を調査 → フル構成の開発デプロイ・実動作検証まで進む。
+ルートの業務資料を `spec/input/` へ整理 → `spec-builder` → `spec/SPEC.md` preview → ユーザー承認 →
+TEST-PLAN / BUILD-BACKLOG / fixture → `architecture`・既存テンプレート提案 → 認証キャッシュで既存環境・必要時の Azure を調査 →
+フル構成の開発デプロイ・実動作検証まで進む。
 既知事項、API・CLI・設定から解決できる値、テンプレートやUIの通常選択、通常の実装判断を質問しない。
 既知事項や通常の実装判断で AskUserQuestion を繰り返さない。
 白紙の業務ヒアリングではなく、資料やワークスペースから事実・仮説を分け、業務改善と AI 活用の推奨を提示して実装する。
@@ -104,9 +107,9 @@ Step 0〜3 の契約に従い、
 |---|---|
 | [一気通貫クイックスタート](references/quickstart.md) | Step 0〜3: 既知の要件を質問で止めず、仕様・テンプレート・環境調査からフル構成の開発デプロイ・実動作検証まで自律実行する。配置は `scripts/initialize_workspace.py` |
 | [E2Eデリバリー契約](references/end-to-end-delivery.md) | 質問を真の承認・権限ブロッカーに限定し、DLP / カスタムコネクタ / Foundry モデル / Code Apps を実環境で連結して検証する共通手順 |
-| [AI 駆動開発の最小仕様・テスト標準](references/ai-driven-development.md) | 1ページ機能SPEC、受入テスト、最小縦切り、独立レビュー、証跡までの反復ループ |
+| [Narrative SPEC / TEST-PLAN / BUILD-BACKLOG standard](references/ai-driven-development.md) | `SPEC.md`で高速合意し、テストと可変詳細を分離して初回デプロイまで進める |
 | [クイックスタートの異常系](references/troubleshooting.md) | 配置の競合・権限不足・資料なしの場合の継続方法と恒久対策 |
-| [Power Platform 開発標準](references/power-platform-development-standard.md) | 設計原則・Phase 別手順・チェックリストをまとめた全体ガイド |
+| [AI・業務システム開発標準](references/development-standard.md) | Power Platform / Azure / Foundry / Cowork / Webをまたぐ設計原則・Phase・チェックリスト |
 | [インタラクティブ環境セットアップ](references/interactive-setup.md) | PAC CLI + Dataverse API で `.env` を対話的に構成する手順（**プロジェクト開始時に最初に参照**） |
 | [認証リファレンス](references/auth-patterns.md) | auth_helper.py の詳細実装・認証パターン（Dataverse / Flow / **ARM・Azure SQL・Graph・自前 API** のスコープ一覧を含む） |
 | [.env サンプル](references/.env.example) | 全フェーズ共通の `.env` テンプレート（各テーマで `.env` にコピーして値を設定） |

@@ -1,4 +1,4 @@
-"""spec-builder の入力を /spec 配下に output/staging・output/docs として出力する。"""
+"""spec-builder の入力を staging と単一の spec/SPEC.md へ変換する。"""
 
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ DEFAULT_SPEC_DIR = REPOSITORY_ROOT / "spec"
 DEFAULT_INPUT_DIR = DEFAULT_SPEC_DIR / "input"
 DEFAULT_STAGING_DIR = DEFAULT_SPEC_DIR / "output" / "staging"
 DEFAULT_DOCS_DIR = DEFAULT_SPEC_DIR / "output" / "docs"
+DEFAULT_SPEC_PATH = DEFAULT_SPEC_DIR / "SPEC.md"
 DEFAULT_CACHE_DIR = DEFAULT_SPEC_DIR / ".cache"
 DEFAULT_CHECKLIST_PATH = DEFAULT_CACHE_DIR / "conversion-checklist.json"
 
@@ -66,8 +67,8 @@ DEFAULT_CHECKLIST_PATH = DEFAULT_CACHE_DIR / "conversion-checklist.json"
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "input フォルダの文書を /spec/output/staging に 元ファイル名.拡張子.MD で出力し、"
-            " /spec/output/docs に要件ドキュメントを出力する"
+            "input フォルダの文書を /spec/output/staging に元ファイル名.拡張子.MD で抽出し、"
+            "プレビュー・承認用の単一 SPEC を /spec/SPEC.md に出力する"
         )
     )
     parser.add_argument(
@@ -75,6 +76,13 @@ def parse_args() -> argparse.Namespace:
         help=(
             "入力ファイルまたは入力フォルダのパス。"
             f" 省略時は `{DEFAULT_INPUT_DIR}` を使用"
+        ),
+    )
+    parser.add_argument(
+        "--spec",
+        help=(
+            "単一 SPEC の出力ファイル。"
+            f" 省略時は `{DEFAULT_SPEC_PATH}`"
         ),
     )
     parser.add_argument(
@@ -87,13 +95,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--docs",
         help=(
-            "docs 出力フォルダ。"
+            "互換用の5文書ロールアップを出力するフォルダー。指定すると legacy docs mode を有効化する。"
             f" 省略時は `{DEFAULT_DOCS_DIR}`"
         ),
     )
     parser.add_argument(
         "--output",
-        help="後方互換オプション（`--docs` と同義）",
+        help="後方互換オプション（`--docs` と同義。legacy docs mode を有効化する）",
+    )
+    parser.add_argument(
+        "--legacy-docs",
+        action="store_true",
+        help="旧5文書ロールアップも生成する（既定は単一 spec/SPEC.md のみ）",
     )
     parser.add_argument(
         "--ocr-lang",
@@ -116,6 +129,11 @@ def parse_args() -> argparse.Namespace:
             "conversion チェックリスト JSON のパス。"
             f" 省略時は `{DEFAULT_CHECKLIST_PATH}`"
         ),
+    )
+    parser.add_argument(
+        "--overwrite-spec",
+        action="store_true",
+        help="既存の spec/SPEC.md を明示的に再生成する",
     )
     parser.add_argument(
         "--overwrite-doc-templates",
@@ -146,16 +164,19 @@ def resolve_output_path(path_arg: str | None, default_path: Path) -> Path:
 
 
 
-def discover_files(input_path: Path, staging_dir: Path, docs_dir: Path) -> list[Path]:
+def discover_files(
+    input_path: Path, staging_dir: Path, docs_dir: Path, spec_path: Path
+) -> list[Path]:
     if input_path.is_file():
         return [input_path] if input_path.suffix.lower() in SUPPORTED_EXTENSIONS else []
 
-    output_paths = {staging_dir.resolve(), docs_dir.resolve()}
+    output_paths = {staging_dir.resolve(), docs_dir.resolve(), spec_path.resolve()}
     files = [
         path
         for path in sorted(input_path.rglob("*"))
         if path.is_file()
         and path.suffix.lower() in SUPPORTED_EXTENSIONS
+        and path.resolve() not in output_paths
         and all(output_path not in path.parents for output_path in output_paths)
     ]
     return files
@@ -175,12 +196,21 @@ WORKSPACE_SCAN_EXCLUDE_DIR_NAMES = {
 
 
 def scan_workspace_for_candidates(
-    workspace_root: Path, input_path: Path, staging_dir: Path, docs_dir: Path
+    workspace_root: Path,
+    input_path: Path,
+    staging_dir: Path,
+    docs_dir: Path,
+    spec_path: Path,
 ) -> list[Path]:
     """spec/input/ 以外も含め、ワークスペース全体から変換対象になりうるファイルを探す。"""
 
     input_resolved = input_path.resolve()
-    exclude_paths = {input_resolved, staging_dir.resolve(), docs_dir.resolve()}
+    exclude_paths = {
+        input_resolved,
+        staging_dir.resolve(),
+        docs_dir.resolve(),
+        spec_path.resolve(),
+    }
 
     candidates: list[Path] = []
     for path in sorted(workspace_root.rglob("*")):
@@ -286,6 +316,105 @@ def _file_table_header(batch_started_at: str, results: list[ConversionResult]) -
         "| --- | --- | --- | --- |\n"
         f"{_build_file_table_rows(results)}"
     )
+
+
+def build_compact_spec_doc(batch_started_at: str, results: list[ConversionResult]) -> str:
+    date_prefix = batch_started_at[:10]
+    return f"""# プロジェクト仕様
+
+- Status: `PREVIEW - USER APPROVAL REQUIRED`
+- Generated: `{date_prefix}`
+- Source of truth: `spec/SPEC.md`
+- Working files: 承認後に `spec/TEST-PLAN.md` と `spec/BUILD-BACKLOG.md` を作る
+
+## 1. 30秒で分かる全体像
+
+```mermaid
+flowchart LR
+    subgraph INPUT["入力<br/>社内・社外"]
+        I1["メール・FAX<br/>文書・業務データ"]
+    end
+    subgraph WORK["人とAIの仕事<br/>候補を作る"]
+        CW["Cowork<br/>登録・レビュー<br/>分析・レポート"]
+        APP["Code Apps<br/>ダッシュボード<br/>Action Center"]
+        AGENT["アプリ内 Foundry<br/>次の行動を<br/>自動提案"]
+    end
+    subgraph STATE["共有する状態"]
+        DV["Dataverse<br/>candidate・final<br/>approval・audit"]
+        RESULT["単一の結果データ<br/>KPI・優先度<br/>傾向・表・HTML"]
+    end
+    subgraph EXEC["人が確認してから"]
+        APPROVAL["担当者 / 管理者<br/>承認・差戻し"]
+        ADAPTER["確定的 adapter<br/>許可済み操作のみ"]
+        EXT["社内・社外<br/>システム"]
+    end
+
+    I1 --> CW
+    I1 --> APP
+    CW <--> DV
+    APP <--> DV
+    APP --> AGENT --> APP
+    DV --> RESULT --> CW
+    RESULT --> APP
+    APP --> APPROVAL
+    APPROVAL -->|承認| ADAPTER --> EXT
+    APPROVAL -->|候補へ戻す| CW
+    ADAPTER --> DV
+```
+
+日本語カードは複数行へ明示的に折り返し、初見で「誰が、どこで、何を、いつ承認して実行するか」を読めるようにする。
+入力資料から確定した固有の役割・システム名・例外だけ、上の図へ差し替える。
+
+## 2. Customer journey
+
+この業務では、次のような利用者体験を初回デプロイの基準にする。
+
+1. **データ登録**: 〇〇担当の利用者がCoworkの `〇〇スキル` を使い、受信した依頼や文書から候補データを登録する。利用者は根拠と不足項目を確認してから保存する。
+2. **リアルタイム確認**: 〇〇担当の管理者はCode Appsのダッシュボードを開き、KPIカード、期限・影響度で並べたバブルチャート、傾向グラフから今日見るべき案件を把握する。
+3. **分析とレポート**: 〇〇担当者はCoworkの `〇〇分析スキル` を使って同じデータからレポートを作成する。成果物は [HTMLレポート例](output/reports/operations-report-example.html) として保存・共有し、チャットのRender UI・表と数値を一致させる。
+4. **次の行動提案**: Code Apps内のFoundry Action Proposal Agentは、過去事例、登録済みデータ、期限、照合結果から次の行動を自動提案し、Dataverseの推奨アクションへ根拠付き候補として表現する。
+5. **人の判断**: 担当者は提案を採用・修正・保留する。外部送信、発注、計上、請求、支払いは、候補の確認とは別の承認がある場合だけ確定adapterを通す。
+
+レポートは「共有した」ことを承認にしない。各数値は単一の計算結果から、KPI・グラフ・表・HTMLへ反映する。
+
+## 3. 最初に動かす一つの業務
+
+- **現状**: {{一次資料から読み取れる現在の一連の作業}}
+- **困りごと**: {{再入力・待ち・照合・見落とし・追跡の負担}}
+- **初回体験**: {{入力 → candidate → レビュー → KPI / report → 人手承認までの1経路}}
+- **完了時の利用者**: {{最後に何を見て、どの判断をできるか}}
+- **今回やらないこと**: 実データ移行、本番公開、外部送信、権限変更、実支払い
+
+詳細なフィールド、テーブル、API、状態、画面配置は先に固定しない。
+Evidenceと業務ルールで確定すべき内容だけを `spec/BUILD-BACKLOG.md` へ登録し、作って確認しながら更新する。
+
+## 4. 変えない境界
+
+- Cowork / Foundry / AIの出力は候補。根拠のない値を補わない
+- candidate / final / approval / auditを分ける
+- Code Appsは内部UI、Foundryはアプリ内の提案、external adapterは別承認
+- KPI・バブル・傾向・表・HTMLは同じ結果データを使う
+- 個人情報、金銭、外部送信、権限変更はSPECの承認だけで実行許可にしない
+
+## 5. Evidence と後続ファイル
+
+{_file_table_header(batch_started_at, results)}
+
+- 詳細なテスト項目、fixture、実行コマンド、AC / T / E2Eは承認後に `spec/TEST-PLAN.md`
+- 実装中に変わるフィールド、API、状態、接続、UI、判断は `spec/BUILD-BACKLOG.md`
+- SPECには「何を体験するか」「どの境界を守るか」だけを残し、詳細契約を二重管理しない
+
+## 6. Preview decision
+
+- [ ] 30秒の全体図で役割と流れを理解できる
+- [ ] customer journeyが利用者の実作業を表す
+- [ ] Cowork・Code Apps・app-embedded Foundry・人手承認の役割に違和感がない
+- [ ] KPI・優先度・傾向・HTML reportを使う判断が妥当である
+- [ ] 外部送信・金銭・確定処理の境界が妥当である
+
+ユーザーが `OK / 承認` したら、`TEST-PLAN.md` と `BUILD-BACKLOG.md` を作り、
+合成fixtureで最小経路を失敗させてから初回デプロイへ進む。
+"""
 
 
 def build_business_requirements_doc(batch_started_at: str, results: list[ConversionResult]) -> str:
@@ -573,9 +702,11 @@ def main() -> int:
     args = parse_args()
     input_path = resolve_input_path(args.input)
     output_staging = resolve_output_path(args.staging, DEFAULT_STAGING_DIR)
+    spec_path = resolve_output_path(args.spec, DEFAULT_SPEC_PATH)
     docs_dir = resolve_output_path(args.docs or args.output, DEFAULT_DOCS_DIR)
     checklist_path = resolve_output_path(args.checklist, DEFAULT_CHECKLIST_PATH)
     cache_dir = checklist_path.parent
+    legacy_docs_requested = bool(args.legacy_docs or args.docs or args.output)
 
     if not input_path.exists():
         raise SystemExit(
@@ -584,10 +715,10 @@ def main() -> int:
             f" 既定入力フォルダを使う場合は `{DEFAULT_INPUT_DIR}` にファイルを配置してください。"
         )
 
-    files = discover_files(input_path, output_staging, docs_dir)
+    files = discover_files(input_path, output_staging, docs_dir, spec_path)
     if not files:
         candidates = scan_workspace_for_candidates(
-            REPOSITORY_ROOT, input_path, output_staging, docs_dir
+            REPOSITORY_ROOT, input_path, output_staging, docs_dir, spec_path
         )
         if candidates:
             candidate_list = "\n".join(
@@ -605,7 +736,8 @@ def main() -> int:
         )
 
     output_staging.mkdir(parents=True, exist_ok=True)
-    docs_dir.mkdir(parents=True, exist_ok=True)
+    if legacy_docs_requested:
+        docs_dir.mkdir(parents=True, exist_ok=True)
 
     batch_started_at = datetime.now(timezone.utc).isoformat()
     print("📄  文書は許可済みのローカル parser だけで抽出します。外部 AI へ送信しません。")
@@ -775,39 +907,54 @@ def main() -> int:
     )
     print(f"📝 wrote: {checklist_path}")
 
-    business_doc = docs_dir / "business-requirements.md"
-    functional_doc = docs_dir / "functional-requirements.md"
-    design_doc = docs_dir / "design-requirements.md"
-    test_doc = docs_dir / "test-requirements.md"
-    index_doc = docs_dir / "index.md"
-
-    doc_builders = {
-        business_doc: build_business_requirements_doc,
-        functional_doc: build_functional_requirements_doc,
-        design_doc: build_design_requirements_doc,
-        test_doc: build_test_requirements_doc,
-        index_doc: build_index_doc,
-    }
-    preserved_docs: list[Path] = []
-    for path, builder in doc_builders.items():
-        if path.exists() and not args.overwrite_doc_templates:
-            preserved_docs.append(path)
-            continue
-        write_text(path, builder(batch_started_at, results))
-        print(f"📝 wrote: {path}")
-
-    if preserved_docs:
+    if spec_path.exists() and not args.overwrite_spec:
         print(
-            "🔒 既存 docs を保護しました。staging の差分を仕様へ統合してください: "
-            + ", ".join(path.name for path in preserved_docs)
+            f"🔒 既存 SPEC を保護しました: {spec_path}. "
+            "staging の差分を preview 内容へ明示的に統合してください。"
         )
+    else:
+        write_text(spec_path, build_compact_spec_doc(batch_started_at, results))
+        print(f"📝 wrote: {spec_path}")
+
+    preserved_docs: list[Path] = []
+    if legacy_docs_requested:
+        business_doc = docs_dir / "business-requirements.md"
+        functional_doc = docs_dir / "functional-requirements.md"
+        design_doc = docs_dir / "design-requirements.md"
+        test_doc = docs_dir / "test-requirements.md"
+        index_doc = docs_dir / "index.md"
+
+        doc_builders = {
+            business_doc: build_business_requirements_doc,
+            functional_doc: build_functional_requirements_doc,
+            design_doc: build_design_requirements_doc,
+            test_doc: build_test_requirements_doc,
+            index_doc: build_index_doc,
+        }
+        for path, builder in doc_builders.items():
+            if path.exists() and not args.overwrite_doc_templates:
+                preserved_docs.append(path)
+                continue
+            write_text(path, builder(batch_started_at, results))
+            print(f"📝 wrote: {path}")
+
+        if preserved_docs:
+            print(
+                "🔒 既存 docs を保護しました。staging の差分を仕様へ統合してください: "
+                + ", ".join(path.name for path in preserved_docs)
+            )
     if processed_count == 0 and not args.overwrite_doc_templates:
-        print(f"✅ 未完了変換はありません。既存の `{docs_dir}` を参照して開発を進めてください。")
+        print(f"✅ 未完了変換はありません。既存の `{spec_path}` を preview してください。")
 
     print(f"📁 staging: {output_staging}")
-    print(f"📁 docs: {docs_dir}")
+    print(f"📄 spec preview: {spec_path}")
+    if legacy_docs_requested:
+        print(f"📁 legacy docs: {docs_dir}")
     print(f"📋 checklist: {checklist_path}")
-    print("次のステップ: staging の Evidence を機能 SPEC と受入ケースへ反映してください。")
+    print(
+        "次のステップ: spec/SPEC.md の30秒Mermaidとcustomer journeyをユーザーへpreviewしてもらい、"
+        "承認後に spec/TEST-PLAN.md と spec/BUILD-BACKLOG.md を作って実装へ進んでください。"
+    )
 
     return 0
 

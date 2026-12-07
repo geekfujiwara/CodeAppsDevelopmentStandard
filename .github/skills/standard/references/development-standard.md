@@ -1,7 +1,7 @@
-# AI ファースト開発標準
+# AI・業務システム開発標準
 
-> **Geek Fujiwara 作成** — Power Apps Code Apps・Dataverse・Copilot Studio・Azure サービスを VS Code + GitHub Copilot で AI ファーストに構築するための開発標準。
-> GitHub Copilot Agent モードとスキルベースの開発ワークフローにより、VS Code から Power Platform / Azure ソリューションを構築する実践ガイド。
+> Power Platform、Azure、Foundry、Cowork、Web / API をまたぐ業務システムを、VS Code + GitHub Copilot で AI ファーストに構築するための開発標準。
+> GitHub Copilot Agent とスキルベースのワークフローで、single SPEC → preview → 初回デプロイ → テスト → 継続改善を進める実践ガイド。
 
 > [!NOTE]
 > 推奨モデル: Claude Opus 5
@@ -25,14 +25,16 @@
 
 ## 1. 設計原則
 
-### 1.0 最小仕様・テストを先に固定する
+### 1.0 single SPEC preview とテストを先に固定する
 
 [AI 駆動開発の最小仕様・テスト標準](ai-driven-development.md) を全 Phase より優先する。
 
-- `spec/output/docs/` は全体のロールアップ、`spec/output/slices/` の 1〜3 ページ SPEC が実装単位
-- 最初の受入テストと fixture を実装前に実行し、期待どおり失敗することを確認する
+- `spec/SPEC.md` は冒頭Mermaidとcustomer journeyを中心とする短いナラティブ仕様にする
+- テスト項目・fixture・AC / T / E2E一覧は `spec/TEST-PLAN.md` へ分離する
+- 可変なフィールド、API、状態、画面・接続などの実装判断は `spec/BUILD-BACKLOG.md` へ分離する
+- ユーザー preview / `OK` 後にテスト計画と初回実装へ進む。SPECを詳細化して着手を遅らせない
 - AI 抽出、確定的照合、人手承認、外部副作用を別レイヤーにする
-- 全体設計の承認待ちではなく、最小スライスのローカル実装・デモ・テストを先行できる
+- 全体設計の完成を待たず、ナラティブで合意した最小経路を初回デプロイまで進める
 - 質問は本人しか決められない承認・実装先・外部影響に限定し、通常の設計判断ごとに再承認しない
 - 実装者とは別コンテキストの `SpecQualityReviewer` が AC ごとにレビューする
 
@@ -1549,7 +1551,7 @@ git status --ignored --short | Select-String "^!! src/"
 
 ## 8. 開発フロー全体図
 
-**最初の 1 スライスの SPEC・AC・fixture・禁止副作用が固定されたら、Dataverse の構築と同時に Code Apps・Copilot Studio のローカル実装を並行して着手する。**
+**短いSPEC・TEST-PLANのAC・fixture・禁止副作用が固定されたら、Dataverse の構築と同時に Code Apps・Copilot Studio のローカル実装を並行して着手する。**
 後段の「ユーザーに設計を提示」「承認」表現は、
 本人しか決められない外部影響・公開・本番・権限・実データだけへ限定して読み替える。
 通常の技術選択・画面構造・テスト実装は、安全な開発既定値とプロトタイプで進める。
@@ -1559,7 +1561,7 @@ git status --ignored --short | Select-String "^!! src/"
 flowchart TD
     P0["🔧 Phase 0: 事前準備\n1. make.powerapps.com > ⚙️ > セッション詳細 > 詳細コピー\n2. コピー内容をチャットに貼り付け（ENV_ID・URL・Prefix確認）\n3. ブラウザーでインタラクティブ認証（auth_helper.py）\n4. 既存ソリューション・パブリッシャー確認"]
 
-    P1["🎨 Phase 1: 最小契約\n0. 既存資料・依頼・コードから事実を抽出\n1. 1つのスライス SPEC\n2. AC / fixture / 先行テスト\n3. AI・確定処理・人手承認境界\n4. 不可逆判断だけユーザー確認\n5. 最小の構成・E2E経路"]
+    P1["🎨 Phase 1: narrative SPEC preview\n0. 既存資料・依頼・コードから事実を抽出\n1. 冒頭Mermaid + customer journey\n2. ユーザー preview / OK\n3. TEST-PLAN + BUILD-BACKLOG\n4. fixture / 先行テスト\n5. 最小の構成・E2E経路"]
 
     subgraph TA["🗄️ Track A: Dataverse サブエージェント（データ基盤オーナー）"]
       direction TB
@@ -1773,69 +1775,29 @@ Code Apps を含む構成の場合、テーブル設計と同時に以下を提�
 
 - 通常のコンポーネント選定・画面構造・テスト実装は SPEC の根拠と受入条件に従い進める
 - 本番・外部送信・実データ・権限・管理設定・高額リソースなど、承認境界を越える操作だけをまとめて確認する
-- 承認待ちの操作以外は Step 4・ローカル実装・テストを続ける
+- SPEC 未承認の段階では、fixture・実装・テスト・デプロイを始めず SPEC の preview / 修正だけを続ける
+- SPEC 承認後は、承認待ちの外部操作以外の Step 4・ローカル実装・テストを続ける
 
 > **教訓**: 設計フェーズを省略してテーブルを作成すると、リレーションシップの漏れ（カテゴリ↔レコードの Lookup 未設定）、デモデータの漏れ（コメントテーブルにデータなし）、必要なマスタテーブルの漏れ（設備マスタ未作成）が発生する。設計レビューで防止できる。
 
-#### Step 4: `spec/requirements.md` の生成（必須）
+#### Step 4: `spec/SPEC.md` の生成・承認（必須）
 
-**契約確定後に、以下の内容で `spec/requirements.md` を作成する。** 同時に対象スライスを
-`spec/output/slices/<slice>/SPEC.md`、fixture を `spec/eval/cases/`、実テストを各コードベースへ作る。
+**初回提案では短い `spec/SPEC.md` だけを作成する。** 冒頭にsubgraph付きMermaid、その直後にcustomer journeyを置き、
+最初の1経路・利用者体験・高リスク境界だけでpreviewする。
+field / API / state / screen / AC / T / E2Eの一覧をSPECへ書かない。
 
-```markdown
-# {アプリ名} 機能要件
+ユーザーが明示的に承認した後、次を作る。
 
-> 生成: {日付} | 最終更新: {日付}
+1. `spec/TEST-PLAN.md`: AC / T / E2E / fixture / command / evidence
+2. `spec/BUILD-BACKLOG.md`: 実装しながら変わるfield / API / state / UI / connector / decision
+3. `spec/eval/cases/`: 合成fixture
 
-## アプリ概要
-
-- **目的**: {ヒアリングで把握した目的}
-- **対象ユーザー**: {誰が使うか・人数}
-- **利用環境**: {社内のみ / 外部公開}
-- **連携システム**: {Teams / Outlook / 既存システム等}
-
-## 機能一覧
-
-| ID | 機能名 | 説明 | フェーズ | ステータス |
-|---|---|---|---|---|
-| F-001 | {機能名} | {説明} | Phase 6 | 🔴 未実装 |
-
-> ステータス凡例: 🔴 未実装 / 🟡 実装中 / ✅ 実装済 / ⏭️ スコープ外
-
-## 画面一覧
-
-| 画面名 | ルート | 主要コンポーネント | 関連機能 |
-|---|---|---|---|
-| {画面名} | /{path} | ListTable / FormModal | F-001 |
-
-## データモデル概要
-
-| テーブル（日本語名） | スキーマ名 | 役割 |
-|---|---|---|
-| {テーブル名} | {prefix}_{name} | {役割} |
-
-## 受け入れ基準
-
-### F-001: {機能名}
-- [ ] {受け入れ条件}
-
-## テスト要件
-
-### 正常系
-- [ ] {テストシナリオ}
-
-### 異常系
-- [ ] {エラーケース・バリデーション}
-```
-
-既存のドキュメント（Excel・仕様書等）がある場合は、`/spec-builder` で変換した内容をこのファイルに統合・補完する。
-**このファイルは進捗ロールアップとして更新し、受入条件の正は各 SPEC とテストへ置く。実装完了機能は独立レビュー後に ✅ へ変更する。**
-
-契約と fixture がある範囲で Phase 2 とローカル実装へ進む。
+既存のExcel・仕様書等は`/spec-builder`でEvidenceへ変換するが、SPECはナラティブのまま保つ。
+テストと実装の詳細は各作業ファイルへ分け、SPECの「利用者体験」と矛盾する場合だけ利用者へ提示する。
 
 ### Phase 4〜7 の設計フェーズ（各フェーズ共通原則）
 
-**AI Builder・Power Automate・Code Apps・Copilot Studio は、対象スライスの SPEC・受入条件・fixture に従い実装する。**
+**AI Builder・Power Automate・Code Apps・Copilot Studio は、SPECのcustomer journeyと、TEST-PLANの受入条件・fixtureに従い実装する。**
 通常の設計判断を工程ごとに再承認せず、本番・外部影響・権限・実データ・追加契約だけを確認する。
 
 > **依存関係に注意**: AI Builder → Power Automate → Code Apps の順で構築する。
@@ -1871,7 +1833,8 @@ Code Apps を含む構成の場合、テーブル設計と同時に以下を提�
 ### 設計フェーズ（Phase 1）
 
 - [ ] 既存資料・依頼・コードから事実 / 仮説を分離済み
-- [ ] 最初の 1〜3 ページ SPEC と `AC-*` / `T-*` / fixture がある
+- [ ] 冒頭Mermaidとcustomer journeyを持つ短いSPECをユーザーがpreview / OKした
+- [ ] 承認後に `TEST-PLAN.md` / `BUILD-BACKLOG.md` / fixtureがある
 - [ ] テストを先に実行して期待どおり失敗した
 - [ ] AI、確定処理、人手承認、禁止副作用を定義した
 - [ ] テーブル設計書を作成済み（テーブル・列・型・Choice値・リレーションシップ・デモデータ）

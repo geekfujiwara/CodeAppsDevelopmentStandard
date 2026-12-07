@@ -1,6 +1,6 @@
 # spec-builder Windows セットアップ & 実行スクリプト
 # 使い方: powershell -ExecutionPolicy Bypass -File run_windows.ps1 [引数...]
-# 既定: work/input -> work/staging + work/docs
+# 既定: spec/input -> spec/output/staging + spec/SPEC.md preview
 
 param(
     [Parameter(ValueFromRemainingArguments = $true)]

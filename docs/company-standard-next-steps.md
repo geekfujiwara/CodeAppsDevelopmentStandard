@@ -270,7 +270,7 @@ Azure DevOps / 社内Git / ローカルNAS等を使う場合は、そのホス�
 
 ## 主要ドキュメント
 
-- [Power Platform開発標準](../.github/skills/standard/references/power-platform-development-standard.md)
+- [AI・業務システム開発標準](../.github/skills/standard/references/development-standard.md)
 - [Microsoft Copilot Managed RuntimeとPower Apps Code Appsの比較](../.github/skills/architecture/references/managed-runtime-vs-code-apps.md)
 - [Dataverseガイド](../.github/skills/dataverse/references/dataverse-guide.md)
 - [Code Appsコネクタリファレンス](../.github/skills/code-apps/references/connector-reference.md)

@@ -1,6 +1,6 @@
 ---
 name: Quickstart
-description: "既知の要件を質問で止めず、標準更新・環境調査からフル構成の開発デプロイ・E2E実動作検証まで進める"
+description: "single spec/SPEC.md を preview しユーザー承認を得た後、環境調査・テスト・フル構成の開発デプロイ・E2E 検証まで進める"
 agent: agent
 ---
 
@@ -24,12 +24,16 @@ agent: agent
   業務資料の整理・変換は `spec-builder/SKILL.md` に従う。
   `architecture` で To-Be 業務・AI 改善・既存リポジトリの適切なテンプレートと選定理由を提案する。
   抽出事実・仮説・推奨を区別し、単純なリフト&シフトにしない。
-  最初の実装単位を 1〜3 ページの `SPEC.md` と `AC-*` / `T-*` に分割し、
-  正常・欠落・不一致・再実行・権限・外部障害の fixture を先に作成する。
-  テストを先に実行して失敗を確認し、AI、確定処理、人手承認、禁止副作用の境界を固定する。
+  成果物は短い `spec/SPEC.md` にし、冒頭subgraph Mermaidと直後のcustomer journeyへ
+  Cowork のデータ登録、Code Apps の監視、分析・HTML report、アプリ内Foundryの推奨、人手承認を含める。
+  日本語カードは `<br/>` で折り返し、field / API / state / test一覧をSPECへ入れない。
+  SPEC だけをユーザーへ preview し、明示的な `OK / 承認` を得るまでは fixture・テスト・実装・デプロイへ進まない。
+- SPEC 承認後: `spec/TEST-PLAN.md` と `spec/BUILD-BACKLOG.md` を作成する。
+  `AC-*` / `T-*` / `E2E-*` と正常・欠落・不一致・再実行・権限・外部障害の fixture を先にTEST-PLANへ作成し、
+  テストを先に実行して失敗を確認してから実装する。
 - 業務フローとアーキテクチャの Mermaid 図を**チャットと Markdown の両方**へ出力し、
   図は質問ポップアップ内に入れない。既知事項や通常の実装判断で AskUserQuestion を繰り返さない。
-- Step 2: 認証キャッシュで Power Platform 環境・Dataverse テーブル・publisher・solution、
+- Step 2: SPEC 承認後、認証キャッシュで Power Platform 環境・Dataverse テーブル・publisher・solution、
   必要時だけ Azure サブスクリプション・リソースグループ・AI モデル・リージョンを調べて構成を確定する。
 - Step 3: 承認済みの開発範囲でフル構成の実装・品質テスト・プレデプロイ・デプロイ・実動作検証まで行う。
   最小の縦切りを動かしてから構成を広げ、各スライスを `SpecQualityReviewer` で独立レビューする。

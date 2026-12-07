@@ -2,24 +2,18 @@
 
 ## 1. 何を作るか
 
-このスキルの出力は `spec/` 配下の構成。
+このスキルの既定出力は単一の `spec/SPEC.md` へ集約する。
 
 ```
 spec/
+├── SPEC.md                    # 冒頭Mermaid + customer journey
+├── TEST-PLAN.md               # 承認後: AC / T / E2E / fixture / evidence
+├── BUILD-BACKLOG.md           # 承認後: 可変な実装詳細・変更履歴
 ├── input/                     # 変換元ドキュメントを置く
 ├── output/
-│   ├── staging/               # ファイル単位 markdown
-│   ├── docs/                  # 案件全体のロールアップ
-│   │   ├── index.md
-│   │   ├── business-requirements.md
-│   │   ├── functional-requirements.md
-│   │   ├── design-requirements.md
-│   │   └── test-requirements.md
-│   └── slices/                # 1 実装単位 = 1 SPEC
-│       └── S01-short-name/
-│           └── SPEC.md
+│   └── staging/               # ファイル単位 markdown
 ├── eval/
-│   └── cases/                 # 正常 / 異常 / 回帰 fixture
+│   └── cases/                 # SPEC 承認後の正常 / 異常 / 回帰 fixture
 └── .cache/                    # システム内部用
     └── conversion-checklist.json
 ```
@@ -55,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File run_windows.ps1
 
 - 入力: `<repo-root>/spec/input/`
 - staging: `<repo-root>/spec/output/staging/`
-- docs: `<repo-root>/spec/output/docs/`
+- SPEC: `<repo-root>/spec/SPEC.md`
 - checklist: `<repo-root>/spec/.cache/conversion-checklist.json`
 - pending JSON: checklist と同じ `spec/.cache/` に自動配置
 
@@ -67,8 +61,14 @@ powershell -ExecutionPolicy Bypass -File run_windows.ps1
 python convert_documents.py \
   --input /absolute/path/to/input \
   --staging /absolute/path/to/staging \
-  --docs /absolute/path/to/docs \
+  --spec /absolute/path/to/spec/SPEC.md \
   --checklist /absolute/path/to/.cache/conversion-checklist.json
+```
+
+旧5文書が必要な移行案件だけ:
+
+```bash
+python convert_documents.py --legacy-docs
 ```
 
 画像:
@@ -126,7 +126,34 @@ Evidence 単位:
 - Image: `IMAGE!page-N`
 - HTML: `HTML!body`
 
-## 6. docs の構成
+## 6. single SPEC の構成
+
+`spec/SPEC.md` は preview 時点で次を持つ。
+
+Status の既定は `PREVIEW - USER APPROVAL REQUIRED` とする。
+
+1. **冒頭Mermaid**: subgraph付き、利用者・Cowork・Code Apps・Foundry・shared state・承認後adapter
+2. **日本語折返し**: カード文字は `<br/>` で明示的に折り返す
+3. **Customer journey**: Cowork登録→Code Apps確認→分析→HTML report→Foundry提案→人手承認をナラティブで説明
+4. **最初の1経路**: 初回デプロイで動く業務と完了時の利用者状態
+5. **変えない境界**: candidate / final / approval、外部副作用、権限の分離
+6. **Evidence**: sourceとstaging
+7. **Preview decision**: 短いチェックリスト
+
+Mermaidの形は少なくとも次を含む。
+
+```mermaid
+flowchart LR
+    subgraph INPUT["入力<br/>社内・社外"]
+        SOURCE["文書・業務データ"]
+    end
+```
+
+SPEC preview / ユーザーの明示的な `OK` 前に fixture・`T-*` / `E2E-*`・実装・デプロイを作らない。
+承認後は `TEST-PLAN.md` へAC・T・E2E・fixtureを置き、`BUILD-BACKLOG.md` へ可変詳細を書く。
+SPECへテスト一覧やfield / API / state tableを追記しない。
+
+## 7. 旧 docs の構成（`--legacy-docs` の互換用途）
 
 ### index.md
 - ドキュメント一覧（各 docs へのリンク・役割・主な利用者）
@@ -168,14 +195,14 @@ Evidence 単位:
 - 非機能テスト（合格基準の表 — 区分は functional の非機能要件と一致させる）
 - 要件変更履歴（理由を併記）
 
-## 7. conversion-checklist の運用
+## 8. conversion-checklist の運用
 
 - 新規ファイルが `spec/input/` に増えたらチェックリストへ追加
 - `is_completed=false` のファイルは再処理対象
 - 既存ファイルでも `source_sha256` が変わったら再処理対象
-- 全件完了時は `spec/output/docs/` を参照して開発を進める
+- 全件完了時は `spec/SPEC.md` を preview し、ユーザー承認後に開発を進める
 
-## 8. 処理ルール
+## 9. 処理ルール
 
 - 画像は必ずローカル Tesseract。実行ファイル・言語データがなければ失敗する
 - xlsx / xlsm は openpyxl で直接抽出し、pending を作らない
@@ -188,28 +215,30 @@ Evidence 単位:
 - 外部 API、クラウド OCR、Anthropic Skills へ資料を送らない
 - 推測で埋めず、情報不足は `要確認`
 - OCR / parser の失敗を placeholder や成功へ変換しない
-- 既存 docs は既定で保護する。テンプレートを上書き再生成する場合だけ
-  `--overwrite-doc-templates` を明示する
+- 既存 SPEC は既定で保護する。明示的に再生成する場合だけ `--overwrite-spec` を使う
+- 旧 docs は `--legacy-docs` 指定時だけ生成し、既存内容は `--overwrite-doc-templates` なしで保護する
 
 ライセンスと採否は
 [文書抽出ライブラリとライセンス方針](document-extraction-licenses.md) を参照する。
 
-## 9. staging → docs 統合後の開発フロー
+## 10. staging → SPEC preview 後の開発フロー
 
 staging が全件完了したら、以下の流れで開発に入る。
 
-1. **要件合意**: `business-requirements.md` の未確定事項を PO / BA と確認し、`要確認` を解消する
-2. **優先度合意**: `functional-requirements.md` の MoSCoW 優先度を PO と合意する
-3. **設計確定**: `.github/skills/architecture/SKILL.md` の判断フローで全体構成・コンポーネント選定を確定し、結果を `design-requirements.md` に転記して実装タスク分解を確定させる
-4. **テスト設計**: `test-requirements.md` の受け入れ条件を `functional-requirements.md` の機能 # と紐付ける
-5. **開発着手**: `design-requirements.md` の実装タスク表を元にタスクを割り当てる
-6. **変更管理**: 仕様変更時は各 docs の「要件変更履歴」に変更内容と理由を記録する
+1. **SPEC preview**: `spec/SPEC.md` に冒頭Mermaid、customer journey、初回1経路、承認境界をまとめる
+2. **ユーザー承認**: 明示的な `OK / 承認` を待つ。修正なら SPEC だけを更新して再 preview する
+3. **作業文書**: 承認後に `TEST-PLAN.md` と `BUILD-BACKLOG.md` を作る
+4. **受入設計**: `TEST-PLAN.md` に `AC-*`・`T-*`・`E2E-*`・fixtureを作る
+5. **テスト先行**: 最小縦切りの実装前に期待どおり失敗する
+6. **実装 / E2E**: 入力→candidate→レビュー→分析 UI→human approval→final adapter を通す
+7. **レビュー / デプロイ**: predeploy と `SpecQualityReviewer` 後だけ開発環境へデプロイする
+8. **変更管理**: 実装で変わった詳細と理由は `BUILD-BACKLOG.md` に記録する
 
-## 10. 機能スライスへ分割する
+## 11. 最初の実装経路を TEST-PLAN で定義する
 
-全体文書を完成させてから開発に入らない。
-最初の 1 経路を `spec/output/slices/S01-*/SPEC.md` へ 1〜3 ページで固定し、
-受入ケースを `spec/eval/cases/` に置き、実装前に失敗させる。
+全体文書を重厚に完成させてから開発に入らない。
+SPEC 承認後、最初の1経路の受入ケースを `TEST-PLAN.md` と `spec/eval/cases/` に置き、実装前に失敗させる。
+別ファイルの機能 SPEC は作らず、SPECはナラティブのまま保つ。
 
 - `AC-*` と `T-*` を対応付ける
 - 正常、必須欠落、不一致、再実行、権限、障害を fixture 化する
@@ -220,12 +249,14 @@ staging が全件完了したら、以下の流れで開発に入る。
 雛形:
 
 - [feature-spec-template.md](feature-spec-template.md)
+- [test-plan-template.md](test-plan-template.md)
+- [build-backlog-template.md](build-backlog-template.md)
 - [acceptance-case-template.json](acceptance-case-template.json)
 - [AI 駆動開発標準](../../standard/references/ai-driven-development.md)
 
-## 11. 備考
+## 12. 備考
 
-`convert_documents.py` は `spec/output/staging/`・`spec/output/docs/` の土台作成と
+`convert_documents.py` は `spec/output/staging/`・`spec/SPEC.md` の preview 土台作成と
 `spec/.cache/conversion-checklist.json` の更新を担当する。
 現在の抽出は同期的に完了し、pending manifest は作らない。
-`spec/output/docs/` は抽出 Evidence から明示的に更新する。
+`spec/SPEC.md` は抽出 Evidence から明示的に更新する。

@@ -179,7 +179,7 @@ triggers:                      # スキル発動条件キーワード（必須�
 | スキル | 説明 |
 |--------|------|
 | [ai-builder](ai-builder/SKILL.md) | AI Builder の AI プロンプトを作成し、エージェントのツールとして組み込む。 |
-| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、根拠付き事実・1ページ機能SPEC・受入fixture・実行可能テストの契約を作成する。xlsx はセル座標付きで直接抽出する。 |
+| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、冒頭Mermaid + customer journey中心の短い `spec/SPEC.md` を作る。承認後は `TEST-PLAN.md` / `BUILD-BACKLOG.md` へテスト・可変詳細を分離する。xlsx はセル座標付きで直接抽出する。 |
 | [realtime-speech](realtime-speech/SKILL.md) | Code Apps などのブラウザ アプリで、Azure AI Speech のストリーミング文字起こしと録音を実装する。短期トークンは Managed Identity の Function からカスタム コネクタ経由で受け取り、CSP・iframe・メインスレッドの制約に合わせた音声経路と 3 段階の検証を提供する。 |
 
 ## 推奨開発フロー
@@ -191,10 +191,10 @@ Dataverse に移行して Code Apps を開発する。通常は環境・DLP / AC
 
 Phase 1（設計）承認後は、Dataverse 構築と同時に Code Apps・Copilot Studio の開発も並行して着手する。
 VS Code では 3 トラックをサブエージェントに割り当てて並行実行する（同期点・オーケストレーションは
-[standard §8「開発フロー全体図」](standard/references/power-platform-development-standard.md#8-開発フロー全体図) を参照）。
+[standard §8「開発フロー全体図」](standard/references/development-standard.md#8-開発フロー全体図) を参照）。
 
 ```
-0. spec-builder   → 既存資料を根拠付き事実と最小機能SPECへ変換し、受入テストを先に固定（必要時）
+0. spec-builder   → 既存資料を根拠付き事実、冒頭Mermaid + customer journeyの短いSPECへ変換。承認後にTEST-PLAN / BUILD-BACKLOGを作る
 1. architecture       → 全体設計・コンポーネント選定
 2. standard           → 共通基盤の確認（.env・認証）
    admin（分岐のみ）   → 明示的なチェック依頼時・障害時だけ。委任権限を確認し最小診断・復旧

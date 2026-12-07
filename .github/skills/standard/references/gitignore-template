@@ -5,12 +5,18 @@ package-lock.json
 # Copilot memories (session/user notes)
 memories/
 
-# spec-builder default workspace
-work/input/*
-!work/input/.gitkeep
-work/staging/
-work/docs/
-work/conversion-checklist.json
+# spec-builder private source and extraction cache
+/spec/input/
+/spec/output/staging/
+/spec/.cache/
+/spec/output/docs/
+
+# spec/SPEC.md, spec/TEST-PLAN.md, and spec/BUILD-BACKLOG.md can be tracked in a private
+# repository. If they contain customer confidential data or the repository is public,
+# add all three paths before generation.
+# /spec/SPEC.md
+# /spec/TEST-PLAN.md
+# /spec/BUILD-BACKLOG.md
 
 # Build output
 dist/

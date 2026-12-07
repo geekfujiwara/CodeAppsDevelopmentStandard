@@ -20,6 +20,7 @@
 | **外部ポータル + データ操作** | Power Pages + Dataverse + Power Automate            | 顧客向けポータル、パートナーサイト、公開フォーム |
 | **フルスタック**        | Dataverse + Code Apps + Power Automate + Copilot Studio  | 業務アプリ + 自動化 + AI アシスタント |
 | **文書抽出 + 確定検証 + 人手承認** | AI 抽出 / 分類 → schema・業務照合 → 候補保存 → 人手確認 → 確定的書き込み | FAX / Excel / PDF / メールから仕入・納品・請求の下書きを作り、誤りや外部送信を止める |
+| **Cowork 運用 + 分析 UI** | Microsoft Dataverse plugin → candidate 登録・レビュー・分析 → Render UI の KPI / bubble / trend → HTML report | 社内 / 社外システムを同じ業務状態から登録・照会・優先付け・傾向分析（→ [パターン E2](#パターン-e2-cowork-によるデータ登録レビュー分析)） |
 
 ## 1. 統合アーキテクチャパターン集
 
@@ -95,6 +96,48 @@
 ```
 
 **使うスキル**: 全フェーズスキルを順番に適用
+
+### パターン E2: Cowork によるデータ登録・レビュー・分析
+
+```mermaid
+flowchart LR
+    USER["利用者"]
+    COWORK["Cowork Skills<br>standard Dataverse plugin"]
+    APP["Code Apps / Web"]
+    DV["Dataverse<br>candidate / final / audit"]
+    RESULT["one results object"]
+    KPI["KPI cards"]
+    BUBBLE["priority bubble chart"]
+    TREND["trend analysis"]
+    HTML["script-free HTML report"]
+    APPROVE{{"human approval"}}
+    ADAPTER["deterministic adapter"]
+    EXT["社内 / 社外システム"]
+
+    USER --> COWORK
+    COWORK <--> DV
+    APP <--> DV
+    COWORK --> RESULT
+    RESULT --> KPI
+    RESULT --> BUBBLE
+    RESULT --> TREND
+    RESULT --> HTML
+    KPI --> APPROVE
+    BUBBLE --> APPROVE
+    TREND --> APPROVE
+    APPROVE -->|approved| ADAPTER --> EXT
+```
+
+**最小要件**
+
+1. 登録は candidate として保存し、final / external write は人手承認後
+2. レビューは Evidence、差分、欠落、不一致、抽出条件を同じ結果へ添付
+3. KPI カード、バブル優先付け、傾向分析を基本表示とし、不要なら SPEC に `N/A` 理由
+4. 表、カード、グラフ、HTML は単一の計算結果から作り、数値・単位を同値検証
+5. Microsoft 標準 Dataverse プラグインが要件を満たすなら custom MCP を作らず、満たさない範囲だけ承認済み既存 MCP を追加
+6. Cowork が利用不可なら Code Apps 内 UI または Copilot Studio v2 へフォールバックし、理由と機能差を SPEC に記録
+
+**使うスキル**: `architecture` → `cowork` → `dataverse` → `code-apps`
 
 ### パターン F: Dataverse トリガー駆動 Agentflow（Copilot Studio v2 ワークフロー + エージェント ノード）
 
@@ -342,7 +385,7 @@ flowchart TB
 
 ### 6. 最初の縦切りと受入
 
-- SPEC: `{spec/output/slices/.../SPEC.md}`
+- SPEC: `{spec/SPEC.md}`
 - E2E: `{入力から表示 / 保存までの1経路}`
 - AI候補: `{AIが作る値}`
 - 確定処理: `{schema・照合・冪等性}`
@@ -350,9 +393,9 @@ flowchart TB
 - 禁止副作用: `{承認前に行わないこと}`
 - `AC-*` / `T-*`: `{テスト対応}`
 
-### 7. 構築フェーズ（設計承認後は並行トラックで実行）
+### 7. 構築フェーズ（SPEC preview 承認後は並行トラックで実行）
 
-Phase 1（設計）承認後は、Dataverse 構築と同時に Code Apps・Copilot Studio の開発も着手する。
+Phase 1（SPEC preview 承認と失敗する受入テスト）後は、Dataverse 構築と同時に Code Apps・Cowork skill の開発も着手する。
 VS Code では 3 トラックをサブエージェントに割り当てて並行実行する。
 
 - **Track A: Dataverse（データ基盤オーナー）**
@@ -369,7 +412,7 @@ VS Code では 3 トラックをサブエージェントに割り当てて並行
   - 同期後: ナレッジ／MCP／ツール追加（★同期①/②: Phase 2・Phase 5 完了後）→ エージェント公開
 
 同期点とサブエージェントのオーケストレーション詳細は
-[開発フロー全体図（standard §8）](../../standard/references/power-platform-development-standard.md#8-開発フロー全体図) を参照。
+[開発フロー全体図（standard §8）](../../standard/references/development-standard.md#8-開発フロー全体図) を参照。
 
 この設計で進めてよいですか？
 ```

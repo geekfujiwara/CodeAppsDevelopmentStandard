@@ -333,7 +333,7 @@ python scripts/set_model.py apply --expected-hash <承認したSHA-256>
 > - **★同期①（テーブル作成完了後）** — Dataverse をソースにするナレッジ／MCP の追加（Step 9）。
 > - **★同期②（フロー作成完了後）** — Power Automate フローをツール化する連携。
 >
-> 全体のトラック分割・オーケストレーションは [standard §8「開発フロー全体図」](../standard/references/power-platform-development-standard.md#8-開発フロー全体図) を参照。
+> 全体のトラック分割・オーケストレーションは [standard §8「開発フロー全体図」](../standard/references/development-standard.md#8-開発フロー全体図) を参照。
 
 高レベルの手順:
 

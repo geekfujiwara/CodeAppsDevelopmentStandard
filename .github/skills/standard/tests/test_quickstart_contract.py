@@ -36,8 +36,9 @@ class QuickstartContractTests(unittest.TestCase):
             "setup_environment.py --profile", "setup_environment.py --auth-only",
             "publishers", "solutions", "PUBLISHER_PREFIX",
             "spec-builder/SKILL.md", "ワークスペース名", "architecture/SKILL.md",
-            "business-requirements.md", "design-requirements.md",
-            "Mermaid コードブロック", "チャットと Markdown の両方",
+            "spec/SPEC.md", "preview", "OK / 承認", "Cowork",
+            "customer journey", "TEST-PLAN.md", "BUILD-BACKLOG.md",
+            "subgraph", "<br/>", "チャットと Markdown の両方",
             "仮説", "To-Be", "AI 改善", "AskUserQuestion", "organize_input.py",
             "scaffold_from_template.py", "フル構成", "実動作検証",
         ):
@@ -127,7 +128,8 @@ class QuickstartContractTests(unittest.TestCase):
         for requirement in (
             "spec/input/", "organize_input.py", "spec-builder/SKILL.md", "architecture/SKILL.md",
             "templates/", "scaffold.json", "チャットと Markdown の両方",
-            "図を質問欄へ入れない", "返答を待たず Step 2",
+            "customer journey", "TEST-PLAN.md", "BUILD-BACKLOG.md",
+            "図を質問欄へ入れない", "ユーザーの preview", "明示的な `OK / 承認`",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, design)
@@ -176,6 +178,21 @@ class QuickstartContractTests(unittest.TestCase):
                     self.assertIn(requirement, text)
         azure = (ROOT / ".github/skills/azure-infra/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("実装先と課金上限", azure)
+
+    def test_spec_preview_is_the_only_gate_before_tests_and_deployment(self):
+        workflow = (STANDARD / "references/quickstart.md").read_text(encoding="utf-8")
+        design = workflow.split("## Step 1:", 1)[1].split("## Step 2:", 1)[0]
+        after_approval = workflow.split("## Step 2:", 1)[1]
+        self.assertIn("spec/SPEC.md", design)
+        self.assertIn("fixture・テスト・実装・デプロイへ進まない", design)
+        self.assertIn("明示的な `OK / 承認`", design)
+        self.assertIn("TEST-PLAN.md", after_approval)
+        self.assertIn("BUILD-BACKLOG.md", after_approval)
+        self.assertLess(
+            workflow.index("ユーザーの明示的な `OK / 承認`"),
+            workflow.index("## Step 2:"),
+        )
+        self.assertNotIn("spec/output/slices/", design)
 
     def test_cost_contract_preserves_explicit_limits_and_security_boundaries(self):
         text = (STANDARD / "SKILL.md").read_text(encoding="utf-8")
