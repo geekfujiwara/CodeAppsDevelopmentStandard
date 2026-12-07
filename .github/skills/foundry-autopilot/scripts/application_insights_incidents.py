@@ -472,11 +472,9 @@ def publish_issue(
                     "pr", "list", "--repo", repo, "--state", "open",
                     "--search", f"{incident['id']} in:title",
                     "--limit", "1", "--json", "number,url",
-                ],
-                check=False,
+                ]
             )
-            if search.returncode == 0:
-                open_prs = json.loads(search.stdout or "[]")
+            open_prs = json.loads(search.stdout or "[]")
         plan["issue"] = {
             "number": issue["number"],
             "url": issue["url"],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -318,6 +319,49 @@ class ApplicationInsightsIncidentTests(unittest.TestCase):
                     plan, "owner/repo", directory, execute=True
                 )
         self.assertFalse(published["remediationRequired"])
+
+    def test_open_issue_stops_when_pull_request_lookup_fails(self):
+        plan = MODULE.detect_incidents(
+            query([[
+                "2026-12-07T06:14:35Z",
+                "",
+                "",
+                "",
+                "",
+                "Feedback write failed",
+                3,
+                "AppTraces",
+            ]]),
+            self.policy,
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            MODULE.materialize(plan, self.policy, directory)
+
+            def fake_gh(args, **_kwargs):
+                if args[:2] == ["issue", "list"]:
+                    return type("Result", (), {
+                        "stdout": json.dumps([{
+                            "number": 2,
+                            "url": "https://example.test/issues/2",
+                            "state": "OPEN",
+                        }]),
+                        "returncode": 0,
+                    })()
+                if args[:2] == ["pr", "list"]:
+                    raise subprocess.CalledProcessError(
+                        1, ["gh", *args]
+                    )
+                return type("Result", (), {
+                    "stdout": "",
+                    "returncode": 0,
+                })()
+
+            with patch.object(MODULE, "gh", side_effect=fake_gh):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    MODULE.publish_issue(
+                        plan, "owner/repo", directory, execute=True
+                    )
 
 
 if __name__ == "__main__":
