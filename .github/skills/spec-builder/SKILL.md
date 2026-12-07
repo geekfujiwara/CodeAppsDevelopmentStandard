@@ -1,11 +1,10 @@
 ---
 name: spec-builder
-description: "office ドキュメント・画像などの一次情報から、anthropics/skills（markdown 化）と agent-ocr（画像OCR）を使って /spec/output/docs に統合された要件定義書一式（仕様書）を作成する。"
+description: "office ドキュメント・画像などの一次情報から、markdown と agent-ocr を使って /spec/output/docs に統合された要件定義書一式（仕様書）を作成する。"
 category: ai
 argument-hint: "[省略可: /path/to/specs — 省略時は spec/input/ を使用]"
 user-invocable: true
 triggers:
-  - "anthropics/skills"
   - "仕様書作成"
   - "仕様書変換"
   - "仕様書を markdown にしたい"
@@ -19,7 +18,7 @@ triggers:
 
 # 仕様書作成スキル（一次情報 → 要件定義書）
 
-office ドキュメント（PDF / PowerPoint / Excel / Word など）は **anthropics/skills** で読み取り、  
+office ドキュメント（PDF / PowerPoint / Excel / Word など）は **skills** で読み取り、  
 画像ファイル（PNG/JPG 等）は **agent-ocr** で OCR する。
 
 ## フォルダ構造
@@ -84,7 +83,7 @@ architecture の提案先行モードへ進む。白紙の業務ヒアリング�
                                                           ▼
                                               [spec/output/staging/]
                                                           │
-                                                 (Claude が統合)
+                                                 (統合)
                                                           │
                                               [spec/output/docs/]
                                          ├── index.md
@@ -101,7 +100,7 @@ architecture の提案先行モードへ進む。白紙の業務ヒアリング�
 2. 各ファイルの staging ファイルを `spec/output/staging/` に作成する
    - ファイル名は `元のファイル名.元の拡張子.MD`（例: `要件定義.docx.MD`）
 3. 画像ファイルは `spec/.cache/pending_ocr.json` に記録し、agent-ocr で後続処理する
-4. 画像以外の文書は `spec/.cache/pending_skills.json` に記録し、anthropics/skills で後続処理する
+4. 画像以外の文書は `spec/.cache/pending_skills.json` に記録し、skills で後続処理する
 5. `spec/output/docs/` に以下 5 つを作成する
    - `index.md`（ドキュメント一覧・開発利用フロー）
    - `business-requirements.md`
