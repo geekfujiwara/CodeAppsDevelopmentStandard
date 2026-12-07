@@ -471,6 +471,9 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     for script in alm_scripts.glob("*.py"):
         shutil.copy2(script, destination / script.name)
+    incident_script = skill_root / "scripts" / "application_insights_incidents.py"
+    if incident_script.is_file():
+        shutil.copy2(incident_script, destination / incident_script.name)
 
     alm_config_example = alm_root / "alm.config.example.json"
     alm_config_target = target / "alm.config.json"
@@ -526,6 +529,21 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
             "      - name: Run the sanitization gate\n"
             "        run: python scripts/review_sanitization.py\n",
             encoding="utf-8", newline="\n",
+        )
+
+    incident_root = skill_root / "templates" / "incident-automation"
+    incident_workflow = incident_root / "app-insights-incidents.yml"
+    if incident_workflow.is_file():
+        shutil.copy2(
+            incident_workflow,
+            workflow_dir / "app-insights-incidents.yml",
+        )
+    incident_policy = incident_root / "app-insights-incident-policy.json"
+    github_dir = target / ".github"
+    if incident_policy.is_file():
+        shutil.copy2(
+            incident_policy,
+            github_dir / "app-insights-incident-policy.json",
         )
 
 
@@ -1154,7 +1172,12 @@ def write_deploy_script(
 def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, object]) -> None:
     destination = plan.target / "scripts"
     destination.mkdir(exist_ok=True)
-    for name in ("run_first_stage.py", "test_first_stage.py", "audit_existing_autopilot.py"):
+    for name in (
+        "run_first_stage.py",
+        "test_first_stage.py",
+        "audit_existing_autopilot.py",
+        "application_insights_incidents.py",
+    ):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
     (plan.target / "first-stage.local.json").write_text(
         json.dumps({"skillRoot": str(skill_root.resolve())}, indent=2) + "\n", encoding="utf-8"
@@ -1178,7 +1201,7 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     )
     ignore_file = plan.target / ".gitignore"
     content = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
-    entries = (".env", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
+    entries = (".env", ".agent/", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
                "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
                "regression/existing-autopilot-backups/")
@@ -1456,6 +1479,18 @@ def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
     paths.append(plan.target / "regression" / "first-stage.json")
     paths.append(plan.target / "regression" / "scenarios.json")
     paths.append(plan.target / "regression" / "foundry-autopilot-capability-manifest.json")
+    if plan.implementation_mode == "full":
+        paths.append(
+            plan.target
+            / ".github"
+            / "workflows"
+            / "app-insights-incidents.yml"
+        )
+        paths.append(
+            plan.target
+            / ".github"
+            / "app-insights-incident-policy.json"
+        )
     return paths
 
 

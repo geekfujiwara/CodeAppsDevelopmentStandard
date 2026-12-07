@@ -313,9 +313,9 @@ Requests の Type と Agents for your team からの hire を確認済みのテ�
    | 手順 | スクリプト | 無いと |
    |---|---|---|
    | 委任スコープ（Graph: `User.Read Chat.Read ChatMessage.Send Files.Read.All Files.ReadWrite` / Dataverse: `mcp.tools user_impersonation`） | `grant_agent_graph_scopes.py` | リアクションが付かない・貼り付け画像が読めない・Dataverse MCP が 401 |
+   | 評価Hubの9テーブル、列、master行 | `setup_evaluation_dataverse.py` | 後続のDataverse privilegeを作れず、Feedback schemaも無い |
    | agent user を Dataverse へ、MCP クライアント登録、ロール | `connect_agent_dataverse.py` | Dataverse の検索が使えない |
    | コンテナの ID に評価ハブのアプリケーション ユーザー | `setup_agent_dataverse_user.py` | 会話ターン・スキル・回帰テストがハブに届かない |
-   | ハブのマスター行 | `setup_evaluation_dataverse.py` | ハブの一覧・組織図に出ない |
    | 顔写真（`assets/profile.png`） | `set_agent_user_photo.py` | 既定のアイコンのまま |
 
    - Dataverse のロールは既定で読み取り専用（`DATAVERSE_READ_PREFIX`、既定は `PUBLISHER_PREFIX`）。所有者が広い権限を決めたときだけ

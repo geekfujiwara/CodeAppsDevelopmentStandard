@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -14,9 +15,25 @@ from pydantic import BaseModel, Field
 
 from .dataverse import Dataverse, odata_literal
 
+logger = logging.getLogger(__name__)
+
 TOOL_NAME = "record_feedback"
-_PURPOSES = {"新機能提案": 2}
-_CATEGORIES = {"Teamsチャット": 3}
+_PURPOSES = {
+    "改善要望": 1,
+    "新機能提案": 2,
+    "不具合報告": 3,
+    "使い方の相談": 4,
+    "その他": 5,
+}
+_CATEGORIES = {
+    "メール対応": 1,
+    "予定調整": 2,
+    "Teamsチャット": 3,
+    "資料作成": 4,
+    "Web検索": 5,
+    "Dataverse照会": 6,
+    "その他": 7,
+}
 
 
 class FeedbackParams(BaseModel):
@@ -26,8 +43,22 @@ class FeedbackParams(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     summary: str = Field(min_length=1, max_length=1_000)
     requirements: str = Field(min_length=1, max_length=2_000)
-    purpose: str = "新機能提案"
-    category: str = "Teamsチャット"
+    purpose: Literal[
+        "改善要望",
+        "新機能提案",
+        "不具合報告",
+        "使い方の相談",
+        "その他",
+    ] = "新機能提案"
+    category: Literal[
+        "メール対応",
+        "予定調整",
+        "Teamsチャット",
+        "資料作成",
+        "Web検索",
+        "Dataverse照会",
+        "その他",
+    ] = "Teamsチャット"
 
 
 def verified_requester(
@@ -58,9 +89,21 @@ def feedback_row_id(params: "FeedbackParams", requester_email: str) -> str:
     return str(uuid5(NAMESPACE_URL, identity))
 
 
+def feedback_error_code(error: BaseException) -> str:
+    if isinstance(error, httpx.HTTPStatusError) and error.response is not None:
+        return f"http-{error.response.status_code}"
+    if isinstance(error, ValueError) and "Dataverse choice" in str(error):
+        return "dataverse-choice-mismatch"
+    return type(error).__name__
+
+
 def parse_feedback(message: str) -> FeedbackParams | None:
     marker = re.search(r"\baccept-[0-9a-f]{32}-feedback-intake\b", message)
-    if not re.search(r"承認済み|承認します|approved", message, re.I):
+    if not re.search(
+        r"承認(?:済み|します|しています|してます|しました)|approved",
+        message,
+        re.I,
+    ):
         return None
 
     def quoted(label: str) -> str | None:
@@ -77,8 +120,32 @@ def parse_feedback(message: str) -> FeedbackParams | None:
         title=title,
         summary=summary,
         requirements=requirements,
-        purpose="新機能提案",
-        category="Teamsチャット",
+        purpose=(
+            next(
+                (
+                    value
+                    for value in _PURPOSES
+                    if re.search(
+                        rf"目的(?:は|:|：)?\s*{re.escape(value)}",
+                        message,
+                    )
+                ),
+                "新機能提案",
+            )
+        ),
+        category=(
+            next(
+                (
+                    value
+                    for value in _CATEGORIES
+                    if re.search(
+                        rf"カテゴリ(?:は|:|：)?\s*{re.escape(value)}",
+                        message,
+                    )
+                ),
+                "Teamsチャット",
+            )
+        ),
     )
 
 
@@ -88,7 +155,9 @@ async def record_feedback(
     if not re.fullmatch(r"[a-z][a-z0-9_]*", prefix):
         raise ValueError("The Dataverse publisher prefix is invalid.")
     if params.purpose not in _PURPOSES or params.category not in _CATEGORIES:
-        raise ValueError("The feedback purpose or category is not supported.")
+        raise ValueError(
+            "The feedback purpose or category is not a Dataverse choice value."
+        )
     if not requester_email.strip():
         raise ValueError("The authenticated requester email is required for feedback intake.")
     entity_set = f"{prefix}_aiteammatefeedbacks"
@@ -204,6 +273,11 @@ def build_feedback_tool(
             )
             return f"Recorded one feedback row after approval: {result['title']}."
         except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
+            logger.warning(
+                "Feedback write failed: marker=%s code=%s",
+                params.marker or "(normal)",
+                feedback_error_code(error),
+            )
             return ToolResult(
                 text_result_for_llm="The approved feedback could not be created and read back.",
                 result_type="failure",

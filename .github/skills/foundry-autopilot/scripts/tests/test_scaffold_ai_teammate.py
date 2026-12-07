@@ -567,10 +567,28 @@ class AlmScaffoldTests(unittest.TestCase):
             self.assertTrue((target / "alm.config.json").is_file())
             self.assertTrue((target / ".githooks" / "pre-commit").is_file())
             self.assertTrue((target / ".github" / "workflows" / "review.yml").is_file())
+            self.assertTrue(
+                (
+                    target
+                    / ".github"
+                    / "workflows"
+                    / "app-insights-incidents.yml"
+                ).is_file()
+            )
+            self.assertTrue(
+                (
+                    target
+                    / ".github"
+                    / "app-insights-incident-policy.json"
+                ).is_file()
+            )
             # Scripts land flat in scripts/ (not scripts/alm/): that is where their own
             # `from alm_config import load_config` and the workflow below expect to find them.
             self.assertTrue((target / "scripts" / "review_sanitization.py").is_file())
             self.assertTrue((target / "scripts" / "alm_config.py").is_file())
+            self.assertTrue(
+                (target / "scripts" / "application_insights_incidents.py").is_file()
+            )
 
     def test_workflow_only_calls_review_sanitization_not_the_nonexistent_sanitize_check_flag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

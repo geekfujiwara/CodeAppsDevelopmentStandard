@@ -1,0 +1,301 @@
+# Detect, sanitize, triage and repair Application Insights incidents without publishing raw telemetry.
+name: Application Insights incident remediation
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect sanitized incident
+    if: ${{ vars.APP_INSIGHTS_INCIDENT_AUTOMATION == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    outputs:
+      has_incident: ${{ steps.detect.outputs.has_incident }}
+      remediation_required: ${{ steps.publish.outputs.remediation_required }}
+    steps:
+      - name: Check out trusted automation code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Azure login with workload identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Query Application Insights
+        env:
+          COMPONENT_ID: ${{ secrets.APP_INSIGHTS_COMPONENT_ID }}
+          WORKSPACE_ID: ${{ secrets.LOG_ANALYTICS_WORKSPACE_ID }}
+          LOOKBACK_MINUTES: ${{ vars.APP_INSIGHTS_LOOKBACK_MINUTES || '120' }}
+        run: |
+          set -euo pipefail
+          test -n "$COMPONENT_ID"
+          test -n "$WORKSPACE_ID"
+          if [ -f .github/skills/foundry-autopilot/scripts/application_insights_incidents.py ]; then
+            script=.github/skills/foundry-autopilot/scripts/application_insights_incidents.py
+          else
+            script=scripts/application_insights_incidents.py
+          fi
+          python "$script" validate-monitoring \
+            --component-id "$COMPONENT_ID" \
+            --workspace-id "$WORKSPACE_ID" \
+            --lookback-minutes "$LOOKBACK_MINUTES"
+          mkdir -p .agent
+          workspace_guid="$(
+            az rest --method GET \
+              --url "https://management.azure.com${WORKSPACE_ID}?api-version=2022-10-01" \
+              --query properties.customerId -o tsv
+          )"
+          export QUERY="$(
+            cat <<'KQL'
+          union withsource=Signal AppExceptions, AppTraces
+          | where TimeGenerated > ago(${LOOKBACK_MINUTES}m)
+          | where _ResourceId =~ '${COMPONENT_ID}'
+          | where Signal == "AppExceptions" or SeverityLevel >= 2
+          | project TimeGenerated, Signal,
+              ProblemId=column_ifexists("ProblemId", ""),
+              OuterType=column_ifexists("OuterType", ""),
+              ExceptionType=column_ifexists("ExceptionType", ""),
+              OuterMessage=column_ifexists("OuterMessage", ""),
+              Message=column_ifexists("Message", ""),
+              SeverityLevel=column_ifexists("SeverityLevel", ""),
+              OperationId=column_ifexists("OperationId", "")
+          | order by TimeGenerated desc
+          | take 1000
+          KQL
+          )"
+          QUERY="$(printf '%s' "$QUERY" | sed \
+            -e "s/\${LOOKBACK_MINUTES}/$LOOKBACK_MINUTES/g" \
+            -e "s|\${COMPONENT_ID}|$COMPONENT_ID|g")"
+          jq -n --arg query "$QUERY" '{query:$query}' > .agent/query.json
+          az rest --method POST \
+            --url "https://api.loganalytics.io/v1/workspaces/${workspace_guid}/query" \
+            --resource https://api.loganalytics.io \
+            --headers Content-Type=application/json \
+            --body @.agent/query.json \
+            > .agent/raw-incidents.json
+
+      - name: Sanitize and classify the incident
+        id: detect
+        run: |
+          set -euo pipefail
+          if [ -f .github/skills/foundry-autopilot/scripts/application_insights_incidents.py ]; then
+            script=.github/skills/foundry-autopilot/scripts/application_insights_incidents.py
+          else
+            script=scripts/application_insights_incidents.py
+          fi
+          python "$script" detect \
+            --input .agent/raw-incidents.json \
+            --policy .github/app-insights-incident-policy.json \
+            --output .agent/incident-plan.json
+          status="$(python -c 'import json; print(json.load(open(".agent/incident-plan.json"))["status"])')"
+          if [ "$status" = ready ]; then
+            python "$script" materialize \
+              --plan .agent/incident-plan.json \
+              --policy .github/app-insights-incident-policy.json \
+              --output-dir .agent/materialized
+          fi
+          echo "has_incident=$([ "$status" = ready ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          rm -f .agent/raw-incidents.json .agent/query.json
+
+      - name: Publish or reuse the sanitized issue
+        id: publish
+        if: ${{ steps.detect.outputs.has_incident == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f .github/skills/foundry-autopilot/scripts/application_insights_incidents.py ]; then
+            script=.github/skills/foundry-autopilot/scripts/application_insights_incidents.py
+          else
+            script=scripts/application_insights_incidents.py
+          fi
+          python "$script" publish-issue \
+            --plan .agent/incident-plan.json \
+            --output .agent/incident-plan.json \
+            --materialized .agent/materialized \
+            --repo "$GITHUB_REPOSITORY" \
+            --execute
+          required="$(
+            python -c 'import json; print(str(json.load(open(".agent/incident-plan.json")).get("remediationRequired", False)).lower())'
+          )"
+          echo "remediation_required=$required" >> "$GITHUB_OUTPUT"
+
+      - name: Upload only the sanitized incident plan
+        if: ${{ steps.detect.outputs.has_incident == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-insights-incident
+          path: .agent/
+          include-hidden-files: true
+          retention-days: 7
+
+  remediate:
+    name: Create verified repair PR
+    needs: detect
+    if: ${{ needs.detect.outputs.remediation_required == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COPILOT_CLI_TOKEN: ${{ secrets.COPILOT_CLI_TOKEN }}
+      COPILOT_CLI_VERSION: ${{ vars.COPILOT_CLI_VERSION || 'latest' }}
+    steps:
+      - name: Check out the approved base revision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the sanitized incident plan
+        uses: actions/download-artifact@v4
+        with:
+          name: app-insights-incident
+          path: .agent/
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Select the incident automation script
+        id: select
+        run: |
+          if [ -f .github/skills/foundry-autopilot/scripts/application_insights_incidents.py ]; then
+            source=.github/skills/foundry-autopilot/scripts/application_insights_incidents.py
+          else
+            source=scripts/application_insights_incidents.py
+          fi
+          mkdir -p .agent/trusted
+          cp "$source" .agent/trusted/application_insights_incidents.py
+          cp .github/app-insights-incident-policy.json .agent/trusted/policy.json
+          cp .agent/incident-plan.json .agent/trusted/plan.json
+          cp -R .agent/materialized .agent/trusted/materialized
+          echo "script=.agent/trusted/application_insights_incidents.py" >> "$GITHUB_OUTPUT"
+          echo "policy=.agent/trusted/policy.json" >> "$GITHUB_OUTPUT"
+
+      - name: Create an isolated repair branch
+        id: branch
+        run: |
+          incident="$(
+            python -c 'import json; print(json.load(open(".agent/incident-plan.json"))["incidents"][0]["id"])'
+          )"
+          branch="agent/app-insights-${incident}-${GITHUB_RUN_ID}"
+          git switch -c "$branch"
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node for the Copilot CLI
+        if: ${{ env.COPILOT_CLI_TOKEN != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Implement a constrained repair
+        if: ${{ env.COPILOT_CLI_TOKEN != '' }}
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.COPILOT_CLI_TOKEN }}
+        run: |
+          npm install --global "@github/copilot@${COPILOT_CLI_VERSION}"
+          copilot \
+            --prompt "$(cat .agent/trusted/materialized/implementation-prompt.md)" \
+            --no-ask-user \
+            --silent \
+            --allow-all-paths \
+            --allow-tool write
+
+      - name: Add a draft incident record when no repair agent is available
+        if: ${{ env.COPILOT_CLI_TOKEN == '' }}
+        run: |
+          incident="$(
+            python -c 'import json; print(json.load(open(".agent/incident-plan.json"))["incidents"][0]["id"])'
+          )"
+          mkdir -p .github/incidents
+          cp .agent/trusted/materialized/incident.md ".github/incidents/${incident}.md"
+
+      - name: Validate the current repository
+        id: validate
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -d .github/skills/foundry-autopilot/scripts/tests ]; then
+            for test in .github/skills/foundry-autopilot/scripts/tests/test_*.py; do
+              python "$test"
+            done
+            python .github/skills/update-skills/scripts/validate_skill.py --all
+          else
+            python -m compileall -q scripts src
+            if [ -f scripts/run_regression_tests.py ]; then
+              python scripts/run_regression_tests.py --check
+            fi
+          fi
+
+      - name: Commit the repair for patch validation
+        run: |
+          git config user.name "app-insights-incident[bot]"
+          git config user.email "app-insights-incident[bot]@users.noreply.github.com"
+          git add --all -- ':!.agent'
+          if git diff --cached --quiet; then
+            mkdir -p .github/incidents
+            cp .agent/trusted/materialized/incident.md \
+              ".github/incidents/$(python -c 'import json; print(json.load(open(".agent/incident-plan.json"))["incidents"][0]["id"])').md"
+            git add .github/incidents
+          fi
+          git commit -m "fix: remediate Application Insights incident"
+
+      - name: Validate patch scope and line limits
+        run: |
+          tests_passed=()
+          if [ "${{ steps.validate.outcome }}" = "success" ]; then
+            tests_passed=(--tests-passed)
+          fi
+          python "${{ steps.select.outputs.script }}" validate-diff \
+            --plan .agent/trusted/plan.json \
+            --policy "${{ steps.select.outputs.policy }}" \
+            --base origin/main \
+            "${tests_passed[@]}" \
+            --output .agent/validation.json
+
+      - name: Push the repair branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:${{ steps.branch.outputs.name }}"
+
+      - name: Create PR, request review, or queue verified auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python "${{ steps.select.outputs.script }}" publish-pr \
+            --plan .agent/trusted/plan.json \
+            --policy "${{ steps.select.outputs.policy }}" \
+            --validation .agent/validation.json \
+            --materialized .agent/trusted/materialized \
+            --output .agent/incident-plan.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --branch "${{ steps.branch.outputs.name }}" \
+            --reviewer "$GITHUB_REPOSITORY_OWNER" \
+            --execute

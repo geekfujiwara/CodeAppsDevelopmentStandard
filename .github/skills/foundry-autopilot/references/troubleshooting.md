@@ -2936,3 +2936,31 @@ Teamsは日本語の隣接文字がある`これは**重要**です`をMarkdown�
 複数行・複数backtickのinline code、container付きfence、link destination、reference target、
 大小文字を問わないURL、句読点、既に正しい空白があるboldは変更しない。
 E2EはHub responseのMarkdownに加え、Teams Graph bodyの`strong` / `b` elementまで確認する。
+
+## 134. Feedbackの「改善要望」がDataverse登録前に拒否される
+
+**症状**: Skillがタイトル、概要、要件、目的=`改善要望`、カテゴリ=`Teamsチャット`を
+提示し、利用者が`OK`または`承認します`と返しても`record_feedback`が失敗する。
+DataverseのHTTP GET / POSTが出ず、評価Hubに0件のままになる。
+
+**原因**: 評価Hubのchoice列は目的5値・カテゴリ7値を持つが、runtimeの
+`FeedbackParams`が`新機能提案`と`Teamsチャット`だけを許可していた。
+また承認guardが`OK`、`了承です`、`承認しています`を認識しなかった。
+
+**対処（恒久対策済み）**: `feedback_intake.py`のPydantic schemaとvalue mapを
+`setup_evaluation_dataverse.py`の全choice値へ一致させる。
+`record_feedback`以外の書き込みへ短い`OK`を広げず、
+ownerのprivate TeamsでFeedback toolへだけ自然承認を許可する。
+`feedback-intake-proposal`→`feedback-intake-confirmation`の連続turn E2Eで
+承認前0件、承認後1件、choice値、依頼者identity、cleanupを照合する。
+
+## 135. Application Insightsの障害を公開Issueへ出せない、または生ログが漏れる
+
+生のtraceやexception messageにはメール、会話本文、GUID、URL、token、ARM pathが混ざる。
+公開リポジトリへそのまま渡すと、障害対応のつもりで個人・環境情報を公開する。
+
+**恒久対策済み**: `application_insights_incidents.py`がquery結果をjob内だけで処理し、
+Issueへはsignature、件数、UTC時刻、例外型、hashだけを出す。
+Feedback等の既知signatureだけをauto-merge候補にし、diff path・file/line上限・全テストを
+再検査する。未知signature、validation失敗、許可外diffはdraft PRとrepository owner reviewへ進む。
+`app-insights-incidents.yml`はraw JSONをartifactへ含めず、処理直後に削除する。

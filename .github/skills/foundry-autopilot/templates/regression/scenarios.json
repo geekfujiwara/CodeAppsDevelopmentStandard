@@ -13,6 +13,10 @@
     {
       "id": "custom-skill-lifecycle",
       "steps": ["custom-skill-create", "custom-skill-use"]
+    },
+    {
+      "id": "feedback-intake-lifecycle",
+      "steps": ["feedback-intake-proposal", "feedback-intake-confirmation"]
     }
   ]
 }
