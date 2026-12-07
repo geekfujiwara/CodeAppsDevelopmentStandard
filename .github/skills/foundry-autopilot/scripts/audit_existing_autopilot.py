@@ -143,6 +143,17 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
             template_root / scaffold.CAPABILITY_MANIFEST,
             target / "regression" / "foundry-autopilot-capability-manifest.json",
         ),
+        (
+            root / "templates" / "incident-automation" / "app-insights-incidents.yml",
+            target / ".github" / "workflows" / "app-insights-incidents.yml",
+        ),
+        (
+            root
+            / "templates"
+            / "incident-automation"
+            / "app-insights-incident-policy.json",
+            target / ".github" / "app-insights-incident-policy.json",
+        ),
     )
     for source, destination in extra_pairs:
         pairs[destination.relative_to(target).as_posix()] = {

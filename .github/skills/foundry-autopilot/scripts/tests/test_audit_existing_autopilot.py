@@ -198,7 +198,7 @@ class ExistingAuditTests(unittest.TestCase):
     def test_capability_manifest_covers_all_first_stage_cases_and_work_iq_tools(self) -> None:
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         self.assertEqual(len(manifest["requiredWorkIqTools"]), 13)
-        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 23)
+        self.assertEqual(len(manifest["requiredAcceptanceCases"]), 25)
         self.assertIn("workiq-people", manifest["requiredAcceptanceCases"])
         self.assertIn("presentation-brief", manifest["requiredAcceptanceCases"])
         self.assertIn("custom-skill-use", manifest["requiredAcceptanceCases"])
@@ -210,6 +210,7 @@ class ExistingAuditTests(unittest.TestCase):
                 "image-to-presentation",
                 "news-to-presentation",
                 "custom-skill-lifecycle",
+                "feedback-intake-lifecycle",
             },
         )
         self.assertIn("create_presentation_from_conversation", manifest["managedPromptSection"])
@@ -222,6 +223,10 @@ class ExistingAuditTests(unittest.TestCase):
             if path.is_file()
         }
         self.assertEqual(set(manifest["managedPackageFiles"]), package_files)
+        self.assertIn(
+            "application_insights_incidents.py",
+            manifest["managedTargetScripts"],
+        )
 
     def test_clean_existing_project_has_no_static_gaps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

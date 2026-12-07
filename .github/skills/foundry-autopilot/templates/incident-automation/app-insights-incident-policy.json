@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "minimumOccurrences": 1,
+  "maxIncidentsPerRun": 1,
+  "reviewer": "",
+  "ignore": [
+    {
+      "id": "managed-identity-endpoint-probe",
+      "pattern": "169\\.254\\.169\\.254|IMDS endpoint"
+    },
+    {
+      "id": "expected-presence-retry",
+      "pattern": "Agent Teams presence refresh failed"
+    }
+  ],
+  "signatures": [
+    {
+      "id": "feedback-write-failed",
+      "summary": "Approved feedback registration failed before Dataverse create/read-back verification.",
+      "pattern": "Feedback write failed|Tool failure recovery: tool=record_feedback",
+      "severity": "high",
+      "stable": true,
+      "autoMergeEligible": true
+    },
+    {
+      "id": "dataverse-write-failed",
+      "summary": "A Dataverse write failed and did not complete the required read-back.",
+      "pattern": "Dataverse.*(403|404|409|429|500|502|503|504)|HTTP Request: (POST|PATCH|DELETE).*dynamics\\.com.*HTTP/[0-9.]+ (4|5)[0-9]{2}",
+      "severity": "high",
+      "stable": true,
+      "autoMergeEligible": false
+    },
+    {
+      "id": "copilot-turn-timeout",
+      "summary": "A Copilot agent turn timed out before completion.",
+      "pattern": "Copilot.*timed out|CopilotClient\\..* failed",
+      "severity": "high",
+      "stable": true,
+      "autoMergeEligible": false
+    },
+    {
+      "id": "deterministic-tool-failure",
+      "summary": "A deterministic agent tool reported an unsuccessful operation.",
+      "pattern": "Tool failure recovery: tool=",
+      "severity": "medium",
+      "stable": false,
+      "autoMergeEligible": false
+    }
+  ],
+  "safeAutoMerge": {
+    "maxFiles": 4,
+    "maxAddedLines": 160,
+    "maxDeletedLines": 160,
+    "allowedPaths": [
+      ".github/skills/foundry-autopilot/templates/foundry-autopilot/__PKG__/**",
+      ".github/skills/foundry-autopilot/templates/foundry-autopilot/agent-skills/**",
+      ".github/skills/foundry-autopilot/scripts/tests/test_native_foundry_tools.py",
+      ".github/skills/foundry-autopilot/scripts/tests/test_untrusted_content.py",
+      "src/**",
+      "tests/**",
+      "regression/**"
+    ],
+    "forbidDeletedPaths": [
+      ".github/skills/foundry-autopilot/scripts/tests/**",
+      "tests/**"
+    ]
+  }
+}

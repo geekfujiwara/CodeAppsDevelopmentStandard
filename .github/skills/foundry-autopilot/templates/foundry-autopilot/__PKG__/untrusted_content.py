@@ -146,8 +146,13 @@ _WORK_IQ_MUTATING_INTENT = re.compile(
     re.IGNORECASE,
 )
 _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
-    r"承認(?:します|しました|済み|して|した|するので)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
+    r"承認(?:します|しました|済み|しています|してます|して|した|するので)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
     r"|I approve|approved|please send|please create|please update|please delete|confirm",
+    re.IGNORECASE,
+)
+_FEEDBACK_SHORT_APPROVAL = re.compile(
+    r"^\s*(?:OK|はい|了解(?:です)?|お願い(?:します)?|そのまま登録して"
+    r"(?:ください)?|登録して(?:ください)?)\s*[.!。！]?\s*$",
     re.IGNORECASE,
 )
 
@@ -178,7 +183,10 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
         return None
     if channel in _EMAIL_CHANNELS:
         return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が明示承認する必要がある。"
-    if not _WORK_IQ_EXPLICIT_APPROVAL.search(message):
+    approval = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
+    if name == "record-feedback":
+        approval = approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
+    if not approval:
         return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
     return None
 
