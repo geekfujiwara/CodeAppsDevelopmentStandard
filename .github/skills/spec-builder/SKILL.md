@@ -1,6 +1,6 @@
 ---
 name: spec-builder
-description: "Office 文書・PDF・画像・テキストを許可済みのローカル parser だけで抽出し、単一の spec/SPEC.md へ business flow・architecture・Cowork 運用・KPI / 優先度 / 傾向・承認ゲートをまとめる。ユーザーの SPEC preview / OK 後だけ実行可能な受入テストと開発へ進む。Anthropic Skills、クラウド OCR、外部 AI へ資料を送らない。"
+description: "Office 文書・PDF・画像・テキストをローカル parser だけで抽出し、冒頭Mermaidとcustomer journey中心の薄い spec/SPEC.md を作る。詳細テストは TEST-PLAN.md、可変な実装判断は BUILD-BACKLOG.md へ分離し、SPEC preview / OK 後に初回デプロイまで高速に進める。"
 category: ai
 argument-hint: "[省略可: /path/to/specs — 省略時は spec/input/ を使用]"
 user-invocable: true
@@ -38,16 +38,20 @@ Excel の数式・結合セル・塗りつぶしを保持し、AI の要約誤�
 
 ## 重厚化を避ける基本方針
 
-既定の仕様は `spec/SPEC.md` 1 ファイルにする。**仕様・To-Be 業務フロー・構成・データ・承認境界・受入意図の正**を集約し、
-同じ内容を 5 文書やスライスごとへコピーしない。
+`spec/SPEC.md` は実行順を決める詳細設計ではなく、利用者が30秒で理解できるナラティブ仕様にする。
+同じ情報を5文書やスライスへ複製しない。
 
 - 最初の成果物は「ユーザーが preview する SPEC」
-- SPEC に Mermaid の業務フロー・構成図を入れる
+- `SPEC.md` の冒頭にsubgraph付きMermaid図を置き、日本語ラベルを `<br/>` で折り返す
+- Mermaidの直後に `Customer journey` を置き、登録→ダッシュボード→分析→レポート→提案→承認を物語として説明する
+- レポート例は実ファイルへの相対リンクを置く。preview時に例がなければ、承認後の最初の生成物として追加する
+- `SPEC.md` に `AC-*` / `T-*` / `E2E-*` / field table / API table / state table を置かない
+- テスト項目は `spec/TEST-PLAN.md`、可変な実装詳細は `spec/BUILD-BACKLOG.md` へ分離する
 - Cowork のデータ登録、データレビュー、データ分析、Render UI、HTML レポートを基本利用面として検討する
 - KPI カード、バブルチャート優先付け、傾向分析を基本表示にし、不要なら `N/A` と理由を記録する
 - Code Apps は内部業務 UI の既定候補。Foundry が必要ならアプリ内 Action Proposal Agent とする
-- 画面の細かなコンポーネントや後で変えられる内部クラス構造は先に固定しない
-- 先に固定するのは入出力、業務ルール、候補 / 確定境界、失敗時挙動、外部副作用、人手承認、受入意図
+- 詳細は「作って確認してから変更する」前提で、初回デプロイを遅らせない
+- SPECで固定するのは利用者体験、主要な責務、candidate / final / approvalの境界、高リスク副作用
 - 元資料にない値は `仮説` または `要確認` と分離する
 - ユーザーが SPEC を明示的に `OK` / 承認するまで、fixture・`T-*` / `E2E-*`・実装・デプロイへ進まない
 - 承認前にも入力整理・Evidence 抽出・既存テンプレート調査・SPEC の改善は進めてよい
@@ -61,7 +65,9 @@ SPEC 雛形は [feature-spec-template.md](references/feature-spec-template.md) �
 
 ```
 spec/                          ← スキル専用ディレクトリ
-├── SPEC.md                    # 唯一の仕様。preview / OK までが先行ゲート
+├── SPEC.md                    # 冒頭Mermaid + customer journey。preview / OK
+├── TEST-PLAN.md               # SPEC承認後: AC / T / E2E / fixture / evidence
+├── BUILD-BACKLOG.md           # SPEC承認後: 可変なfield / API / state / UI / decision
 ├── input/                     # 一次資料。クイックスタートではルートの業務資料を安全に移動・整理
 ├── output/
 │   └── staging/               # ファイル単位の中間 markdown と Evidence
@@ -137,10 +143,10 @@ architecture の提案先行モードへ進む。白紙の業務ヒアリング�
    - ファイル名は `元のファイル名.元の拡張子.MD`（例: `要件定義.docx.MD`）
 3. 各文書はローカル parser で staging を作成する。外部委譲の pending manifest は作らない
 4. 画像 OCR はローカル Tesseract、Office 埋め込み画像は `--ocr-embedded-images` 指定時だけ処理する
-5. `spec/SPEC.md` に、To-Be 業務フロー、architecture、Cowork 利用、データ境界、禁止副作用、受入意図をまとめる
+5. `spec/SPEC.md` に、冒頭Mermaid、customer journey、初回1経路、主要な責務・承認境界だけをまとめる
 6. ユーザーへ単一 SPEC の preview を提示し、`OK / 承認` または修正点を待つ
-7. 承認後だけ、最初に実装する1経路を `spec/SPEC.md` のまま `AC-*` に分解し、
-   `spec/eval/cases/` へ fixture、実コードへ `T-*` のテストを先に追加して失敗を確認する
+7. 承認後だけ `spec/TEST-PLAN.md` を作り、最初の経路を `AC-*` / `T-*` / `E2E-*` へ分解する。
+   可変な実装詳細は `spec/BUILD-BACKLOG.md` に登録し、`spec/eval/cases/` へfixture、実コードへテストを先に追加して失敗を確認する
 8. 承認後のテスト・実装・predeploy・開発デプロイを行い、`SpecQualityReviewer` で独立レビューする
 9. `spec/.cache/conversion-checklist.json` を更新する
    - 新規ファイルはチェックリストへ追加
@@ -155,18 +161,17 @@ staging の変換完了後、同じ内容を複数文書へ分割せず、`spec/
 2. `is_completed=false` が残っていれば、対象の staging ファイルを読んで内容を補完する
 3. 全 staging を横断し、次を `spec/SPEC.md` へ統合する
    - 事実 / 仮説 / 推奨 / 要確認
-   - 利用者、スコープ、業務ルール、To-Be 業務フロー
+   - 30秒で理解できるsubgraph Mermaid
+   - 利用者、登録・管理・分析・提案・承認を説明するcustomer journey
    - Code Apps / Cowork / Dataverse と、必要な場合だけ application-embedded Foundry Action Proposal Agent
-   - Cowork のデータ登録・レビュー・分析・Render UI・HTML レポート
-   - KPI カード、バブルチャート優先付け、傾向分析
+   - KPI / 優先度 / 傾向 / Render UI / HTML reportをjourneyから理解できる説明
    - AI / 確定処理 / 人手承認 / 外部副作用の分離
-   - 受入意図と preview チェックリスト
-4. Mermaid の業務フローと構成図を同じ SPEC 内に保持する
+4. field / state / API / UI の詳細はSPECに増やさず、承認後に `BUILD-BACKLOG.md` へ移す
 5. 既存の承認済み SPEC は保護し、差分を明示的に統合する
 6. 推測で埋めず、情報不足は `要確認` として残す
 
 旧5文書が明示的に要求された場合だけ `--legacy-docs` を使う。
-その場合も実装・テストの正は `spec/SPEC.md` であり、旧文書は監査・移行用とする。
+その場合も利用者向けの正は `SPEC.md`、実行可能なテストは `TEST-PLAN.md`、可変詳細は `BUILD-BACKLOG.md` とする。
 
 ## ローカル OCR 方針
 
@@ -208,7 +213,7 @@ xlsx / xlsm は `scripts/excel_io.py` で確定的に変換する。
 
 既存案件で移行済みの文書がある場合だけ、`--legacy-docs` または `--docs` を指定して利用する。
 `--overwrite-doc-templates` は承認済み旧文書の再生成に明示的な場合だけ使う。
-新規案件で作り始めない。旧文書と `spec/SPEC.md` に差異がある場合は SPEC を正として更新する。
+新規案件で作り始めない。旧文書と `spec/SPEC.md` / `TEST-PLAN.md` / `BUILD-BACKLOG.md` に差異がある場合は後者を正として更新する。
 
 ### index.md
 - ドキュメント一覧（各 docs へのリンクと役割）
@@ -224,8 +229,8 @@ xlsx / xlsm は `scripts/excel_io.py` で確定的に変換する。
 - 要件変更履歴（変更理由を必ず併記）
 
 ### functional-requirements.md
-- 互換用の機能一覧。受入本文と状態は `spec/SPEC.md` を参照し、重複管理しない
-- `SPEC.md` と `AC-*` のリンクだけを置く
+- 互換用の機能一覧。受入本文と状態は `TEST-PLAN.md`、実装詳細は `BUILD-BACKLOG.md` を参照し、重複管理しない
+- `SPEC.md`、`TEST-PLAN.md`、`BUILD-BACKLOG.md` へのリンクだけを置く
 - Dataverse テーブル候補（テーブル名・主な列・リレーション）
 - UI 要件（Code Apps / Model-Driven Apps / Cowork プラグイン — 選定の確定は [architecture スキル](../architecture/SKILL.md) を優先）
 - Power Automate の自動化要件
@@ -261,10 +266,12 @@ xlsx / xlsm は `scripts/excel_io.py` で確定的に変換する。
 次を満たした `spec/SPEC.md` だけをユーザーへ提示する。
 
 - [ ] 目的・対象・対象外と To-Be 業務フローがある
+- [ ] SPEC冒頭にsubgraph付きMermaidがあり、日本語カードが `<br/>` で折り返される
+- [ ] Mermaid直後のcustomer journeyで登録・確認・分析・提案・承認を物語として理解できる
 - [ ] Code Apps / Cowork / Dataverse と必要な Foundry Action Proposal Agent の責務がある
 - [ ] KPI カード、バブルチャート、傾向分析の採用または `N/A` 理由がある
 - [ ] AI・確定処理・人間承認・禁止副作用の境界がある
-- [ ] Evidence と、事実 / 仮説 / 推奨 / 要確認の区別がある
+- [ ] field / API / state / AC / T / E2E の詳細一覧がSPECへ入り込んでいない
 - [ ] `Status: APPROVED` またはチャット上の明示的な `OK` がある
 
 ### Gate B: 承認後
@@ -272,13 +279,14 @@ xlsx / xlsm は `scripts/excel_io.py` で確定的に変換する。
 SPEC 承認後、実装へ渡す前に次を固定する。
 
 - [ ] 元資料の Evidence へ追跡できる
+- [ ] `spec/TEST-PLAN.md` と `spec/BUILD-BACKLOG.md` を作成した
 - [ ] 正常例と最低 1 件の異常例が fixture にある
 - [ ] `AC-*` と `T-*` の対応がある
 - [ ] AI・確定処理・人間承認の境界がある
 - [ ] 外部送信・会計確定・支払い・権限変更等の禁止副作用をテストできる
 - [ ] KPI カード、バブルチャート、傾向、表、HTML が同じ計算結果を参照する
 - [ ] 受入テストを先に実行し、期待どおり失敗した記録がある
-- [ ] 実装後に `SpecQualityReviewer` が SPEC と diff を独立レビューする
+- [ ] 実装後に `SpecQualityReviewer` が SPEC・TEST-PLAN・BUILD-BACKLOGとdiffを独立レビューする
 
 ゲートが不足している場合、全面要件ヒアリングへ戻さず、その経路に必要な不足だけを
 質問または明示的な仮説として追加する。
@@ -296,5 +304,7 @@ python convert_documents.py
 - [文書抽出ライブラリとライセンス方針](references/document-extraction-licenses.md)
 - [AI 駆動開発標準](../standard/references/ai-driven-development.md)
 - [機能 SPEC テンプレート](references/feature-spec-template.md)
+- [TEST-PLAN テンプレート](references/test-plan-template.md)
+- [BUILD-BACKLOG テンプレート](references/build-backlog-template.md)
 - [受入ケーステンプレート](references/acceptance-case-template.json)
 - [architecture スキル](../architecture/SKILL.md) — 全体構成・コンポーネント選定の正（design-requirements / UI・AI 連携要件はこちらを優先して参照）

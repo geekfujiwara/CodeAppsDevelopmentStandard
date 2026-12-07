@@ -74,10 +74,10 @@ GitHub Copilot Agent モードで、作成したいテーブルの要件を会�
 | **作成順序: マスタ→主→従属**       | リレーションシップの依存関係を守らないとエラー                                                                                                       |
 | **日本語ローカライズは PUT**       | PATCH/POST では DisplayName が反映されないケースがある                                                                                               |
 | **MSCRM.MergeLabels: true 必須**   | ローカライズ時のリクエストヘッダーに必要                                                                                                             |
-| **nameUtils.js の Unicode パッチ** | `npx pa app add data-source` が日本語 DisplayName で `Failed to sanitize string` 失敗する。[§1.2 参照](../../standard/references/power-platform-development-standard.md) |
+| **nameUtils.js の Unicode パッチ** | `npx pa app add data-source` が日本語 DisplayName で `Failed to sanitize string` 失敗する。[§1.2 参照](../../standard/references/development-standard.md) |
 | **npx でデータソース追加**         | `pac code add-data-source` は SDK v1.0.x で動作しない。`npx pa app add data-source` を使用                                                       |
 
-> 📖 詳細は [AI ファースト開発標準](../../standard/references/power-platform-development-standard.md) を参照してください。
+> 📖 詳細は [AI・業務システム開発標準](../../standard/references/development-standard.md) を参照してください。
 
 ### UI でのテーブル作成（代替手段）
 
@@ -106,7 +106,7 @@ npx pa app add data-source --connector shared_commondataserviceforapps \
 pac code add-data-source -a dataverse -t {table-logical-name}
 ```
 
-> ⚠️ 日本語環境では `nameUtils.js` のパッチが必要。詳細は [開発標準 §1.2](../../standard/references/power-platform-development-standard.md) を参照。
+> ⚠️ 日本語環境では `nameUtils.js` のパッチが必要。詳細は [開発標準 §1.2](../../standard/references/development-standard.md) を参照。
 
 ### PAC CLI によるテーブル管理
 

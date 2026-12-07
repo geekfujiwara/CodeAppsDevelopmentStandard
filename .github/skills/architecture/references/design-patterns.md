@@ -412,7 +412,7 @@ VS Code では 3 トラックをサブエージェントに割り当てて並行
   - 同期後: ナレッジ／MCP／ツール追加（★同期①/②: Phase 2・Phase 5 完了後）→ エージェント公開
 
 同期点とサブエージェントのオーケストレーション詳細は
-[開発フロー全体図（standard §8）](../../standard/references/power-platform-development-standard.md#8-開発フロー全体図) を参照。
+[開発フロー全体図（standard §8）](../../standard/references/development-standard.md#8-開発フロー全体図) を参照。
 
 この設計で進めてよいですか？
 ```

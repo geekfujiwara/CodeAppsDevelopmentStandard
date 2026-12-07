@@ -1,13 +1,16 @@
-# AI 駆動開発: Single SPEC / preview / test standard
+# AI 駆動開発: Narrative SPEC / TEST-PLAN / BUILD-BACKLOG standard
 
 AI コーディングで重視するのは、文書量ではなく、**実装者と独立レビュー担当が同じ完了条件へ機械的に戻れること**である。
-仕様は `spec/SPEC.md` を唯一の正とし、fixture、実行テスト、E2E 証跡で更新する実行可能な契約として扱う。
+利用者向けの正は `spec/SPEC.md`、実行可能な完了条件は `spec/TEST-PLAN.md`、
+作りながら変わる実装詳細は `spec/BUILD-BACKLOG.md` として分離する。
 
-## 1. 仕様は `spec/SPEC.md` 1 ファイルにする
+## 1. SPECはナラティブと図で速く合意する
 
 ```text
 spec/
-├── SPEC.md                 # business flow / architecture / data / approval / acceptance
+├── SPEC.md                 # subgraph Mermaid + customer journey + boundaries
+├── TEST-PLAN.md            # approved AC / T / E2E / fixture / evidence
+├── BUILD-BACKLOG.md        # mutable fields / API / state / UI / decisions
 ├── input/                  # original sources
 ├── output/
 │   └── staging/            # source evidence
@@ -17,20 +20,18 @@ spec/
     └── conversion-checklist.json
 ```
 
-`SPEC.md` に次をまとめる。
+`SPEC.md` は次だけを持つ。
 
-1. 成果: 利用者が最後に得る状態
-2. Evidence: 元資料のセル・ページ・行
-3. 対象 / 対象外
-4. To-Be 業務フローと構成の Mermaid 図
-5. Code Apps / Cowork / Dataverse / Foundry の役割
-6. データ契約、状態遷移、idempotency、audit
-7. 確定的な業務ルールと失敗時挙動
-8. AI / 確定処理 / 人手承認の境界
-9. 禁止副作用
-10. preview 時の受入意図
-11. 承認後の `AC-*` / `T-*` / `E2E-*`
-12. 未決事項と変更履歴
+1. 冒頭のsubgraph付きMermaid。日本語カードは `<br/>` で折り返す
+2. Mermaid直後のcustomer journey
+3. 初回デプロイで動かす1経路
+4. 利用者が最後に得る状態
+5. Code Apps / Cowork / Dataverse / Foundryの主要責務
+6. candidate / final / approvalと高リスク副作用の境界
+7. 参照Evidenceとpreviewチェックリスト
+
+SPECへfield、API、state、詳細ルール、`AC-*` / `T-*` / `E2E-*`の一覧を載せない。
+詳細は作ってから変わる前提で `BUILD-BACKLOG.md` と `TEST-PLAN.md` へ置く。
 
 旧 `spec/output/docs/` の5文書は既存案件の互換・監査用途にだけ残し、新規案件では生成しない。
 同じ要件を複数ファイルへコピーしない。
@@ -66,7 +67,7 @@ source evidence
   ↓
 spec/SPEC.md preview
   ↓ user preview / explicit OK
-AC + fixtures + failing T-*
+TEST-PLAN.md + BUILD-BACKLOG.md + fixtures + failing T-*
   ↓
 vertical slice implementation
   ↓
@@ -77,14 +78,16 @@ development deployment
 
 ### Gate A: SPEC preview
 
-ユーザーへ最初に提示するのは `spec/SPEC.md` だけでよい。
-SPEC に不正確な仮説がないこと、To-Be と構成、承認境界、分析表示が分かることを確認する。
+ユーザーへ最初に提示するのは短い `spec/SPEC.md` だけでよい。
+図とcustomer journeyを読めば、誰が登録し、誰が見るか、どこからreportが出て、
+Foundryが何を提案し、どこで人が承認するかが分かる状態にする。
 この段階では fixture、`T-*` / `E2E-*`、コード、cloud resource、deploy を作らない。
 
 ### Gate B: explicit approval
 
 ユーザーが `OK`、`承認`、または同等の明示表現を返した後に、
-SPEC 内の `AC-*` を確定し、fixture と失敗するテストを作る。
+`TEST-PLAN.md` へ `AC-*` を確定し、`BUILD-BACKLOG.md` へ可変詳細を登録して、
+fixture と失敗するテストを作る。
 チャットの「OK」を SPEC の Status / Change history へ記録する。
 
 SPEC 承認は、開発範囲の受入条件へは適用するが、本番公開・実データ移行・外部共有・社外送信・
@@ -113,9 +116,10 @@ SPEC 承認は、開発範囲の受入条件へは適用するが、本番公開
 
 UI、API、モデル応答だけを E2E 完了としない。認可、保存先、Evidence、外部副作用まで確認する。
 
-## 5. 受入条件はテスト ID で固定する
+## 5. 受入条件は TEST-PLAN で固定する
 
-受入条件は `AC-*`、自動テストは `T-*`、実ユーザー経路は `E2E-*` で表す。
+受入条件は `TEST-PLAN.md` に置き、`AC-*`、自動テスト `T-*`、実ユーザー経路 `E2E-*` で表す。
+SPECへ一覧表を増やさない。
 
 | 種別 | 例 | 役割 |
 |---|---|---|
@@ -157,7 +161,7 @@ Foundry は application-internal Action Proposal Agent として使う。
 Application -> Entra protected broker -> Managed Identity -> Foundry -> validated proposal -> UI approval
 -> deterministic adapter を基本にし、Agent 365 / Teams colleague は明示依頼時だけとする。
 
-## 7. 最小 architecture を SPEC に書く
+## 7. SPECとBUILD-BACKLOGの役割
 
 詳細クラス図や画面ツリーを先に作らない。次の境界だけを固定する。
 
@@ -167,6 +171,9 @@ Application -> Entra protected broker -> Managed Identity -> Foundry -> validate
 - human approval
 - external side-effect allowlist
 - monitoring / recovery / rollback
+
+実装で判明したfield、API、state、UI、connector、idempotency、rollbackの詳細と変更理由は
+`BUILD-BACKLOG.md` に記録する。
 
 Code Apps は内部ユーザーの既定 UI、Cowork は標準 Dataverse plugin を使う登録・レビュー・分析面、
 Dataverse は candidate / final / audit の共有状態とする。
@@ -190,8 +197,9 @@ KPI、バブルチャート、傾向、表、HTML は同じ `results.json` ま�
 
 ## 9. 独立レビューと完了証拠
 
-実装者とは別コンテキストで `SpecQualityReviewer` を動かし、各 AC を
-`PASS / FAIL / UNVERIFIED` とする。
+実装者とは別コンテキストで `SpecQualityReviewer` を動かす。
+SPECの図・customer journeyと、`TEST-PLAN.md` の各AC、`BUILD-BACKLOG.md` の変更・証拠を照合し、
+各ACを `PASS / FAIL / UNVERIFIED` とする。
 
 完了報告には少なくとも次を含める。
 

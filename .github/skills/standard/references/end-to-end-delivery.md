@@ -14,8 +14,8 @@
 
 ## E2E の実行順
 
-0. **受入契約と baseline を固定** — 対象スライスの `SPEC.md`、`AC-*`、fixture、
-   `T-*` を読み、実装前または現状版でテストを実行する。新機能は期待どおり失敗、
+0. **受入契約と baseline を固定** — `SPEC.md` のcustomer journey、`TEST-PLAN.md` の`AC-*`、fixture、
+   `T-*`、`BUILD-BACKLOG.md` を読み、実装前または現状版でテストを実行する。新機能は期待どおり失敗、
    既存不具合は原因どおり失敗することを記録する。AI の出力、確定的照合、
    人手承認、禁止副作用を分け、`SpecQualityReviewer` が実装者と別コンテキストで使える状態にする。
 1. **契約を整理** — ユーザーの受け入れ条件から、画面・データ・モデル・コネクタ・認証・DLP・環境の依存グラフを作る。明示的な制約と、情報不足を区別する。
@@ -40,7 +40,7 @@
 
 | 面 | 完了の証拠 |
 |---|---|
-| 仕様 / テスト | SPEC の `AC-*` ごとに `T-*` / `E2E-*` があり、実装前失敗・修正後成功または baseline 差分を確認できる |
+| 仕様 / テスト | SPECのjourneyに対応するACが `TEST-PLAN.md` にあり、`T-*` / `E2E-*` の実装前失敗・修正後成功またはbaseline差分を確認できる |
 | ローカル | lint・型・テスト・predeploy・production build が通る |
 | 基盤 | 実際の resource / model / agent / connector / connection reference を読み戻し、最小権限で配線される |
 | DLP | 通常経路は既存ポリシーで通る。拒否時は根本ポリシーを特定し、必要な承認と適合状態を記録する |

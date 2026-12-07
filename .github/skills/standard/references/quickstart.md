@@ -108,18 +108,24 @@ SharePoint URL は継続利用・直接接続の明示がなければ移行元�
 `.env`・資料・既存環境・`detect`・`sameAs`・テンプレートの安全な既定値で解決し、
 `scaffold_from_template.py` に変数を渡す。秘密を質問欄や生成文書へ書かない。
 
-**業務フロー図とアーキテクチャ図を Mermaid コードブロックで、チャットと Markdown の両方へ出力する。**
+`spec/SPEC.md` の冒頭へ、subgraph付きの30秒Mermaid図を置く。日本語カードは `<br/>` で折り返す。
+その直後に具体的なcustomer journeyを置き、Cowork登録、Code Apps監視、分析、HTML report、
+アプリ内Foundryの推奨、利用者承認をナラティブで説明する。
+図とcustomer journeyはチャットと Markdown の両方で示す。
 AskUserQuestion のポップアップ内では Mermaid を表示できないため、図を質問欄へ入れない。
 推奨案・代替案・選定理由はチャットで示す。既存依頼と矛盾しない通常の設計判断は仮定として記録する。
 
 | 出力先 | 内容 |
 |---|---|
-| `spec/SPEC.md` | 抽出事実・仮説・To-Be・業務フロー・構成・Cowork 利用・分析 UI・データ・権限・受入意図・preview gate |
+| `spec/SPEC.md` | 30秒Mermaid、customer journey、最初の1経路、主要責務・境界・preview gate |
+| `spec/TEST-PLAN.md` | SPEC承認後のAC / T / E2E / fixture / command / evidence |
+| `spec/BUILD-BACKLOG.md` | 実装で変わるfield / API / state / UI / connector / decision |
 
-新規案件で5文書や slice ごとの SPEC を作らない。`spec/SPEC.md` へすべて統合する。
+新規案件で5文書や slice ごとの SPEC を作らない。
+`SPEC.md` へ詳細テーブルやtest一覧を増やさず、ナラティブによる高速理解と初回デプロイを優先する。
 SPEC preview の承認前に fixture・テスト・実装・デプロイへ進まない。
 ユーザーの preview と明示的な `OK / 承認` を受けた後だけ、
-`AC-*`、`T-*`、AI / 確定処理 / 人手承認の境界、`spec/eval/cases/` を固定する。
+`TEST-PLAN.md` と `BUILD-BACKLOG.md` を作り、`AC-*`、`T-*`、可変な実装詳細、`spec/eval/cases/` を固定する。
 受入テストを実装前に実行して期待どおり失敗することを確認してからコードを書く。
 SPEC preview の段階で `T-*` をテスト合格へ最適化しない。
 
@@ -129,7 +135,7 @@ SPEC preview の段階で `T-*` をテスト合格へ最適化しない。
 ## Step 2: SPEC 承認後に受入テストを作り、既存環境を調査してデプロイ構成を確定する
 
 `spec/SPEC.md` の preview がユーザーに明示的に承認されるまで Step 2 のテスト生成・実装準備・クラウド変更へ進まない。
-承認後に `AC-*`、fixture、`T-*` / `E2E-*` を作り、最小縦切りの期待される失敗を記録する。
+承認後に `TEST-PLAN.md`、fixture、`T-*` / `E2E-*`、`BUILD-BACKLOG.md` を作り、最小縦切りの期待される失敗を記録する。
 
 共通 `auth_helper.py` のキャッシュで読み取り API を使い、自分で分かる値を調べる。
 環境スキャンは maker としての接続先・資産調査であり、DLP / ACP・Code Apps 許可・管理者ロール等の網羅診断ではない。
@@ -163,7 +169,7 @@ Step 0 で承認された資料・テンプレート・仕様に必要な全コ�
 最小画面の初回デプロイは中間成果であり、完了条件ではない。データ接続・テーブル・AI・フロー・権限・連携まで
 必要な構成を実装し、未接続のモックや placeholder をフル構成の完成と扱わない。
 最初のデプロイ前でも、入力→候補→確定検証→人手承認→結果までが通る最小の縦切りを作り、
-fixture とテストで反復する。デモで判明した事実は SPEC・受入条件・fixture へ戻す。
+fixture とテストで反復する。デモで判明した詳細は `BUILD-BACKLOG.md`、受入条件は `TEST-PLAN.md` へ戻す。
 各スライスの実装後は `SpecQualityReviewer` を別コンテキストで実行し、
 AC ごとの `PASS / FAIL / UNVERIFIED` を残す。
 既知事項・通常の実装判断について AskUserQuestion を繰り返さない。E2E の質問境界、DLP / Foundry / カスタムコネクタ /

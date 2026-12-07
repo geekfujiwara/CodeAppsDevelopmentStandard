@@ -16,6 +16,8 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         for requirement in (
             "spec/SPEC.md",
+            "TEST-PLAN.md",
+            "BUILD-BACKLOG.md",
             "preview / approval / implementation",
             "AC-*",
             "T-*",
@@ -68,6 +70,8 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
             "document-extraction-licenses.md",
             "python-docx",
             "pytesseract",
+            "test-plan-template.md",
+            "build-backlog-template.md",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, skill)
@@ -111,11 +115,12 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
             SPEC_BUILDER / "references/feature-spec-template.md"
         ).read_text(encoding="utf-8")
         for requirement in (
-            "AI / deterministic / human boundary",
-            "Side effects and failure handling",
-            "AC",
-            "Verifier",
-            "Rollback",
+            "30秒で分かる全体像",
+            "Customer journey",
+            "変えない境界",
+            "TEST-PLAN.md",
+            "BUILD-BACKLOG.md",
+            "Preview decision",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, text)
@@ -147,6 +152,8 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         self.assertIn("/spec/output/staging/", template)
         self.assertIn("/spec/.cache/", template)
         self.assertIn("/spec/SPEC.md", template)
+        self.assertIn("TEST-PLAN.md", template)
+        self.assertIn("BUILD-BACKLOG.md", template)
         self.assertIn("confidential data", template)
 
     def test_converter_defaults_to_single_spec_approval_gate(self):
@@ -159,12 +166,30 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         for text in (converter, guide):
             self.assertIn("spec/SPEC.md", text)
             self.assertIn("PREVIEW - USER APPROVAL REQUIRED", text)
-            self.assertIn("KPI カード", text)
-            self.assertIn("バブルチャート", text)
-            self.assertIn("傾向分析", text)
+            self.assertIn("Customer journey", text)
+            self.assertIn("subgraph INPUT", text)
+            self.assertIn("<br/>", text)
+            self.assertIn("TEST-PLAN.md", text)
+            self.assertIn("BUILD-BACKLOG.md", text)
         self.assertIn("legacy_docs_requested", converter)
         self.assertIn("build_compact_spec_doc", converter)
         self.assertIn("args.overwrite_spec", converter)
+
+    def test_broad_development_standard_uses_platform_neutral_filename(self):
+        new_path = STANDARD / "references/development-standard.md"
+        old_path = STANDARD / "references" / ("power-platform-" + "development-standard.md")
+        self.assertTrue(new_path.exists())
+        self.assertFalse(old_path.exists())
+        for relative in (
+            ".github/skills/standard/SKILL.md",
+            ".github/skills/README.md",
+            ".github/skills/copilot-studio/SKILL.md",
+            ".github/skills/dataverse/references/dataverse-guide.md",
+            ".github/skills/architecture/references/design-patterns.md",
+            "docs/company-standard-next-steps.md",
+        ):
+            with self.subTest(relative=relative):
+                self.assertIn("development-standard.md", (ROOT / relative).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

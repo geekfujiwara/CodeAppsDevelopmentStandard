@@ -138,14 +138,21 @@ class LocalDocumentConversionTests(unittest.TestCase):
         for requirement in (
             "PREVIEW - USER APPROVAL REQUIRED",
             "Cowork",
-            "KPI カード",
-            "バブルチャート",
-            "傾向分析",
-            "fixture・`T-*` / `E2E-*`",
+            "Customer journey",
+            "subgraph INPUT",
+            "<br/>",
+            "HTMLレポート例",
+            "spec/TEST-PLAN.md",
+            "spec/BUILD-BACKLOG.md",
             "```mermaid",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, spec)
+        self.assertNotIn("| AC |", spec)
+        self.assertNotIn("| T-* |", spec)
+        self.assertNotIn("Data contract", spec)
+        self.assertNotIn("API contract", spec)
+        self.assertLessEqual(spec.count("\n## "), 6)
         self.assertIn("notes.txt", spec)
 
     def test_existing_spec_is_preserved_until_overwrite_is_explicit(self):

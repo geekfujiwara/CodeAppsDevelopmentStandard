@@ -325,170 +325,95 @@ def build_compact_spec_doc(batch_started_at: str, results: list[ConversionResult
 - Status: `PREVIEW - USER APPROVAL REQUIRED`
 - Generated: `{date_prefix}`
 - Source of truth: `spec/SPEC.md`
-- Approval gate: この SPEC をユーザーが preview し、明示的に承認するまで fixture・`T-*` / `E2E-*`・実装・デプロイへ進まない
+- Working files: 承認後に `spec/TEST-PLAN.md` と `spec/BUILD-BACKLOG.md` を作る
 
-## 1. 目的と完了時の利用者体験
+## 1. 30秒で分かる全体像
 
-この節は `spec/output/staging/` の Evidence、既存コード、依頼文から確定した事実だけで記入する。
-利用者が最後に得る状態を一つに絞り、画面・レコード・レポート・外部操作の結果まで記す。
+```mermaid
+flowchart LR
+    subgraph INPUT["入力<br/>社内・社外"]
+        I1["メール・FAX<br/>文書・業務データ"]
+    end
+    subgraph WORK["人とAIの仕事<br/>候補を作る"]
+        CW["Cowork<br/>登録・レビュー<br/>分析・レポート"]
+        APP["Code Apps<br/>ダッシュボード<br/>Action Center"]
+        AGENT["アプリ内 Foundry<br/>次の行動を<br/>自動提案"]
+    end
+    subgraph STATE["共有する状態"]
+        DV["Dataverse<br/>candidate・final<br/>approval・audit"]
+        RESULT["単一の結果データ<br/>KPI・優先度<br/>傾向・表・HTML"]
+    end
+    subgraph EXEC["人が確認してから"]
+        APPROVAL["担当者 / 管理者<br/>承認・差戻し"]
+        ADAPTER["確定的 adapter<br/>許可済み操作のみ"]
+        EXT["社内・社外<br/>システム"]
+    end
 
-- **目的**: 要確認
-- **利用者**: 要確認
-- **完了状態**: 要確認
-- **事実 / 仮説 / 推奨**: 各記述へラベルを付け、Evidence のない値を事実扱いしない
+    I1 --> CW
+    I1 --> APP
+    CW <--> DV
+    APP <--> DV
+    APP --> AGENT --> APP
+    DV --> RESULT --> CW
+    RESULT --> APP
+    APP --> APPROVAL
+    APPROVAL -->|承認| ADAPTER --> EXT
+    APPROVAL -->|候補へ戻す| CW
+    ADAPTER --> DV
+```
 
-## 2. 入力資料と Evidence
+日本語カードは複数行へ明示的に折り返し、初見で「誰が、どこで、何を、いつ承認して実行するか」を読めるようにする。
+入力資料から確定した固有の役割・システム名・例外だけ、上の図へ差し替える。
+
+## 2. Customer journey
+
+この業務では、次のような利用者体験を初回デプロイの基準にする。
+
+1. **データ登録**: 〇〇担当の利用者がCoworkの `〇〇スキル` を使い、受信した依頼や文書から候補データを登録する。利用者は根拠と不足項目を確認してから保存する。
+2. **リアルタイム確認**: 〇〇担当の管理者はCode Appsのダッシュボードを開き、KPIカード、期限・影響度で並べたバブルチャート、傾向グラフから今日見るべき案件を把握する。
+3. **分析とレポート**: 〇〇担当者はCoworkの `〇〇分析スキル` を使って同じデータからレポートを作成する。成果物は [HTMLレポート例](output/reports/operations-report-example.html) として保存・共有し、チャットのRender UI・表と数値を一致させる。
+4. **次の行動提案**: Code Apps内のFoundry Action Proposal Agentは、過去事例、登録済みデータ、期限、照合結果から次の行動を自動提案し、Dataverseの推奨アクションへ根拠付き候補として表現する。
+5. **人の判断**: 担当者は提案を採用・修正・保留する。外部送信、発注、計上、請求、支払いは、候補の確認とは別の承認がある場合だけ確定adapterを通す。
+
+レポートは「共有した」ことを承認にしない。各数値は単一の計算結果から、KPI・グラフ・表・HTMLへ反映する。
+
+## 3. 最初に動かす一つの業務
+
+- **現状**: {{一次資料から読み取れる現在の一連の作業}}
+- **困りごと**: {{再入力・待ち・照合・見落とし・追跡の負担}}
+- **初回体験**: {{入力 → candidate → レビュー → KPI / report → 人手承認までの1経路}}
+- **完了時の利用者**: {{最後に何を見て、どの判断をできるか}}
+- **今回やらないこと**: 実データ移行、本番公開、外部送信、権限変更、実支払い
+
+詳細なフィールド、テーブル、API、状態、画面配置は先に固定しない。
+Evidenceと業務ルールで確定すべき内容だけを `spec/BUILD-BACKLOG.md` へ登録し、作って確認しながら更新する。
+
+## 4. 変えない境界
+
+- Cowork / Foundry / AIの出力は候補。根拠のない値を補わない
+- candidate / final / approval / auditを分ける
+- Code Appsは内部UI、Foundryはアプリ内の提案、external adapterは別承認
+- KPI・バブル・傾向・表・HTMLは同じ結果データを使う
+- 個人情報、金銭、外部送信、権限変更はSPECの承認だけで実行許可にしない
+
+## 5. Evidence と後続ファイル
 
 {_file_table_header(batch_started_at, results)}
 
-## 3. 対象・対象外
+- 詳細なテスト項目、fixture、実行コマンド、AC / T / E2Eは承認後に `spec/TEST-PLAN.md`
+- 実装中に変わるフィールド、API、状態、接続、UI、判断は `spec/BUILD-BACKLOG.md`
+- SPECには「何を体験するか」「どの境界を守るか」だけを残し、詳細契約を二重管理しない
 
-### 対象
+## 6. Preview decision
 
-- 要確認
+- [ ] 30秒の全体図で役割と流れを理解できる
+- [ ] customer journeyが利用者の実作業を表す
+- [ ] Cowork・Code Apps・app-embedded Foundry・人手承認の役割に違和感がない
+- [ ] KPI・優先度・傾向・HTML reportを使う判断が妥当である
+- [ ] 外部送信・金銭・確定処理の境界が妥当である
 
-### 対象外
-
-- SPEC preview 前の fixture / テスト実装
-- SPEC 承認前のアプリ・Agent・Dataverse・外部システムへの書き込み
-- 本番公開・実データ移行・外部送信・請求・支払い・権限変更（別承認）
-
-## 4. To-Be 業務フロー
-
-```mermaid
-flowchart LR
-    INPUT["社内 / 社外の入力"]
-    REGISTER["Cowork: データ登録候補"]
-    REVIEW["担当者レビュー"]
-    CANDIDATE["Dataverse: candidate"]
-    ANALYZE["Cowork: データレビュー / 分析"]
-    UI["Code Apps / Web: KPI・優先度・傾向"]
-    REPORT["Render UI / 表 / HTML レポート"]
-    APPROVE{{"利用者承認"}}
-    FINAL["確定 adapter"]
-
-    INPUT --> REGISTER --> CANDIDATE --> ANALYZE --> UI --> REPORT
-    CANDIDATE --> REVIEW --> APPROVE
-    APPROVE -->|承認| FINAL
-    APPROVE -->|差戻し| REGISTER
-```
-
-実案件では上図を Evidence と依頼に合わせて差し替え、社外連携・会計・発注・支払い等の不可逆操作を別境界として明示する。
-
-## 5. 標準アーキテクチャ
-
-```mermaid
-flowchart LR
-    subgraph EXPERIENCE["利用接点"]
-        APP["Code Apps<br>内部業務の既定 UI"]
-        COWORK["Cowork<br>登録・レビュー・分析・Render UI・HTML"]
-    end
-    subgraph STATE["同じ業務状態"]
-        DV["Dataverse<br>candidate / final / audit"]
-    end
-    subgraph OPTIONAL_AI["必要な場合だけ"]
-        BROKER["App Service broker<br>JWT / schema / side-effect gate"]
-        FOUNDRY["Foundry Prompt Agent<br>Action Proposal"]
-    end
-    subgraph EXTERNAL["承認後だけ"]
-        ADAPTER["deterministic adapter"]
-        SYSTEM["社内 / 社外システム"]
-    end
-
-    APP <--> DV
-    COWORK <--> DV
-    APP --> BROKER --> FOUNDRY
-    FOUNDRY --> BROKER --> APP
-    APP -->|利用者承認| ADAPTER --> DV
-    ADAPTER -->|allowlisted action| SYSTEM
-```
-
-- 内部利用者の既定 UI は Code Apps とし、外部利用者・匿名公開・Power Platform 外の制約がある場合だけ Power Pages / Azure Static Web を比較する
-- Cowork は標準 Microsoft Dataverse プラグインを第一候補とし、同じ candidate / final / audit を扱う
-- Foundry はアプリ内で次の操作を提案する Action Proposal Agent として埋め込み、Agent 365 / Teams colleague と取り違えない
-- 外部システムへの write は Foundry / Cowork の直接ツールにせず、allowlist 化した確定 adapter へ分離する
-
-## 6. Cowork と分析の既定要件
-
-| 領域 | 既定 | 承認境界 |
-|---|---|---|
-| データ登録 | Cowork は候補レコード・下書きを作る | 重要項目・外部影響は利用者確認後だけ確定 |
-| データレビュー | Evidence、差分、欠落、不一致をレビュー表示する | AI 提案は candidate として保存 |
-| データ分析 | 集計・比較・傾向・例外を同じ Dataverse データから分析する | 数値根拠と抽出条件を表示 |
-| 結果表示 | KPI カード、バブルチャート、傾向グラフ、表 | Render UI 実表示失敗時は文字フォールバック |
-| レポート | 保存・印刷・共有向けのスクリプトなし HTML | HTML 生成は外部共有の承認ではない |
-
-明示的な理由なく次の3つを省略しない。
-
-1. **KPI カード**: 主要件数・金額・期限・例外率など、利用者が次行動を判断する最小指標
-2. **バブルチャート優先付け**: X/Y 軸とバブルサイズ・色の意味を明記し、例外 / 案件 / 取引先の優先順位を比較
-3. **傾向分析**: 時系列、移動平均、前期比または計画差分を同じ結果データから表示
-
-該当しない場合は `N/A` と理由、代替表示、データ不足条件を記す。グラフ・表・HTML の値は同じ計算結果から作る。
-
-## 7. データ契約と状態
-
-| Field / State | Required | Source | Validation | Storage |
-|---|---:|---|---|---|
-| 要確認 | 要確認 | 要確認 | 要確認 | candidate / final / audit |
-
-- AI / Cowork が作る候補と、人が承認した確定値を別状態にする
-- 同一入力・再実行は同じ候補 ID / 結果 ID を返す
-- Evidence、input hash、承認者、時刻、結果を監査可能にする
-
-## 8. 業務ルールと禁止副作用
-
-| Rule | Expected behavior |
-|---|---|
-| RULE-01 | 要確認 |
-| RULE-02 | Evidence がない値は補完事実にせず保留または `needs review` にする |
-| RULE-03 | 承認前に外部送信・発注・計上・支払い・権限変更を実行しない |
-
-## 9. プレビュー時の受入意図
-
-ここでは利用者が承認する業務条件だけを記す。`T-*` / `E2E-*` / fixture ファイルは SPEC 承認後に作成する。
-
-| AC (draft) | Scenario | Expected outcome |
-|---|---|---|
-| AC-01 | 正常入力 | 要確認 |
-| AC-02 | 欠落・不一致 | 確定せずレビューへ送る |
-| AC-03 | 承認前 | 禁止副作用が 0 件 |
-| AC-04 | 同じ入力の再実行 | 重複せず同じ結果 ID |
-
-## 10. 未決事項
-
-進行を止める本人判断だけを記す。通常の実装判断・既存資料から解決できる値は質問票にしない。
-
-| Decision | Why it blocks | Safe default / owner |
-|---|---|---|
-| 要確認 | 要確認 | 要確認 |
-
-## 11. プレビュー / 承認ゲート
-
-ユーザーはこの `spec/SPEC.md` だけをレビューする。
-
-- [ ] 目的・対象・対象外が正しい
-- [ ] To-Be フローと構成が正しい
-- [ ] Cowork / Code Apps / Foundry の担当分離が正しい
-- [ ] KPI カード・バブルチャート・傾向分析の採用または `N/A` 理由が正しい
-- [ ] 承認境界と禁止副作用が正しい
-
-明示的な「OK / 承認」を受けたら、同じ SPEC 内で次を固定し、`spec/eval/cases/` と `T-*` / `E2E-*` を生成して実装へ進む。
-本番公開、実データ移行、外部共有、社外送信、権限変更は個別承認が必要であり、SPEC 承認だけで包括許可にならない。
-
-## 12. 承認後の実行順
-
-1. `AC-*` を確定し、fixture を先に作成する
-2. `T-*` を先に失敗させる
-3. 最小の縦切りを実装する
-4. KPI・バブルチャート・傾向・表・HTML の同値性を検証する
-5. Cowork / app / API / Dataverse / 外部副作用境界を E2E で検証する
-6. predeploy / build / test / lint を通過後だけ開発環境へデプロイする
-7. `SpecQualityReviewer` が `PASS / FAIL / UNVERIFIED` を残し、変更点を SPEC・fixture・実装へ反映する
-
-## 13. 変更履歴
-
-- {date_prefix}: 初回 SPEC preview を生成（理由: 単一文書で preview → approval → tests → deploy を開始するため）
+ユーザーが `OK / 承認` したら、`TEST-PLAN.md` と `BUILD-BACKLOG.md` を作り、
+合成fixtureで最小経路を失敗させてから初回デプロイへ進む。
 """
 
 
@@ -1027,8 +952,8 @@ def main() -> int:
         print(f"📁 legacy docs: {docs_dir}")
     print(f"📋 checklist: {checklist_path}")
     print(
-        "次のステップ: spec/SPEC.md をユーザー preview して明示的に承認してもらい、"
-        "承認後に AC / fixture / T-* / E2E-* と実装を生成してください。"
+        "次のステップ: spec/SPEC.md の30秒Mermaidとcustomer journeyをユーザーへpreviewしてもらい、"
+        "承認後に spec/TEST-PLAN.md と spec/BUILD-BACKLOG.md を作って実装へ進んでください。"
     )
 
     return 0

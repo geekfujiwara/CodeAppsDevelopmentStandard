@@ -6,7 +6,9 @@
 
 ```
 spec/
-├── SPEC.md                    # 唯一の preview / approval / implementation contract
+├── SPEC.md                    # 冒頭Mermaid + customer journey
+├── TEST-PLAN.md               # 承認後: AC / T / E2E / fixture / evidence
+├── BUILD-BACKLOG.md           # 承認後: 可変な実装詳細・変更履歴
 ├── input/                     # 変換元ドキュメントを置く
 ├── output/
 │   └── staging/               # ファイル単位 markdown
@@ -130,17 +132,26 @@ Evidence 単位:
 
 Status の既定は `PREVIEW - USER APPROVAL REQUIRED` とする。
 
-- 目的、利用者、対象、対象外
-- source Evidence と事実 / 仮説 / 推奨 / 要確認
-- To-Be 業務フロー Mermaid
-- Code Apps / Cowork / Dataverse / 必要時の app-embedded Foundry Agent の構成 Mermaid
-- Cowork のデータ登録、データレビュー、データ分析、Render UI、HTML report
-- KPI カード、バブルチャート優先付け、傾向分析。不要なら `N/A` と理由
-- candidate / final / audit、idempotency、External write、human approval
-- preview 時の `AC-* (draft)`、未決事項、変更履歴
+1. **冒頭Mermaid**: subgraph付き、利用者・Cowork・Code Apps・Foundry・shared state・承認後adapter
+2. **日本語折返し**: カード文字は `<br/>` で明示的に折り返す
+3. **Customer journey**: Cowork登録→Code Apps確認→分析→HTML report→Foundry提案→人手承認をナラティブで説明
+4. **最初の1経路**: 初回デプロイで動く業務と完了時の利用者状態
+5. **変えない境界**: candidate / final / approval、外部副作用、権限の分離
+6. **Evidence**: sourceとstaging
+7. **Preview decision**: 短いチェックリスト
+
+Mermaidの形は少なくとも次を含む。
+
+```mermaid
+flowchart LR
+    subgraph INPUT["入力<br/>社内・社外"]
+        SOURCE["文書・業務データ"]
+    end
+```
 
 SPEC preview / ユーザーの明示的な `OK` 前に fixture・`T-*` / `E2E-*`・実装・デプロイを作らない。
-承認後に同じ SPEC へ test ID と fixture path を追記し、受入テストから先に失敗させる。
+承認後は `TEST-PLAN.md` へAC・T・E2E・fixtureを置き、`BUILD-BACKLOG.md` へ可変詳細を書く。
+SPECへテスト一覧やfield / API / state tableを追記しない。
 
 ## 7. 旧 docs の構成（`--legacy-docs` の互換用途）
 
@@ -214,19 +225,20 @@ SPEC preview / ユーザーの明示的な `OK` 前に fixture・`T-*` / `E2E-*`
 
 staging が全件完了したら、以下の流れで開発に入る。
 
-1. **SPEC preview**: `spec/SPEC.md` に事実・仮説・推奨・To-Be・構成・分析 UI・境界をまとめる
+1. **SPEC preview**: `spec/SPEC.md` に冒頭Mermaid、customer journey、初回1経路、承認境界をまとめる
 2. **ユーザー承認**: 明示的な `OK / 承認` を待つ。修正なら SPEC だけを更新して再 preview する
-3. **受入設計**: 承認後に `AC-*`・`T-*`・fixture を作る
-4. **テスト先行**: 最小縦切りの実装前に期待どおり失敗する
-5. **実装 / E2E**: 入力→candidate→レビュー→分析 UI→human approval→final adapter を通す
-6. **レビュー / デプロイ**: predeploy と `SpecQualityReviewer` 後だけ開発環境へデプロイする
-7. **変更管理**: SPEC 内の「変更履歴」へ内容・理由・承認を記録する
+3. **作業文書**: 承認後に `TEST-PLAN.md` と `BUILD-BACKLOG.md` を作る
+4. **受入設計**: `TEST-PLAN.md` に `AC-*`・`T-*`・`E2E-*`・fixtureを作る
+5. **テスト先行**: 最小縦切りの実装前に期待どおり失敗する
+6. **実装 / E2E**: 入力→candidate→レビュー→分析 UI→human approval→final adapter を通す
+7. **レビュー / デプロイ**: predeploy と `SpecQualityReviewer` 後だけ開発環境へデプロイする
+8. **変更管理**: 実装で変わった詳細と理由は `BUILD-BACKLOG.md` に記録する
 
-## 11. 最初の実装経路を SPEC 内で定義する
+## 11. 最初の実装経路を TEST-PLAN で定義する
 
 全体文書を重厚に完成させてから開発に入らない。
-SPEC 承認後、最初の1経路の受入ケースを `spec/eval/cases/` に置き、実装前に失敗させる。
-別ファイルの機能 SPEC は作らず、同じ `spec/SPEC.md` へ AC / test ID を追記する。
+SPEC 承認後、最初の1経路の受入ケースを `TEST-PLAN.md` と `spec/eval/cases/` に置き、実装前に失敗させる。
+別ファイルの機能 SPEC は作らず、SPECはナラティブのまま保つ。
 
 - `AC-*` と `T-*` を対応付ける
 - 正常、必須欠落、不一致、再実行、権限、障害を fixture 化する
@@ -237,6 +249,8 @@ SPEC 承認後、最初の1経路の受入ケースを `spec/eval/cases/` に置
 雛形:
 
 - [feature-spec-template.md](feature-spec-template.md)
+- [test-plan-template.md](test-plan-template.md)
+- [build-backlog-template.md](build-backlog-template.md)
 - [acceptance-case-template.json](acceptance-case-template.json)
 - [AI 駆動開発標準](../../standard/references/ai-driven-development.md)
 

@@ -37,8 +37,8 @@ class QuickstartContractTests(unittest.TestCase):
             "publishers", "solutions", "PUBLISHER_PREFIX",
             "spec-builder/SKILL.md", "ワークスペース名", "architecture/SKILL.md",
             "spec/SPEC.md", "preview", "OK / 承認", "Cowork",
-            "KPI カード", "バブルチャート", "傾向分析",
-            "Mermaid コードブロック", "チャットと Markdown の両方",
+            "customer journey", "TEST-PLAN.md", "BUILD-BACKLOG.md",
+            "subgraph", "<br/>", "チャットと Markdown の両方",
             "仮説", "To-Be", "AI 改善", "AskUserQuestion", "organize_input.py",
             "scaffold_from_template.py", "フル構成", "実動作検証",
         ):
@@ -128,6 +128,7 @@ class QuickstartContractTests(unittest.TestCase):
         for requirement in (
             "spec/input/", "organize_input.py", "spec-builder/SKILL.md", "architecture/SKILL.md",
             "templates/", "scaffold.json", "チャットと Markdown の両方",
+            "customer journey", "TEST-PLAN.md", "BUILD-BACKLOG.md",
             "図を質問欄へ入れない", "ユーザーの preview", "明示的な `OK / 承認`",
         ):
             with self.subTest(requirement=requirement):
@@ -185,7 +186,8 @@ class QuickstartContractTests(unittest.TestCase):
         self.assertIn("spec/SPEC.md", design)
         self.assertIn("fixture・テスト・実装・デプロイへ進まない", design)
         self.assertIn("明示的な `OK / 承認`", design)
-        self.assertIn("承認後に `AC-*`", after_approval)
+        self.assertIn("TEST-PLAN.md", after_approval)
+        self.assertIn("BUILD-BACKLOG.md", after_approval)
         self.assertLess(
             workflow.index("ユーザーの明示的な `OK / 承認`"),
             workflow.index("## Step 2:"),

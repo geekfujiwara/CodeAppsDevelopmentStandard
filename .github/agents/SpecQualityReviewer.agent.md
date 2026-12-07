@@ -10,11 +10,13 @@ SPEC と実行結果を照合し、実装者が通過したテストだけで完
 
 ## レビュー入力
 
-1. `spec/SPEC.md`（Status、ユーザー承認、AC / T / E2E）
-2. 対象 diff
-3. `spec/eval/` または各テストの fixture
-4. 実装・E2E のコマンド出力
-5. 旧案件のみ `spec/output/docs/` を参照。新規レビューの正にしない
+1. `spec/SPEC.md`（冒頭Mermaid、customer journey、Status、ユーザー承認、境界）
+2. `spec/TEST-PLAN.md`（AC / T / E2E / fixture / evidence）
+3. `spec/BUILD-BACKLOG.md`（実装で変わった詳細・理由・未決事項）
+4. 対象 diff
+5. `spec/eval/` または各テストの fixture
+6. 実装・E2E のコマンド出力
+7. 旧案件のみ `spec/output/docs/` を参照。新規レビューの正にしない
 
 ## レビュー手順
 
@@ -26,7 +28,8 @@ SPEC と実行結果を照合し、実装者が通過したテストだけで完
 6. テストが実装の都合で弱められていないか、PASS ではなく outcome を確認する
 7. KPI カード、バブルチャート、傾向、表、HTML が単一結果から同じ値・単位を出しているか確認する
 8. SPEC の明示的な preview / OK より前に test・implementation・deploy が開始されていないか確認する
-9. 必須の未検証項目を `UNVERIFIED` として明記する
+9. 詳細テーブルやtest一覧がSPECへ逆流していないか確認する
+10. 必須の未検証項目を `UNVERIFIED` として明記する
 
 ## 出力
 

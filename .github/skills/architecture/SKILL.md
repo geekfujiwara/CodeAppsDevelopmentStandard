@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: "Power Platform のコンポーネントと業務フローを single spec/SPEC.md で設計する。Cowork のデータ登録・レビュー・分析・Render UI・HTML レポート、Code Apps の内部業務 UI、KPI カード・バブル優先度・傾向分析を基本提案し、Foundry は必要時だけアプリ内 Action Proposal Agent として埋め込む。SPEC preview / OK 後にテスト・実装・開発デプロイへ進む。"
+description: "Power Platform / Azure / Foundry / Cowork のコンポーネントを、冒頭Mermaidとcustomer journey中心の薄い spec/SPEC.md で提案する。詳細は TEST-PLAN.md / BUILD-BACKLOG.md へ分離し、SPEC preview / OK 後に初回デプロイへ進む。"
 category: architecture
 triggers:
   - "アーキテクチャ設計"
@@ -74,22 +74,24 @@ triggers:
 6. 失敗時の再実行、状態、観測、rollback
 
 後から変えやすいクラス構成・画面コンポーネント・関数分割は設計文書へ固定しない。
-複数スライスへ影響する判断、不可逆な外部依存、権限・金銭・データ所在の判断だけを
-`spec/SPEC.md` または ADR に残す。
+複数スライスへ影響する判断、不可逆な外部依存、権限・金銭・データ所在の境界はSPECへ短く残し、
+field / API / state / retry等の可変判断は `spec/BUILD-BACKLOG.md` またはADRへ記録する。
 
 ### SPEC preview を初期の成果物にする
 
-最初の提案で作るのは1つの `spec/SPEC.md` である。
+最初の提案で作るのは短い `spec/SPEC.md` である。
 
 1. 依頼・資料・既存コードから事実を抽出する
 2. 事実 / 仮説 / 推奨 / 要確認を分ける
-3. To-Be 業務フローと構成の Mermaid 図を同じ SPEC に入れる
-4. Cowork、Code Apps、Dataverse、必要時の app-embedded Foundry Agent の責務を分ける
-5. KPI カード、バブルチャート、傾向分析の利用条件と `N/A` 理由を入れる
-6. AI、確定処理、人手承認、外部副作用の境界を入れる
-7. ユーザーが preview して `OK / 承認` するまで `spec/eval/cases/`・`T-*`・`E2E-*`・実装・デプロイへ進まない
+3. SPEC冒頭へsubgraph付きMermaidを入れ、日本語カードを `<br/>` で折り返す
+4. その直後へcustomer journeyを入れ、Cowork登録→Code Apps確認→分析→report→Foundry提案→承認を説明する
+5. Cowork、Code Apps、Dataverse、必要時の app-embedded Foundry Agent の責務を短く分ける
+6. KPI カード、バブルチャート、傾向分析をcustomer journeyから理解できるようにする
+7. AI、確定処理、人手承認、外部副作用の境界を入れる
+8. ユーザーが preview して `OK / 承認` するまで `spec/eval/cases/`・`T-*`・`E2E-*`・実装・デプロイへ進まない
 
-承認後は同じ SPEC 内へテスト ID と実行証跡を追加する。本番公開・外部送信・実データ移行・権限変更は別ゲートとする。
+承認後はテストID・実行証跡を `TEST-PLAN.md`、実装判断を `BUILD-BACKLOG.md` へ追加する。
+本番公開・外部送信・実データ移行・権限変更は別ゲートとする。
 
 ### Cowork 中心の業務運用と分析を標準に含める
 
@@ -138,7 +140,8 @@ App -> Entra-protected connector -> App Service broker -> Managed Identity -> Fo
 
 AI の出力を「正しい値」ではなく **候補** として扱う。
 金額・価格・外部送信・支払い・権限変更は、AI だけの判断で system of record を更新させない。
-各スライスの `SPEC.md` へ上表と禁止副作用を書き、`AC-*` / `T-*` で証明する。
+`SPEC.md` へ上表の責務と禁止副作用を短く書き、`TEST-PLAN.md` の `AC-*` / `T-*` で証明する。
+field / API / state / retry / UIの変化は `BUILD-BACKLOG.md` に記録する。
 
 **SharePoint URL だけでは直接接続の指示と解釈しない。** Code Apps の業務データは、直接接続・継続利用が
 明示された場合を除き **Dataverse に移行**する。URL は仕様・移行元の参照情報として扱う。
@@ -161,8 +164,8 @@ Code Apps + Dataverse を既定とする構成、段階的な実装計画まで�
 白紙の要件ヒアリングや既存システムの単純なリフト&シフトで終わらせない。
 
 **業務フロー図とアーキテクチャ図を Mermaid コードブロックでチャットと Markdown の両方へ出力する。**
-業務フロー、構成、AI 改善、入出力、境界、受入意図、実装計画は `spec/SPEC.md` 1 ファイルへ統合する。
-fixture は SPEC 承認後に `spec/eval/cases/` へ置き、`T-*` / `E2E-*` の ID だけを同じ SPEC へ追記する。
+業務全体を30秒で理解するMermaid、customer journey、主要責務、境界は `spec/SPEC.md` へ統合する。
+fixture は SPEC 承認後に `spec/eval/cases/`、`T-*` / `E2E-*` は `spec/TEST-PLAN.md`、実装判断は `spec/BUILD-BACKLOG.md` へ置く。
 旧5文書は明示的な互換要件がある場合だけ生成する。
 図は質問ポップアップ内に入れない。推奨案・代替案・判断材料はチャットに示す。
 既存リポジトリの `templates/` / `samples/`・マニフェスト・前提条件を調べ、適合するテンプレートの
@@ -943,11 +946,11 @@ AskUserQuestion で次のように尋ねる:
 - [ ] **画面設計はブロックの組み合わせで決めたか？** → 同じ CRUD をテーブル数だけ量産しない。可視化ニーズがあれば **ReactFlow を第一候補**に（[設計リファレンス §4](references/design-patterns.md#4-画面設計ブロックの組み合わせテンプレ化しない設計)）
 - [ ] **SharePoint URL を直接接続の指示と誤解していないか？** → 明示指定がなければ Dataverse 移行 + Code Apps とする
 - [ ] **環境診断を不要な着手条件にしていないか？** → 通常は開発・初回 push を優先。明示依頼時または障害時だけ §10 へ進む
-- [ ] **最小スライスの SPEC があるか？** → 入出力・AI候補・確定検証・人手承認・禁止副作用・`AC-*` / `T-*` が 1〜3 ページで定義されている
+- [ ] **短いSPEC + TEST-PLAN + BUILD-BACKLOGがあるか？** → SPECは冒頭図とcustomer journey、TEST-PLANはAC / T / E2E、BUILD-BACKLOGは可変詳細
 - [ ] **最初のE2Eを構成できるか？** → 画面または入力、データ保存、AI / 確定処理、表示 / 帳票までを同じ fixture でつなげられる
 - [ ] **AIの誤りを確定処理が止められるか？** → 数量・金額・日付・必須項目・権限・冪等性・根拠のない補完をコードで検証する
 - [ ] **高リスク副作用の承認境界があるか？** → 金銭、外部送信、会計確定、支払い、権限変更を AI 単独で実行しないテストがある
-- [ ] **独立レビューを指せるか？** → `SpecQualityReviewer` が SPEC、diff、テスト出力を実装者と別コンテキストで照合できる
+- [ ] **独立レビューを指せるか？** → `SpecQualityReviewer` が SPEC、TEST-PLAN、BUILD-BACKLOG、diff、テスト出力を実装者と別コンテキストで照合できる
 
 ---
 

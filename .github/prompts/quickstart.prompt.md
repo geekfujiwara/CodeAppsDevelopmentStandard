@@ -24,10 +24,12 @@ agent: agent
   業務資料の整理・変換は `spec-builder/SKILL.md` に従う。
   `architecture` で To-Be 業務・AI 改善・既存リポジトリの適切なテンプレートと選定理由を提案する。
   抽出事実・仮説・推奨を区別し、単純なリフト&シフトにしない。
-  成果物は `spec/SPEC.md` 1ファイルにし、Cowork のデータ登録・レビュー・分析・Render UI・HTML report、
-  KPI カード・バブルチャート優先付け・傾向分析、To-Be と構成 Mermaid、AI / 確定処理 / 人手承認境界を含める。
+  成果物は短い `spec/SPEC.md` にし、冒頭subgraph Mermaidと直後のcustomer journeyへ
+  Cowork のデータ登録、Code Apps の監視、分析・HTML report、アプリ内Foundryの推奨、人手承認を含める。
+  日本語カードは `<br/>` で折り返し、field / API / state / test一覧をSPECへ入れない。
   SPEC だけをユーザーへ preview し、明示的な `OK / 承認` を得るまでは fixture・テスト・実装・デプロイへ進まない。
-- SPEC 承認後: `AC-*` / `T-*` と正常・欠落・不一致・再実行・権限・外部障害の fixture を先に作成し、
+- SPEC 承認後: `spec/TEST-PLAN.md` と `spec/BUILD-BACKLOG.md` を作成する。
+  `AC-*` / `T-*` / `E2E-*` と正常・欠落・不一致・再実行・権限・外部障害の fixture を先にTEST-PLANへ作成し、
   テストを先に実行して失敗を確認してから実装する。
 - 業務フローとアーキテクチャの Mermaid 図を**チャットと Markdown の両方**へ出力し、
   図は質問ポップアップ内に入れない。既知事項や通常の実装判断で AskUserQuestion を繰り返さない。

@@ -33,8 +33,8 @@ Following the [quickstart procedure](.github/skills/standard/references/quicksta
 | Step | What it does |
 |---|---|
 | 0 | Places or updates the development standard, prepares the shared `auth_helper.py`, `.env`, and interactive sign-in authentication cache, and verifies cache reuse. It starts from the stated request and materials instead of inserting a mandatory post-authentication checkpoint. It asks only for blockers requiring your judgment. |
-| 1 | Safely moves business materials into `spec/input/` and creates one `spec/SPEC.md` preview. The SPEC includes the To-Be business flow, Mermaid architecture, Cowork data registration/review/analysis, KPI cards, bubble-chart prioritization, trend analysis, Render UI / HTML report requirements, and approval / side-effect boundaries. The user reviews and explicitly approves this single document. |
-| 2 | After SPEC approval, creates executable acceptance IDs, fixtures, and initially failing tests. Then it uses the authentication cache to inspect Power Platform and Dataverse, plus Azure only when needed, and finalizes the configuration. |
+| 1 | Safely moves business materials into `spec/input/` and creates a short `spec/SPEC.md` with a subgraph Mermaid overview first, then a concrete customer journey for Cowork registration, Code Apps monitoring, analytics, HTML report, Foundry proposals, and human approval. The user reviews only this narrative SPEC. |
+| 2 | After SPEC approval, creates `spec/TEST-PLAN.md` and `spec/BUILD-BACKLOG.md`, then adds fixtures and initially failing tests. Detailed fields / APIs / states stay out of SPEC and evolve in the backlog. |
 | 3 | Implements the smallest end-to-end path, expands to the material/template-based full configuration, runs quality and pre-deployment checks, deploys to development, verifies actual operation, and runs `SpecQualityReviewer`. It reports “all complete” only when every required item has evidence. |
 
 Copilot investigates what it can determine on its own and does not keep asking about known details or routine implementation decisions.
@@ -54,7 +54,7 @@ Scan candidate environments, prepare auth_helper.py and .env, and set up an auth
 Do not insert a mandatory post-authentication question. Continue from the stated scope and materials.
 If there are no materials, select a safe proposal from the folder purpose and state the assumption.
 Safely move and organize business materials from the root into spec/input/ and run spec-builder.
-Create one spec/SPEC.md preview containing the workflow, architecture, Cowork data operations, KPI / bubble / trend requirements, and approval boundaries. Do not create tests or deploy until I explicitly approve that SPEC. After approval, add acceptance fixtures and failing tests before implementation.
+Create one short spec/SPEC.md with a subgraph Mermaid overview at the top and a concrete customer journey immediately after it. Keep field/API/state/test tables out of SPEC. Do not create tests or deploy until I explicitly approve it. After approval, create TEST-PLAN.md and BUILD-BACKLOG.md, then add fixtures and failing tests.
 If there are no materials, flesh out the selected idea. Then investigate what you can determine on your own and do not ask me again about known details.
 Do not ask me to define business requirements from scratch. As a professional consultant, use industry knowledge and best practices to fill gaps,
 and propose business improvements, recommended AI features, architecture, and a suitable existing template in this repository.
@@ -155,8 +155,8 @@ Copilotは[クイックスタート実行手順](.github/skills/standard/referen
 | Step | 実行する内容 |
 |---|---|
 | 0 | GitHubの標準を配置・更新し、共通`auth_helper.py`・`.env`・インタラクティブサインインの認証キャッシュと再利用検証を準備。依頼・資料・既存設定から要件と範囲を特定し、**認証後の質問停止を必須にせず、そのまま作業を開始します。** 本人しか決められない承認・実装先・外部影響だけが不明な場合にまとめて確認し、その操作だけを保留します。 |
-| 1 | 依頼と資料から単一の`spec/SPEC.md`を作成します。To-Be業務フロー、Mermaid構成、Coworkのデータ登録・レビュー・分析、KPIカード、バブルチャート優先付け、傾向分析、Render UI / HTMLレポート、承認・副作用境界を含めます。まずこの1文書だけをユーザーがpreviewし、明示的に承認します。 |
-| 2 | SPEC承認後にだけ、受入ID・fixture・最初に失敗するテストを作成します。その後、認証キャッシュでPower Platform / Dataverse、必要時だけAzureを調査し、理由付きで構成を確定します。 |
+| 1 | 依頼と資料から、冒頭subgraph Mermaidと直後のcustomer journeyを中心にした短い`spec/SPEC.md`を作成します。Cowork登録、Code Apps監視、分析、HTMLレポート、Foundry提案、人手承認が一読で分かる形にします。 |
+| 2 | SPEC承認後にだけ`spec/TEST-PLAN.md`と`spec/BUILD-BACKLOG.md`を作り、受入・fixture・最初に失敗するテストと、実装中に変わる詳細を分離します。 |
 | 3 | 最小の縦切りを先に実装し、テストと人手承認境界を確認してから資料・テンプレートに基づく**フル構成**へ広げます。品質テスト・プレデプロイ・開発デプロイ・実動作検証と`SpecQualityReviewer`による独立レビューを行い、実際の構成図・各URL・証跡を共有します。全必須項目が検証済みの場合だけ「全て完了」と報告します。 |
 
 **明示済みの内容を聞き直さず、既知事項や通常の実装判断で質問を繰り返しません。**
@@ -179,8 +179,8 @@ https://github.com/geekfujiwara/CodeAppsDevelopmentStandard クイックスタ�
 本人しか決められない承認・実装先・外部影響だけが未解決なら、関連する質問を一度にまとめて。
 その回答を要する操作だけを保留し、SPEC承認前は資料整理・Evidence抽出・SPEC改善だけを継続して。
 ルートの業務資料をspec/inputへ安全に移動・整理してspec-builderを実行し、資料がなければ目的に合う案を仮説付きで具体化して。
-単一のspec/SPEC.mdへ業務フロー・構成・Coworkの登録/レビュー/分析・KPI/バブル/傾向・承認境界をまとめてpreviewし、私の明示的なOKまでfixture・テスト・実装・デプロイへ進まないで。
-OK後に受入ID・fixture・テストを作り、実装前にテストが失敗することを確認して。
+短いspec/SPEC.mdの冒頭にsubgraph Mermaid、直後にcustomer journeyを入れ、field/API/state/test一覧は入れないでpreviewし、私の明示的なOKまでfixture・テスト・実装・デプロイへ進まないで。
+OK後にTEST-PLAN.mdとBUILD-BACKLOG.mdを作り、受入ID・fixture・テストを分離し、実装前にテストが失敗することを確認して。
 その後は自分で分かることを調べ、既知事項や通常の実装判断を質問し直さないで。
 業務要件を一から質問せず、プロのコンサルタントとして業界知識とベストプラクティスから補完し、
 業務改善・推奨AI機能・architecture・既存リポ内の適切なテンプレートを提案して。

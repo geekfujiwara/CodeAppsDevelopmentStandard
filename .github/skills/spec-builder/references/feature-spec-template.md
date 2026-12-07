@@ -1,162 +1,87 @@
-# {機能 / 業務ユースケース名}
+# {業務 / 機能名}
 
 - Status: `PREVIEW - USER APPROVAL REQUIRED` / `APPROVED`
 - Owner: {担当}
-- Sources: {Excel の `Sheet!A1`、PDF のページ、既存コード、依頼文}
-- Outcome: {利用者が最後に得る状態}
-- Source of truth: `spec/SPEC.md`
+- Source: {一次資料、Evidence、依頼}
+- Working files: 承認後に `TEST-PLAN.md` / `BUILD-BACKLOG.md`
 
-## 1. Outcome and scope
-
-`Given / When / Then` で利用者の1回の経路を1つ記す。
-
-### In
-
--
-
-### Out
-
-- SPEC 承認前の fixture / `T-*` / `E2E-*` / 実装 / デプロイ
-- 本番公開、実データ移行、外部共有・送信、権限変更（別承認）
-
-## 2. Facts, hypotheses, and open decisions
-
-| Type | Statement | Evidence / default |
-|---|---|---|
-| Fact |  |  |
-| Hypothesis |  |  |
-| Recommendation |  |  |
-| Open decision |  |  |
-
-通常の実装判断まで質問にしない。本人の決定が不可欠な項目だけを書く。
-
-## 3. To-Be business flow
+## 1. 30秒で分かる全体像
 
 ```mermaid
 flowchart LR
-    INPUT["社内 / 社外入力"]
-    REGISTER["Cowork: 登録候補"]
-    REVIEW["レビュー"]
-    ANALYZE["分析・優先付け"]
-    OUTPUT["Render UI / 表 / HTML"]
-    APPROVE{{"利用者承認"}}
-    FINAL["確定処理"]
+    subgraph INPUT["入力<br/>社内・社外"]
+        I1["メール・FAX<br/>文書・業務データ"]
+    end
+    subgraph WORK["人とAIの仕事<br/>候補を作る"]
+        CW["Cowork<br/>登録・レビュー<br/>分析・レポート"]
+        APP["Code Apps<br/>ダッシュボード<br/>Action Center"]
+        AGENT["アプリ内 Foundry<br/>次の行動を<br/>自動提案"]
+    end
+    subgraph STATE["共有する状態"]
+        DV["Dataverse<br/>candidate・final<br/>approval・audit"]
+        RESULT["単一の結果データ<br/>KPI・優先度<br/>傾向・表・HTML"]
+    end
+    subgraph EXEC["人が確認してから"]
+        HUMAN["担当者 / 管理者<br/>承認・差戻し"]
+        ADAPTER["確定的 adapter<br/>許可済み操作のみ"]
+        EXT["社内・社外<br/>システム"]
+    end
 
-    INPUT --> REGISTER --> REVIEW --> ANALYZE --> OUTPUT
-    REVIEW --> APPROVE
-    APPROVE -->|承認| FINAL
-    APPROVE -->|差戻し| REGISTER
-```
-
-## 4. Architecture
-
-```mermaid
-flowchart LR
-    COWORK["Cowork<br>登録 / レビュー / 分析"]
-    APP["Code Apps<br>内部業務 UI"]
-    DV["Dataverse<br>candidate / final / audit"]
-    AGENT["App-embedded Foundry Agent<br>必要な場合だけ"]
-    ADAPTER["Deterministic adapter"]
-    EXTERNAL["社内 / 社外システム"]
-
-    COWORK <--> DV
+    I1 --> CW
+    I1 --> APP
+    CW <--> DV
     APP <--> DV
     APP --> AGENT --> APP
-    APP -->|人手承認| ADAPTER --> DV
-    ADAPTER -->|allowlisted action| EXTERNAL
+    DV --> RESULT --> CW
+    RESULT --> APP
+    APP --> HUMAN
+    HUMAN -->|承認| ADAPTER --> EXT
+    HUMAN -->|候補へ戻す| CW
+    ADAPTER --> DV
 ```
 
-- 内部利用者の既定 UI: Code Apps
-- Cowork: Microsoft 標準 Dataverse プラグインを第一候補。コード・スキルは業務固有機能に集中
-- Foundry: 必要な場合だけアプリ内部の Action Proposal Agent。Agent 365 / Teams colleague を暗黙に選ばない
-- 外部書き込み: allowlist と確定的バリデーションを通す adapter に分離
+日本語カードは `<br/>` で折り返し、図だけで利用者・責務・状態・承認位置を読めるようにする。
+固有のシステム名・役割・例外だけを図へ差し替える。詳細なテーブルやAPIは載せない。
 
-## 5. Cowork and analysis baseline
+## 2. Customer journey
 
-| Capability | Requirement | Acceptance evidence |
-|---|---|---|
-| Data registration | Cowork から候補データ / 下書きを登録できる | 登録前 preview、Evidence、再実行 ID |
-| Data review | 差分、欠落、不一致、Evidence を確認できる | `needs review` へ分岐 |
-| Data analysis | 同じ結果セットで集計・比較・例外分析を行う | 数値の抽出条件と一致 |
-| Render UI | KPI と優先度 / 傾向の表示を返す | 実表示または明示的な fallback |
-| HTML report | 保存・印刷・共有用のスクリプトなし HTML | 表・カード・グラフと数値一致 |
+1. **登録**: {担当者}がCoworkの `{skill}` で{データ / 文書}の候補を登録する
+2. **確認**: {管理者}がCode AppsでKPI・優先度・傾向を見て、対応順を決める
+3. **分析**: {担当者}がCoworkの `{analysis-skill}` で表・Render UI・HTMLレポートを作る
+   例: [HTMLレポート例](output/reports/{scenario}-report.html)
+4. **提案**: Code Apps内のFoundry Agentが過去事例・登録データ・期限から次の行動を提案する
+5. **判断**: 利用者が採用・修正・保留し、外部actionが必要なら別の承認を経て確定処理へ進む
 
-次を基本要件にし、不要なら `N/A` と理由を書く。
+この物語を読んだ利用者が、最初のデプロイで何をどこから操作できるかを想像できる長さにする。
 
-1. KPI カード: 件数・金額・期限・例外率など次の判断へ直結する最小指標
-2. バブルチャート: X/Y 軸、サイズ、色、優先度ロジックを明記
-3. 傾向分析: 時系列、前期比、移動平均または計画差分
+## 3. 最初に動かす一つの経路
 
-## 6. Data and state contract
+- **現在**: {1〜2文}
+- **初回デプロイ**: {入力 → candidate → レビュー → KPI / report → 人手判断}
+- **完了時**: {利用者が得る状態・判断}
+- **対象**: {初回に含む業務・利用者}
+- **対象外**: {実データ移行・本番公開・外部送信・金銭処理など}
 
-| Field / State | Required | Source | Validation | Target |
-|---|---:|---|---|---|
-|  |  |  |  | candidate / final / audit |
+細かな仕様は先に固定せず、実装後に変更した場合は `BUILD-BACKLOG.md` へ理由と差分を記録する。
 
-- candidate と final は同じ権限・状態遷移にしない
-- idempotency key と Evidence を保持する
-- graph / table / HTML は単一の結果データから生成する
+## 4. 変えない境界
 
-## 7. Rules
+- AI / Cowork / Foundryの出力は候補であり、根拠のない値を補完しない
+- candidate / final / approval / auditを分ける
+- 外部送信・金銭・権限変更は別承認と確定的adapterを経る
+- KPI・バブル・傾向・表・HTMLは同じresults setから作る
 
-| Rule ID | Expected behavior |
-|---|---|
-| RULE-01 |  |
-| RULE-02 | Evidence のない値は事実補完せず `needs review` にする |
+## 5. Preview decision
 
-## 8. AI / deterministic / human boundary
+- [ ] 全体図で役割・流れ・承認位置を理解できる
+- [ ] customer journeyが実際の利用者体験を表す
+- [ ] 最初に動かす1経路が小さく、価値がある
+- [ ] detailを作ってから変える方針と、分離先を理解できる
+- [ ] 人手承認と禁止副作用が妥当である
 
-| Layer | Allowed | Must not |
-|---|---|---|
-| AI / Cowork | 抽出、分類、要約、提案、分析、候補保存 | Evidence なし補完、承認、外部送信、支払い、権限変更 |
-| Deterministic validation | schema、数量・金額・日付照合、冪等性、allowlist | 自然言語だけで成功判定する |
-| Human approval | 例外、価格、外部送信、会計確定、支払い | 根拠を確認せずに適用 |
+`OK / 承認` 後に次を作る。
 
-## 9. Acceptance intent before approval
+- [`TEST-PLAN.md`](TEST-PLAN.md): AC / T / E2E、fixture、command、PASS / FAIL / UNVERIFIED
+- [`BUILD-BACKLOG.md`](BUILD-BACKLOG.md): 実装で判明したフィールド、API、状態、接続、UI、未決事項、変更履歴
 
-SPEC preview の段階では業務上の受入意図だけを置く。
-
-| AC (draft) | Scenario | Expected outcome |
-|---|---|---|
-| AC-01 | 正常 |  |
-| AC-02 | 欠落 / 不一致 | 確定せずレビューへ送る |
-| AC-03 | 承認前 | 禁止副作用 0 件 |
-| AC-04 | 再実行 | 同じ idempotency / result ID |
-
-## 10. Executable acceptance contract after approval
-
-ユーザーが SPEC の preview を承認した後だけ追加する。
-
-| AC | Scenario | Test ID | Fixture | Verifier |
-|---|---|---|---|---|
-|  |  |  | `spec/eval/cases/...` |  |
-
-`T-*` は自動テスト、`E2E-*` は実ユーザー経路または同等 harness の証跡を指す。
-
-## 11. Side effects and failure handling
-
-- External write:
-- Retry / idempotency:
-- Human approval:
-- Rollback:
-- Observability:
-- Data cleanup:
-
-## 12. Preview and approval gate
-
-- [ ] Outcome / scope / To-Be / architecture を preview した
-- [ ] Cowork の登録・レビュー・分析・表示・HTML report の範囲を確認した
-- [ ] KPI card / bubble chart / trend analysis の採用または `N/A` 理由を確認した
-- [ ] 人手承認と禁止副作用を確認した
-- [ ] ユーザーが明示的に `OK` / 承認した
-
-承認後だけ fixture・実行テスト・実装・開発デプロイへ進む。
-本番公開・実データ移行・外部共有・権限変更は別承認にする。
-
-## 13. Demo and evidence
-
-- Demo command:
-- Expected evidence:
-- Actual evidence:
-- Independent review:
-- Residual risk:
+SPEC へテスト一覧や設計詳細を後から追記しない。
