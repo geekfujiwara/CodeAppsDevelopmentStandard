@@ -470,7 +470,7 @@ def publish_issue(
             search = gh(
                 [
                     "pr", "list", "--repo", repo, "--state", "open",
-                    "--search", f"\"{incident['id']}\" in:body",
+                    "--search", f"{incident['id']} in:title",
                     "--limit", "1", "--json", "number,url",
                 ],
                 check=False,

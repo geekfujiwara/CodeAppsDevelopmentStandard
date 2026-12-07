@@ -275,6 +275,50 @@ class ApplicationInsightsIncidentTests(unittest.TestCase):
         self.assertFalse(published["remediationRequired"])
         self.assertTrue(published["issue"]["reused"])
 
+    def test_open_incident_with_existing_title_match_is_not_reimplemented(self):
+        plan = MODULE.detect_incidents(
+            query([[
+                "2026-12-07T06:14:35Z",
+                "",
+                "",
+                "",
+                "",
+                "Feedback write failed",
+                3,
+                "AppTraces",
+            ]]),
+            self.policy,
+        )
+        incident_id = plan["incidents"][0]["id"]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            MODULE.materialize(plan, self.policy, directory)
+
+            def fake_gh(args, **_kwargs):
+                stdout = ""
+                if args[:2] == ["issue", "list"]:
+                    stdout = json.dumps([{
+                        "number": 2,
+                        "url": "https://example.test/issues/2",
+                        "state": "OPEN",
+                    }])
+                elif args[:2] == ["pr", "list"]:
+                    self.assertIn(f"{incident_id} in:title", args)
+                    stdout = json.dumps([{
+                        "number": 3,
+                        "url": "https://example.test/pull/3",
+                    }])
+                return type("Result", (), {
+                    "stdout": stdout,
+                    "returncode": 0,
+                })()
+
+            with patch.object(MODULE, "gh", side_effect=fake_gh):
+                published = MODULE.publish_issue(
+                    plan, "owner/repo", directory, execute=True
+                )
+        self.assertFalse(published["remediationRequired"])
+
 
 if __name__ == "__main__":
     unittest.main()
