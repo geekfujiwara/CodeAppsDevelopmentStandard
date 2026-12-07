@@ -5,11 +5,19 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from document_io import SUPPORTED_EXTENSIONS, sha256_of
+from excel_io import WorkbookExtractionError, extract_workbook_markdown
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
 
 TEXT_EXTENSIONS = {".md", ".txt", ".html", ".htm"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
@@ -97,6 +105,14 @@ def parse_args() -> argparse.Namespace:
         help=(
             "conversion チェックリスト JSON のパス。"
             f" 省略時は `{DEFAULT_CHECKLIST_PATH}`"
+        ),
+    )
+    parser.add_argument(
+        "--overwrite-doc-templates",
+        action="store_true",
+        help=(
+            "既存の docs テンプレートも再生成する。承認済み内容を上書きするため"
+            " 明示した場合だけ使用する"
         ),
     )
     return parser.parse_args()
@@ -511,7 +527,7 @@ def build_test_requirements_doc(batch_started_at: str, results: list[ConversionR
 
 
 def build_index_doc(batch_started_at: str, results: list[ConversionResult]) -> str:
-    completed = sum(1 for r in results if r.status == "already-completed")
+    completed = sum(1 for r in results if r.status in {"success", "already-completed"})
     pending = len(results) - completed
     date_prefix = batch_started_at[:10]
     return f"""# 要件定義書 インデックス
@@ -597,7 +613,10 @@ def main() -> int:
 
     if agent_ocr_mode:
         print("🖼️  画像は agent-ocr で処理します。")
-    print("📄  画像以外は anthropics/skills で処理します（staging へ pending-skills を出力）。")
+    print(
+        "📄  xlsx は openpyxl で直接抽出し、それ以外の Office 文書は "
+        "anthropics/skills で処理します。"
+    )
 
     base_dir = input_path if input_path.is_dir() else input_path.parent
     results: list[ConversionResult] = []
@@ -644,6 +663,8 @@ def main() -> int:
             is_completed = True
             if ext in IMAGE_EXTENSIONS:
                 processor = "agent-ocr"
+            elif ext == ".xlsx":
+                processor = "openpyxl"
             elif ext in TEXT_EXTENSIONS:
                 processor = "inline-text-copy"
 
@@ -669,7 +690,20 @@ def main() -> int:
             print(f"✅ already-completed: {relative_key} -> {staging_path.name}")
             continue
 
-        if ext in IMAGE_EXTENSIONS:
+        if ext == ".xlsx":
+            try:
+                workbook_markdown = extract_workbook_markdown(source_path)
+            except WorkbookExtractionError as exc:
+                raise SystemExit(
+                    f"Excel 抽出に失敗しました: {relative_key}. {exc}"
+                ) from exc
+            write_text(staging_path, workbook_markdown)
+            processor = "openpyxl"
+            status = "success"
+            message = "xlsx cells extracted with evidence coordinates"
+            is_completed = True
+            print(f"✅ extracted-xlsx: {relative_key} -> {staging_path.name}")
+        elif ext in IMAGE_EXTENSIONS:
             write_text(staging_path, build_pending_ocr_markdown(source_path))
             pending_ocr_items.append({
                 "source_path": str(source_path),
@@ -780,22 +814,27 @@ def main() -> int:
     test_doc = docs_dir / "test-requirements.md"
     index_doc = docs_dir / "index.md"
 
-    all_docs_exist = all(
-        p.exists() for p in [business_doc, functional_doc, design_doc, test_doc, index_doc]
-    )
-    if processed_count > 0 or not all_docs_exist:
-        write_text(business_doc, build_business_requirements_doc(batch_started_at, results))
-        write_text(functional_doc, build_functional_requirements_doc(batch_started_at, results))
-        write_text(design_doc, build_design_requirements_doc(batch_started_at, results))
-        write_text(test_doc, build_test_requirements_doc(batch_started_at, results))
-        write_text(index_doc, build_index_doc(batch_started_at, results))
+    doc_builders = {
+        business_doc: build_business_requirements_doc,
+        functional_doc: build_functional_requirements_doc,
+        design_doc: build_design_requirements_doc,
+        test_doc: build_test_requirements_doc,
+        index_doc: build_index_doc,
+    }
+    preserved_docs: list[Path] = []
+    for path, builder in doc_builders.items():
+        if path.exists() and not args.overwrite_doc_templates:
+            preserved_docs.append(path)
+            continue
+        write_text(path, builder(batch_started_at, results))
+        print(f"📝 wrote: {path}")
 
-        print(f"📝 wrote: {business_doc}")
-        print(f"📝 wrote: {functional_doc}")
-        print(f"📝 wrote: {design_doc}")
-        print(f"📝 wrote: {test_doc}")
-        print(f"📝 wrote: {index_doc}")
-    else:
+    if preserved_docs:
+        print(
+            "🔒 既存 docs を保護しました。staging の差分を仕様へ統合してください: "
+            + ", ".join(path.name for path in preserved_docs)
+        )
+    if processed_count == 0 and not args.overwrite_doc_templates:
         print(f"✅ 未完了変換はありません。既存の `{docs_dir}` を参照して開発を進めてください。")
 
     print(f"📁 staging: {output_staging}")

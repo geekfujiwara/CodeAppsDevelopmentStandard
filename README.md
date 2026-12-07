@@ -32,12 +32,14 @@ Following the [quickstart procedure](.github/skills/standard/references/quicksta
 
 | Step | What it does |
 |---|---|
-| 0 | Places or updates the development standard, prepares the shared `auth_helper.py`, `.env`, and interactive sign-in authentication cache, and verifies cache reuse. **After authentication, it pauses to ask about your needs and scope with `AskUserQuestion` and waits for your response.** If materials are present, it offers choices such as continuing through development, deployment, and testing based on those materials; otherwise it presents several concrete app ideas based on the folder name. |
-| 1 | After you choose to continue, safely moves and organizes business materials from the root into `spec/input/`, then uses `spec-builder` to create specifications. `architecture` proposes business improvements, recommended AI features, and a suitable existing template, and outputs **business workflow and architecture diagrams in Mermaid both in chat and in Markdown**. Diagrams are not placed inside question pop-ups. |
+| 0 | Places or updates the development standard, prepares the shared `auth_helper.py`, `.env`, and interactive sign-in authentication cache, and verifies cache reuse. It starts from the stated request and materials instead of inserting a mandatory post-authentication checkpoint. It asks only for blockers requiring your judgment. |
+| 1 | Safely moves and organizes business materials from the root into `spec/input/`, then uses `spec-builder` to extract traceable facts. It produces short `SPEC.md` feature slices, executable acceptance IDs, fixtures, and the existing roll-up documents; `architecture` proposes business improvements, recommended AI features, and a suitable existing template, and outputs **business workflow and architecture diagrams in Mermaid both in chat and in Markdown**. Diagrams are not placed inside question pop-ups. |
 | 2 | Uses the authentication cache to inspect Power Platform environments and Dataverse tables, publishers, and solutions. When needed, it also inspects Azure subscriptions, resource groups, AI models, and regions, then finalizes the configuration with rationale. |
-| 3 | Implements the **full configuration based on the materials and template, runs quality tests and pre-deployment checks, deploys to the development environment, and verifies actual operation**. It shares the actual architecture diagram, URLs, and test results, and updates documentation and implementation status. It reports “all complete” only when every required item has been verified. |
+| 3 | First implements the smallest end-to-end feature slice and confirms its tests and human-review boundary, then expands to the **full configuration based on the materials and template**. It runs quality tests and pre-deployment checks, deploys to the development environment, verifies actual operation, and independently reviews each slice with `SpecQualityReviewer`. It reports “all complete” only when every required item has evidence. |
 
-The one-time requirements check after authentication is retained. **After you respond, Copilot investigates what it can determine on its own and does not keep asking about known details or routine implementation decisions.** If there are no materials, it develops the selected idea with its assumptions stated. Requests limited to proposals or preparation are respected.
+Copilot investigates what it can determine on its own and does not keep asking about known details or routine implementation decisions.
+It uses `AskUserQuestion` only when a blocker requires the user's decision.
+If there are no materials, it develops a safe proposal with its assumptions stated. Requests limited to proposals or preparation are respected.
 
 Environment scanning gathers information such as connection targets. It does not normally perform advance checks for DLP, ACP, or Code Apps permissions.
 Existing files and company standards are protected. Copilot waits for your response only when your judgment is needed for authentication, environment selection, or similar actions, then continues.
@@ -49,11 +51,10 @@ For a more detailed prompt, copy the following (after setup, you can also run it
 https://github.com/geekfujiwara/CodeAppsDevelopmentStandard Quickstart.
 Do not stop after placing .github/agents, .github/skills, and the template .gitignore.
 Scan candidate environments, prepare auth_helper.py and .env, and set up an authentication cache using interactive sign-in.
-Pause here, ask about my needs with AskUserQuestion, and wait for my response.
-If materials are present, offer choices to continue based on those materials, change the scope, or stop after preparation.
-If there are no materials, first suggest multiple app ideas based on the folder name and let me choose.
-For the continue option, state that it covers development, deployment, and testing in the development environment based on the materials and template.
-After I choose to continue, safely move and organize business materials from the root into spec/input/ and run spec-builder.
+Do not insert a mandatory post-authentication question. Continue from the stated scope and materials.
+If there are no materials, select a safe proposal from the folder purpose and state the assumption.
+Safely move and organize business materials from the root into spec/input/ and run spec-builder.
+Create a one-to-three-page SPEC for the first feature slice, then add acceptance fixtures and failing tests before implementation.
 If there are no materials, flesh out the selected idea. Then investigate what you can determine on your own and do not ask me again about known details.
 Do not ask me to define business requirements from scratch. As a professional consultant, use industry knowledge and best practices to fill gaps,
 and propose business improvements, recommended AI features, architecture, and a suitable existing template in this repository.
@@ -61,6 +62,7 @@ Output Mermaid diagrams for the business workflow and architecture both in chat 
 Do not put diagrams inside question pop-ups. Present recommended proposals in chat and distinguish facts from assumptions.
 Use the authentication cache to inspect existing Power Platform environments and inspect Azure only when needed, then finalize the configuration.
 Within the approved development scope, implement the full configuration, run quality tests, deploy, and verify actual operation.
+Start with the smallest working slice, review each slice against its SPEC with SpecQualityReviewer, and then expand.
 Finally, share the actual architecture diagram, URLs, and verification results, and update the documentation.
 Ask additional questions only for unresolved matters that require my judgment or actions outside the approved scope.
 ```
@@ -72,6 +74,7 @@ When proceeding with implementation, select **GeekPowerCode** in Copilot. If you
 - The relevant skill installs dependencies only when Code Apps is selected.
 - Check `.gitignore` to ensure `.env`, credentials, and generated files are not committed.
 - To start from existing specifications, use [spec-builder](.github/skills/spec-builder/SKILL.md).
+- For the document depth, TDD loop, human-approval boundary, and reviewer contract, use the [AI-driven development standard](.github/skills/standard/references/ai-driven-development.md).
 - To produce a verified screen-first demo from actual recordings or the shared VS Code browser, use [video-creator](.github/skills/video-creator/SKILL.md). It includes three common-scaffold templates; silent, subtitle-free output is the default.
 - For Claude Code setup, see the [dedicated guide](docs/claude-code-quickstart.md).
 
@@ -152,11 +155,12 @@ Copilotは[クイックスタート実行手順](.github/skills/standard/referen
 | Step | 実行する内容 |
 |---|---|
 | 0 | GitHubの標準を配置・更新し、共通`auth_helper.py`・`.env`・インタラクティブサインインの認証キャッシュと再利用検証を準備。依頼・資料・既存設定から要件と範囲を特定し、**認証後の質問停止を必須にせず、そのまま作業を開始します。** 本人しか決められない承認・実装先・外部影響だけが不明な場合にまとめて確認し、その操作だけを保留します。 |
-| 1 | 明示された依頼と資料から業務要件を整理し、ルートの業務資料を`spec/input/`へ安全に移動・整理して`spec-builder`で仕様を作成。資料がなければワークスペースやリポジトリの目的から案を選び、仮説を記録します。`architecture`で業務改善・推奨AI機能・適切な既存テンプレートを提案し、**業務フロー図とアーキテクチャ図をMermaidでチャットとMarkdownの両方に出力**します。図は質問ポップアップ内には入れません。 |
+| 1 | 明示された依頼と資料から業務要件を整理し、ルートの業務資料を`spec/input/`へ安全に移動・整理して`spec-builder`で根拠付きの事実を作成。実装単位は1〜3ページの`SPEC.md`、受入ID、fixture、実行可能テストへ分け、案件全体は従来の5文書で俯瞰します。`architecture`で業務改善・推奨AI機能・適切な既存テンプレートを提案し、**業務フロー図とアーキテクチャ図をMermaidでチャットとMarkdownの両方に出力**します。図は質問ポップアップ内には入れません。 |
 | 2 | 認証キャッシュでPower Platform環境、Dataverseテーブル、パブリッシャー・ソリューション、必要時だけAzureサブスクリプション・リソースグループ・AIモデル・リージョンを調査し、理由付きで構成を確定します。 |
-| 3 | 資料・テンプレートに基づく**フル構成を実装・品質テスト・プレデプロイ・開発デプロイ・実動作検証**。実際の構成図と各URL・テスト結果を共有し、ドキュメント・実装ステータスを更新します。全必須項目が検証済みの場合だけ「全て完了」と報告します。 |
+| 3 | 最小の縦切りを先に実装し、テストと人手承認境界を確認してから資料・テンプレートに基づく**フル構成**へ広げます。品質テスト・プレデプロイ・開発デプロイ・実動作検証と`SpecQualityReviewer`による独立レビューを行い、実際の構成図・各URL・証跡を共有します。全必須項目が検証済みの場合だけ「全て完了」と報告します。 |
 
 **明示済みの内容を聞き直さず、既知事項や通常の実装判断で質問を繰り返しません。**
+`AskUserQuestion` は本人しか決められない承認・実装先・外部影響だけに使います。
 資料なしでも目的に合う案を仮説付きで具体化します。提案だけ・準備までという指定は尊重します。
 
 環境スキャンは接続先などを埋めるための情報取得です。通常はDLP・ACP・Code Apps許可の事前診断をしません。
@@ -175,6 +179,7 @@ https://github.com/geekfujiwara/CodeAppsDevelopmentStandard クイックスタ�
 本人しか決められない承認・実装先・外部影響だけが未解決なら、関連する質問を一度にまとめて。
 その回答を要する操作だけを保留し、独立して進められる資料整理・仕様・ローカル実装・テストを継続して。
 ルートの業務資料をspec/inputへ安全に移動・整理してspec-builderを実行し、資料がなければ目的に合う案を仮説付きで具体化して。
+最初の実装単位を1〜3ページのSPEC.mdと受入ID・fixture・テストへ分け、実装前にテストが失敗することを確認して。
 その後は自分で分かることを調べ、既知事項や通常の実装判断を質問し直さないで。
 業務要件を一から質問せず、プロのコンサルタントとして業界知識とベストプラクティスから補完し、
 業務改善・推奨AI機能・architecture・既存リポ内の適切なテンプレートを提案して。
@@ -182,6 +187,7 @@ https://github.com/geekfujiwara/CodeAppsDevelopmentStandard クイックスタ�
 図は質問ポップアップ内に入れず、事実・仮説を区別した推奨案をチャットに提示して。
 認証キャッシュで既存のPower Platform環境と必要時だけAzureを調べて構成を確定し、
 承認済みの開発範囲でフル構成を品質テスト・デプロイ・実動作検証まで進めて。
+最小の縦切りを先に動かし、各スライスをSpecQualityReviewerでSPEC・diff・証跡に対して独立レビューして。
 最後に実際の構成図・各URL・検証結果を共有し、ドキュメントを更新して。
 本人の判断が不可欠な未解決事項・承認範囲外の操作だけ追加確認して。
 ```
@@ -193,6 +199,7 @@ https://github.com/geekfujiwara/CodeAppsDevelopmentStandard クイックスタ�
 - Code Appsが選定された場合だけ、そのスキルが依存関係を配置・インストールします。
 - `.env`・認証情報・生成物をコミットしないよう、`.gitignore`を確認してください。
 - 既存の仕様書から始める場合は [spec-builder](.github/skills/spec-builder/SKILL.md) を利用します。
+- 文書の深さ、テスト先行、最小縦切り、人手承認境界、独立レビューの契約は [AI駆動開発標準](.github/skills/standard/references/ai-driven-development.md) を参照します。
 - 実録画・VS Code統合ブラウザーから検証済みの画面中心デモ動画を制作する場合は [video-creator](.github/skills/video-creator/SKILL.md) を利用します。共通Scaffolder用3雛形を同梱し、既定は無音・字幕なしです。
 - Claude Codeの開始手順は [専用ガイド](docs/claude-code-quickstart.md) を参照してください。
 

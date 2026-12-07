@@ -1,6 +1,6 @@
 ---
 name: spec-builder
-description: "office ドキュメント・画像などの一次情報から、markdown と agent-ocr を使って /spec/output/docs に統合された要件定義書一式（仕様書）を作成する。"
+description: "Office ドキュメント・画像等の一次情報を、セル / ページ単位の根拠・1ページ機能SPEC・実行可能な受入テストへ変換する。xlsx は openpyxl で直接抽出し、既存の承認済み仕様を保護しながら最小スライスで開発へ渡す。"
 category: ai
 argument-hint: "[省略可: /path/to/specs — 省略時は spec/input/ を使用]"
 user-invocable: true
@@ -16,10 +16,29 @@ triggers:
   - "画像をOCR"
 ---
 
-# 仕様書作成スキル（一次情報 → 要件定義書）
+# 仕様書作成スキル（一次情報 → 実行可能な機能 SPEC）
 
-office ドキュメント（PDF / PowerPoint / Excel / Word など）は **skills** で読み取り、  
+PDF / PowerPoint / Word / legacy Excel などは **skills** で読み取り、
 画像ファイル（PNG/JPG 等）は **agent-ocr** で OCR する。
+
+**xlsx は外部 AI へ渡さず、`openpyxl` でセル座標付き Markdown へ直接抽出する。**
+これは数式・結合セル・塗りつぶしの根拠を保持し、AI の要約誤差を受入条件から切り分けるためである。
+
+## 重厚化を避ける基本方針
+
+`business / functional / design / test` の 4 文書と index は、
+案件全体を俯瞰する **ロールアップ文書**として使う。
+実装は、機能ごとの 1〜3 ページ `SPEC.md` と実行可能テストを正にする。
+
+- 小さい案件で 5 文書すべてへ同じ内容を重複して書かない
+- 画面・内部クラス構造・後で変えられる技術詳細を先に固定しない
+- 先に固定するのは入出力、業務ルール、失敗時挙動、外部副作用、人手承認、受入条件
+- 元資料にない値は補完事実にせず、`仮説` または `要確認` と分離する
+- 未決事項があっても、回答を要する外部操作だけを保留し、ローカル実装とテストは進める
+- `spec/output/docs/` の既存承認内容は再変換で上書きしない。明示的な `--overwrite-doc-templates` の場合だけ再生成する
+
+詳しい契約は [AI 駆動開発の最小仕様・テスト標準](../standard/references/ai-driven-development.md)、
+SPEC 雛形は [feature-spec-template.md](references/feature-spec-template.md) を参照する。
 
 ## フォルダ構造
 
@@ -28,12 +47,17 @@ spec/                          ← スキル専用ディレクトリ
 ├── input/                     # 一次資料。クイックスタートではルートの業務資料を安全に移動・整理
 ├── output/                    # 全出力はここに入る（ユーザーが参照）
 │   ├── staging/               # ファイル単位の中間 markdown
-│   └── docs/                  # 統合要件定義書 5 点
-│       ├── index.md           # ドキュメント一覧・開発利用フロー
-│       ├── business-requirements.md
-│       ├── functional-requirements.md
-│       ├── design-requirements.md
-│       └── test-requirements.md
+│   ├── docs/                  # 案件全体のロールアップ
+│   │   ├── index.md
+│   │   ├── business-requirements.md
+│   │   ├── functional-requirements.md
+│   │   ├── design-requirements.md
+│   │   └── test-requirements.md
+│   └── slices/                # 実装単位。1 スライスに 1 SPEC
+│       └── S01-short-name/
+│           └── SPEC.md
+├── eval/                      # 受入ケース・golden / adversarial fixture
+│   └── cases/
 └── .cache/                    # システム内部用（ユーザーは触らない）
     ├── conversion-checklist.json
     ├── pending_ocr.json
@@ -75,9 +99,10 @@ architecture の提案先行モードへ進む。白紙の業務ヒアリング�
 ```
 [spec/input/]
      │
+     ├─ xlsx ─────────────→ excel_io.py / openpyxl ───────────────┐
      ├─ 画像 (PNG/JPG 等) ──→ spec/.cache/pending_ocr.json    ──→ agent-ocr
      │                                                                  │
-     └─ 文書 (PDF/Office)  ──→ spec/.cache/pending_skills.json ──→ anthropics/skills
+     └─ その他の文書 ──────→ spec/.cache/pending_skills.json ──→ anthropics/skills
                                                                         │
                                                           ┌─────────────┘
                                                           ▼
@@ -101,13 +126,17 @@ architecture の提案先行モードへ進む。白紙の業務ヒアリング�
    - ファイル名は `元のファイル名.元の拡張子.MD`（例: `要件定義.docx.MD`）
 3. 画像ファイルは `spec/.cache/pending_ocr.json` に記録し、agent-ocr で後続処理する
 4. 画像以外の文書は `spec/.cache/pending_skills.json` に記録し、skills で後続処理する
-5. `spec/output/docs/` に以下 5 つを作成する
+5. `spec/output/docs/` に既存の 5 つのロールアップ文書を作成する
    - `index.md`（ドキュメント一覧・開発利用フロー）
    - `business-requirements.md`
    - `functional-requirements.md`
    - `design-requirements.md`
    - `test-requirements.md`
-6. `spec/.cache/conversion-checklist.json` を更新する
+6. 最初に実装する 1 スライスを選び、`spec/output/slices/Sxx-*/SPEC.md` を
+   [1ページ雛形](references/feature-spec-template.md) で作る
+7. 受入条件を `AC-*` に分解し、`spec/eval/cases/` へ fixture、
+   実コードへ `T-*` のテストを先に追加して失敗を確認する
+8. `spec/.cache/conversion-checklist.json` を更新する
    - 新規ファイルはチェックリストへ追加
    - `is_completed=false` または更新差分ありのファイルのみ再処理
    - 全件完了時は既存 `spec/output/docs/` を参照して開発を継続
@@ -124,7 +153,8 @@ staging の変換完了後、以下の手順で docs を更新する。
    - `design-requirements.md` → 全体構成・コンポーネント・リスク・実装タスク分解（★全体構成・コンポーネント選定は [architecture スキル](../architecture/SKILL.md) の判断を正として転記する）
    - `test-requirements.md` → テストシナリオ・受け入れ条件（functional の機能一覧 # と対応。条件本文の正は functional 側）
 4. `index.md` の処理状況テーブルも合わせて更新する
-5. 推測で埋めず、情報不足は `要確認` として残す
+5. 既存 docs は保護し、差分を SPEC・受入条件へ明示的に統合する
+6. 推測で埋めず、情報不足は `要確認` として残す
 
 ## agent-ocr 更新方針
 
@@ -137,9 +167,19 @@ staging の変換完了後、以下の手順で docs を更新する。
 `pending_ocr.json` の `staging_markdown_path` を使って、対象ファイルを更新する。
 `pending_ocr.json` の `ocr_prompt_hint` を agent-ocr の抽出指示として利用する。
 
+## Excel 直接抽出方針
+
+xlsx は `scripts/excel_io.py` で確定的に変換する。
+
+- 値はセル値のまま出力し、Evidence は `シート名!セル座標`
+- 数式は数式文字列として保持する
+- 結合セルの先頭値を保持し、後続空セルは省略する
+- 塗りつぶし色を保持し、現行 / AI 化シートの視覚差を root cause として追跡できるようにする
+- xlsx 変換の失敗は pending placeholder にせず、依存不足・破損・読取失敗として明示的に停止する
+
 ## anthropics/skills 更新方針
 
-画像以外の文書は `pending_skills.json` を使って処理する。
+画像および xlsx 以外の文書は `pending_skills.json` を使って処理する。
 
 - `source_path` の元ファイルを anthropics/skills で読み取り
 - `context_hint` を参照してどの観点で内容を抽出するかを確認する
@@ -165,6 +205,7 @@ staging の変換完了後、以下の手順で docs を更新する。
 
 ### functional-requirements.md
 - 機能一覧（MoSCoW 優先度・受け入れ条件の表 — **受け入れ条件の正はここ**）
+- 各 Must / Should は対象の `SPEC.md` と `AC-*` へリンクする
 - Dataverse テーブル候補（テーブル名・主な列・リレーション）
 - UI 要件（Code Apps / Model-Driven Apps / Cowork プラグイン — 選定の確定は [architecture スキル](../architecture/SKILL.md) を優先）
 - Power Automate の自動化要件
@@ -188,10 +229,25 @@ staging の変換完了後、以下の手順で docs を更新する。
 
 ### test-requirements.md
 - テスト戦略（テスト方針・環境・自動化範囲）
-- テストシナリオ（シナリオ名・前提条件・操作手順・期待結果・優先度の表）
+- テストシナリオ（`T-*`、`E2E-*`、fixture、実行コマンドを含む）
 - 受け入れ条件（functional-requirements の機能 # を参照し確認方法を定義 — **条件本文の正は functional 側、二重管理しない**）
 - 非機能テスト（区分・テスト内容・合格基準の表 — 区分は functional の非機能要件と一致させる）
 - 要件変更履歴（変更理由を必ず併記）
+
+## 実装へ渡す前のゲート
+
+最初のスライスは、次を満たすまで専門スキルへ渡さない。
+
+- [ ] 元資料の Evidence へ追跡できる
+- [ ] 正常例と最低 1 件の異常例が fixture にある
+- [ ] `AC-*` と `T-*` の対応がある
+- [ ] AI・確定処理・人間承認の境界がある
+- [ ] 外部送信・会計確定・支払い・権限変更等の禁止副作用をテストできる
+- [ ] 受入テストを先に実行し、期待どおり失敗した記録がある
+- [ ] 実装後に `SpecQualityReviewer` が SPEC と diff を独立レビューする
+
+ゲートが不足している場合、全面要件ヒアリングへ戻さず、そのスライスに必要な不足だけを
+質問または明示的な仮説として追加する。
 
 ## 実行例
 
@@ -203,4 +259,7 @@ python convert_documents.py
 ## 参照
 
 - [変換ガイド](references/conversion-guide.md)
+- [AI 駆動開発標準](../standard/references/ai-driven-development.md)
+- [機能 SPEC テンプレート](references/feature-spec-template.md)
+- [受入ケーステンプレート](references/acceptance-case-template.json)
 - [architecture スキル](../architecture/SKILL.md) — 全体構成・コンポーネント選定の正（design-requirements / UI・AI 連携要件はこちらを優先して参照）

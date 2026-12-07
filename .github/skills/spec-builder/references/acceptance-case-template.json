@@ -1,0 +1,35 @@
+{
+  "id": "AC-01",
+  "title": "短いシナリオ名",
+  "test_id": "T-01",
+  "given": [
+    "前提"
+  ],
+  "when": [
+    "操作"
+  ],
+  "then": [
+    "観測可能な期待結果"
+  ],
+  "must_not": [
+    "禁止する副作用"
+  ],
+  "evidence": [
+    "workbook.xlsx / Sheet!A1: 根拠の要約"
+  ],
+  "order": {
+    "deal_number": "DEAL-0001"
+  },
+  "delivery": {
+    "delivery_note_number": "DN-0001"
+  },
+  "expected": {
+    "status": "READY_FOR_REVIEW",
+    "issues": [],
+    "has_draft": true
+  },
+  "verifier": {
+    "type": "unit",
+    "command": "python -m unittest tests.test_example"
+  }
+}

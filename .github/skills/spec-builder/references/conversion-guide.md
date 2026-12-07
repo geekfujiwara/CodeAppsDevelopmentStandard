@@ -9,12 +9,17 @@ spec/
 ├── input/                     # 変換元ドキュメントを置く
 ├── output/
 │   ├── staging/               # ファイル単位 markdown
-│   └── docs/                  # 業務要件 / 機能要件 / 設計要件 / テスト要件 + インデックス
-│       ├── index.md
-│       ├── business-requirements.md
-│       ├── functional-requirements.md
-│       ├── design-requirements.md
-│       └── test-requirements.md
+│   ├── docs/                  # 案件全体のロールアップ
+│   │   ├── index.md
+│   │   ├── business-requirements.md
+│   │   ├── functional-requirements.md
+│   │   ├── design-requirements.md
+│   │   └── test-requirements.md
+│   └── slices/                # 1 実装単位 = 1 SPEC
+│       └── S01-short-name/
+│           └── SPEC.md
+├── eval/
+│   └── cases/                 # 正常 / 異常 / 回帰 fixture
 └── .cache/                    # システム内部用
     ├── conversion-checklist.json
     ├── pending_ocr.json
@@ -77,6 +82,10 @@ python convert_documents.py \
 
 同名衝突時は相対ディレクトリ由来のサフィックスを自動付与する。
 
+xlsx の staging は `excel_io.py` が直接生成し、Evidence を `シート名!セル座標` で残す。
+塗りつぶし色と数式も取り込むため、現行 / AI 化シートの視覚差を後続の仕様判断へ追跡できる。
+変換済み xlsx は `processor: openpyxl` / `is_completed: true` となる。
+
 ## 5. pending manifest
 
 ### pending_ocr.json
@@ -92,7 +101,7 @@ python convert_documents.py \
 
 ### pending_skills.json
 
-画像以外を anthropics/skills で処理するための manifest。
+xlsx 以外の非画像文書を anthropics/skills で処理するための manifest。
 
 - `source_path`
 - `relative_path`
@@ -153,9 +162,12 @@ python convert_documents.py \
 ## 8. 処理ルール
 
 - 画像は必ず agent-ocr
-- 画像以外は anthropics/skills（`context_hint` を参照して抽出観点を確認）
+- xlsx は openpyxl で直接抽出し、pending を作らない
+- xlsx 以外の非画像文書は anthropics/skills（`context_hint` を参照して抽出観点を確認）
 - 推測で埋めず、情報不足は `要確認`
 - OCR 抽出では表を markdown table 化し、判読不能箇所は `[判読不可]` とする
+- 既存 docs は既定で保護する。テンプレートを上書き再生成する場合だけ
+  `--overwrite-doc-templates` を明示する
 
 補足: anthropics/skills（Claude）も画像読解は可能だが、この運用では OCR を agent-ocr に固定する。
 
@@ -170,8 +182,26 @@ staging が全件完了したら、以下の流れで開発に入る。
 5. **開発着手**: `design-requirements.md` の実装タスク表を元にタスクを割り当てる
 6. **変更管理**: 仕様変更時は各 docs の「要件変更履歴」に変更内容と理由を記録する
 
-## 10. 備考
+## 10. 機能スライスへ分割する
 
-`convert_documents.py` は `spec/output/staging/`・`spec/output/docs/` の土台作成と  
-`spec/.cache/` への pending manifest 生成を担当する。  
+全体文書を完成させてから開発に入らない。
+最初の 1 経路を `spec/output/slices/S01-*/SPEC.md` へ 1〜3 ページで固定し、
+受入ケースを `spec/eval/cases/` に置き、実装前に失敗させる。
+
+- `AC-*` と `T-*` を対応付ける
+- 正常、必須欠落、不一致、再実行、権限、障害を fixture 化する
+- AI、確定的検証、人手承認の境界を記す
+- 会計確定、外部送信、支払い等の承認前禁止副作用をテストで表す
+- `SpecQualityReviewer` が SPEC・diff・証跡を独立レビューする
+
+雛形:
+
+- [feature-spec-template.md](feature-spec-template.md)
+- [acceptance-case-template.json](acceptance-case-template.json)
+- [AI 駆動開発標準](../../standard/references/ai-driven-development.md)
+
+## 11. 備考
+
+`convert_documents.py` は `spec/output/staging/`・`spec/output/docs/` の土台作成と
+`spec/.cache/` への pending manifest 生成を担当する。
 manifest の解消（agent-ocr / anthropics/skills 実行）後、`spec/output/docs/` を確定版に更新する。

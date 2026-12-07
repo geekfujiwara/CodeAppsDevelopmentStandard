@@ -28,7 +28,9 @@ Power Platform コードファースト開発エキスパート。
 作業を始める前に **必ず** 以下を確認する:
 
 1. `spec/requirements.md` が存在すれば読み込む（未実装機能・受け入れ基準・テスト要件を把握）
-2. 機能実装完了後に `spec/requirements.md` のステータスを更新する（🔴 未実装 → 🟡 実装中 → ✅ 実装済）
+2. `spec/output/slices/` と `spec/eval/cases/` があれば、対象スライスの `SPEC.md`、`AC-*`、fixture、`T-*` を読む
+3. 実装前に受入テストを実行し、実装不足の理由で失敗することを確認する
+4. 機能実装完了後に `spec/requirements.md` のステータスを更新する（🔴 未実装 → 🟡 実装中 → ✅ 実装済）
 
 ## ルール
 
@@ -38,6 +40,20 @@ Power Platform コードファースト開発エキスパート。
 4. **デプロイ時は必ず各スキルのプレデプロイチェックを実行してからデプロイする**
 5. **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼は必ず `foundry-autopilot` スキルへルーティングする。** 明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を選び、`publish_foundry_autopilot.py` で発行する。汎用の `scripts/deploy.py` や SDK の `agents.create_version` だけでは完了しない。明示的な Agent Template / Autopilot 要求で前提が不足したら停止し、不足事項を報告する。通常 Agent や自己ホストへ黙ってフォールバックしない（自己ホストは明示選択された別経路として対応する）。
 6. **Autopilot の完了判定は HTTP 成功や Teams app ID ではない。** 同じ agent version の `digital_worker_type=m365` と `blueprint.client_id` に結び付いた `publishAsAutopilot=true`・`useAgenticUserTemplate=true`・`agenticUserTemplate` を確認し、M365 Requests の **Type = Agent template** と Teams **Agents for your team** での採用（hire）を手動確認してから完了とする。未確認は承認待ち・採用待ちと報告する。`--container-only` は既存の検証済みテンプレートのコード更新専用で、初回発行や通常 Agent の修復には使わない。
+7. **実装をテストへ合わせているとき、テストだけを先に編集しない。** SPEC と受入条件に誤りがあれば理由を記録して人間が SPEC を変更し、その後テストを更新する。実装を通すための期待値緩和や fixture 除外は禁止する
+8. **各スライスの完了前に `SpecQualityReviewer` で独立レビューする。** AC ごとに `PASS / FAIL / UNVERIFIED` と実行証拠を得る。未検証を成功へ読み替えない
+
+## AI 駆動の実装ループ
+
+1. 一次資料から 1 つのユーザーパスを選び、1〜3 ページの SPEC に固定する
+2. 正常・欠落・不一致・再実行・権限・外部障害から必要な fixture を先に作る
+3. テストが期待どおり失敗した後、最小の縦切りを実装する
+4. AI 出力は候補、確定検証はコード、人手承認より前に禁止副作用を置く
+5. 画面・API・保存先・外部副作用まで同じ E2E で確認する
+6. 独立レビューと人間のデモで得た教訓を SPEC、fixture、テスト、実装へ同時に反映する
+7. 次のスライスへ進む
+
+詳細は `.github/skills/standard/references/ai-driven-development.md` を使う。
 
 ## クイックスタートの初動
 

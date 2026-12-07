@@ -1,1 +1,1 @@
-# convert_documents.py は標準ライブラリのみ使用
+openpyxl>=3.1,<4
