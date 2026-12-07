@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: "Power Platform のコンポーネント選定と統合アーキテクチャを設計する。社内画面はライセンスと頻度で Code Apps / Copilot Managed Runtime を選ぶ。SharePoint URL は明示指定がなければ Dataverse への移行元とし、Code Apps の開発・初回デプロイを優先する。環境チェックは明示依頼時・障害時だけ admin へ委譲する。Agent 365 は実装レベルと Git ホスティングを確定し、外部文書を読むエージェントはプロンプト インジェクション対策を含める。"
+description: "Power Platform のコンポーネントと業務フローを single spec/SPEC.md で設計する。Cowork のデータ登録・レビュー・分析・Render UI・HTML レポート、Code Apps の内部業務 UI、KPI カード・バブル優先度・傾向分析を基本提案し、Foundry は必要時だけアプリ内 Action Proposal Agent として埋め込む。SPEC preview / OK 後にテスト・実装・開発デプロイへ進む。"
 category: architecture
 triggers:
   - "アーキテクチャ設計"
@@ -61,8 +61,8 @@ triggers:
 ## AI 駆動開発では最小スライスからアーキテクチャを固定する
 
 [最小仕様・テスト標準](../standard/references/ai-driven-development.md) と
-`spec/output/slices/<slice>/SPEC.md` を起点にする。
-**案件全体の完成図を細部まで先に決めず、1 つの受入シナリオを動かす境界から設計する。**
+`spec/SPEC.md` を起点にする。
+**案件全体の完成図を細部まで先に決めず、最初に動かす受入シナリオを同じ単一 SPEC 内で設計する。**
 
 最初に固定する項目は、次の 6 点だけでよい。
 
@@ -75,7 +75,58 @@ triggers:
 
 後から変えやすいクラス構成・画面コンポーネント・関数分割は設計文書へ固定しない。
 複数スライスへ影響する判断、不可逆な外部依存、権限・金銭・データ所在の判断だけを
-`design-requirements.md` または ADR に残す。
+`spec/SPEC.md` または ADR に残す。
+
+### SPEC preview を初期の成果物にする
+
+最初の提案で作るのは1つの `spec/SPEC.md` である。
+
+1. 依頼・資料・既存コードから事実を抽出する
+2. 事実 / 仮説 / 推奨 / 要確認を分ける
+3. To-Be 業務フローと構成の Mermaid 図を同じ SPEC に入れる
+4. Cowork、Code Apps、Dataverse、必要時の app-embedded Foundry Agent の責務を分ける
+5. KPI カード、バブルチャート、傾向分析の利用条件と `N/A` 理由を入れる
+6. AI、確定処理、人手承認、外部副作用の境界を入れる
+7. ユーザーが preview して `OK / 承認` するまで `spec/eval/cases/`・`T-*`・`E2E-*`・実装・デプロイへ進まない
+
+承認後は同じ SPEC 内へテスト ID と実行証跡を追加する。本番公開・外部送信・実データ移行・権限変更は別ゲートとする。
+
+### Cowork 中心の業務運用と分析を標準に含める
+
+社内・社外システムを横断する業務では、次の Cowork 利用を標準候補として SPEC に明記する。
+
+| 利用面 | 役割 | 状態 / 承認 |
+|---|---|---|
+| データ登録 | Cowork から受注・案件・確認事項などの候補を Dataverse へ登録 | candidate。重要値・外部影響は人手確認 |
+| データレビュー | 欠落・不一致・差分・Evidence を照会し、例外をレビュー | final と分離 |
+| データ分析 | 同じ結果セットから集計、比較、傾向、例外を分析 | 抽出条件・基準時点を表示 |
+| Render UI | KPI カード、表、バブルチャート、傾向グラフを会話内表示 | 表示不能なら文字フォールバック |
+| HTML report | 保存・印刷・共有向けレポートを生成 | 生成は外部共有の承認ではない |
+
+次の3表示を明示的な理由なく省略しない。
+
+1. **KPI カード**: 件数、金額、期限、例外率など次の判断へ直結する指標
+2. **バブルチャート優先付け**: X/Y 軸・バブルサイズ・色の意味を定義し、取引先 / 案件 / 例外を比較
+3. **傾向分析**: 時系列、前期比、移動平均、計画差分のいずれか
+
+該当しない場合は `N/A`、理由、代替表示、必要なデータを SPEC に記す。
+グラフ、カード、表、HTML の数値は一つの計算結果から生成し、
+[Cowork visual output standard](../cowork/references/visual-output.md) に従う。
+
+### Application-embedded Foundry Agent の選択境界
+
+アプリから自動で次の操作を提案したい要件は、Code Apps / Power Pages / Azure Static Web に
+Foundry Prompt Agent を埋め込む構成を第一候補にする。
+
+```text
+App -> Entra-protected connector -> App Service broker -> Managed Identity -> Foundry Prompt Agent
+    -> validated JSON proposal -> UI review -> human approval -> deterministic adapter
+```
+
+- Foundry は候補の提案だけを返し、Dataverse・外部システムへ直接書き込ませない
+- broker は JWT、tenant、scope、client、JSON Schema、allowlist action、Evidence を検証する
+- UI は action title / type / reason / Evidence / confidence / risk / approval boundary を表示する
+- `Agent 365` / `Autopilot` / `agentUser` / Teams hire は、デジタル同僚としての利用者体験を明示された場合だけ別経路にする
 
 ### AI / 確定処理 / 人間の分離
 
@@ -110,16 +161,14 @@ Code Apps + Dataverse を既定とする構成、段階的な実装計画まで�
 白紙の要件ヒアリングや既存システムの単純なリフト&シフトで終わらせない。
 
 **業務フロー図とアーキテクチャ図を Mermaid コードブロックでチャットと Markdown の両方へ出力する。**
-業務フローは `spec/output/docs/business-requirements.md`、構成・AI 改善・実装計画は
-`spec/output/docs/design-requirements.md` に既存内容を保護して統合する。
-1 回の実装スライスの入出力・境界・受入条件は
-`spec/output/slices/<slice>/SPEC.md`、fixture は `spec/eval/cases/` に置き、
-ロールアップ文書からはその ID とリンクだけを参照する。
+業務フロー、構成、AI 改善、入出力、境界、受入意図、実装計画は `spec/SPEC.md` 1 ファイルへ統合する。
+fixture は SPEC 承認後に `spec/eval/cases/` へ置き、`T-*` / `E2E-*` の ID だけを同じ SPEC へ追記する。
+旧5文書は明示的な互換要件がある場合だけ生成する。
 図は質問ポップアップ内に入れない。推奨案・代替案・判断材料はチャットに示す。
 既存リポジトリの `templates/` / `samples/`・マニフェスト・前提条件を調べ、適合するテンプレートの
 パス・選定理由・不足機能を示す。既知事項や通常の実装判断で AskUserQuestion を繰り返さない。
 資料・テンプレート・読み取り API で分かることは自分で調べ、
-承認済みの開発範囲では構成案ごとの再承認を求めず、環境調査・フル構成デプロイ・実動作検証へ進む。
+SPEC preview の承認後は構成案ごとの再承認を求めず、環境調査・フル構成デプロイ・実動作検証へ進む。
 質問が必要なら関連するブロッカーを一度にまとめ、その回答を要する操作だけ保留して独立作業を続ける。
 認証や環境選択の後に利用者へ工程を投げ返さず、構成・各 URL・検証結果と文書更新まで同じタスクで進める。
 設計・実装・デプロイ・移行・追加費用の承認範囲は区別する。
@@ -189,7 +238,7 @@ Power Pages では認証方式と table permission をそれぞれ別条件と�
 | **AI Builder**        | **Power Automate フロー内**に組み込む定型 AI 処理（通知・リマインド等、イベント駆動でチャット UI を使わない場合のみ） | チャット UI での対話・社内汎用業務全般（★ §6 参照: 原則 Copilot Studio v2 + Dataverse MCP、AI Builder は限定的採用） |
 | **Dataverse**         | リレーショナルデータ、行レベルセキュリティ、監査、ビジネスルール                             | 大量ログデータ、非構造化データ、全文検索                       |
 | **Copilot Studio v2 スキル + Dataverse MCP** | 自然言語での業務データ登録・照会（Dataverse MCP 経由）、Teams / Copilot Studio 上での利用、SKILL.md による業務知識の付与。**環境制約が少なく作りやすい（★ 第一候補）** | リッチな一覧/編集 UI、複雑なビジュアル、外部/匿名公開 |
-| **Copilot Cowork プラグイン** | M365 Copilot 上での自然言語登録・照会（Dataverse MCP / **自前 MCP Server** 経由）。M365 Copilot との統合が必須要件の場合に採用。**会社環境で Cowork の利用が許可されている場合のみ推奨** | 環境制約が多い（Entra App 登録・Teams 開発者ポータル・M365 管理センター公開・Teams Admin / Global Admin 権限が必要）。環境が揃わない場合は Copilot Studio v2 + Dataverse MCP を優先 |
+| **Copilot Cowork プラグイン** | 社内 / 社外システムを同じ Dataverse 状態から登録・レビュー・分析し、Render UI の KPI / 優先度 / 傾向と HTML report を返す。Microsoft 標準 Dataverse プラグインを第一候補にし、足りない外部接続だけ既存 MCP を追加する。**会社環境で Cowork の利用が許可されている場合の既定利用面** | Frontier・対象ライセンス・配布権限が必要。未許可なら Copilot Studio v2 + Dataverse MCP または Code Apps 内 UI を代替にする |
 | **自前 MCP Server（Azure Functions）** | **Dataverse に無いデータ**（既存の基幹 DB / ファイルサーバー / 業務 API）をエージェントに公開する。Private Endpoint の内側にあるデータをキーレス（Entra JWT + Managed Identity）で提供。**Copilot Studio / Cowork の両方から同じ Server を使い回せる** | ノーコードでの構築。Azure の基盤（VNet / Private Endpoint / 監視）と運用が別途必要。Dataverse の行レベルセキュリティは傣かない（自前で設計する） |
 | **Agent 365 / AI チームメイト** | カスタムエンジンエージェントをコードファーストでバージョン管理し、Teams / M365 Copilot へ公開。インストールごとの専用 Entra Agent ID。**エージェント自身のメールアドレス・予定表・権限を持つ「デジタルな同僚」**（★ §7: 採用時はライト/本格を必ず確認） | ノーコードでの素早い構築、Code Apps / Web への埋め込み、Dataverse 標準 UI |
 

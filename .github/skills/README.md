@@ -179,7 +179,7 @@ triggers:                      # スキル発動条件キーワード（必須�
 | スキル | 説明 |
 |--------|------|
 | [ai-builder](ai-builder/SKILL.md) | AI Builder の AI プロンプトを作成し、エージェントのツールとして組み込む。 |
-| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、根拠付き事実・1ページ機能SPEC・受入fixture・実行可能テストの契約を作成する。xlsx はセル座標付きで直接抽出する。 |
+| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、単一の `spec/SPEC.md` preview を作り、ユーザー承認後に受入fixture・実行テストを生成する。Cowork運用・KPI / バブル / 傾向・承認境界を基本提案に含める。xlsx はセル座標付きで直接抽出する。 |
 | [realtime-speech](realtime-speech/SKILL.md) | Code Apps などのブラウザ アプリで、Azure AI Speech のストリーミング文字起こしと録音を実装する。短期トークンは Managed Identity の Function からカスタム コネクタ経由で受け取り、CSP・iframe・メインスレッドの制約に合わせた音声経路と 3 段階の検証を提供する。 |
 
 ## 推奨開発フロー

@@ -36,11 +36,20 @@ class LocalDocumentConversionTests(unittest.TestCase):
         self.workspace = Path(temporary.name).resolve()
         self.input_path = self.workspace / "input"
         self.staging_path = self.workspace / "staging"
+        self.spec_path = self.workspace / "spec/SPEC.md"
         self.docs_path = self.workspace / "docs"
         self.checklist_path = self.workspace / "cache/conversion-checklist.json"
         self.input_path.mkdir()
 
-    def run_converter(self, *extra: str) -> subprocess.CompletedProcess[str]:
+    def run_converter(
+        self, *extra: str, legacy_docs: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        output_args = [
+            "--spec",
+            str(self.spec_path),
+        ]
+        if legacy_docs:
+            output_args.extend(["--docs", str(self.docs_path)])
         return subprocess.run(
             [
                 sys.executable,
@@ -51,10 +60,9 @@ class LocalDocumentConversionTests(unittest.TestCase):
                 str(self.input_path),
                 "--staging",
                 str(self.staging_path),
-                "--docs",
-                str(self.docs_path),
                 "--checklist",
                 str(self.checklist_path),
+                *output_args,
                 *extra,
             ],
             cwd=self.workspace,
@@ -114,6 +122,52 @@ class LocalDocumentConversionTests(unittest.TestCase):
         self.assertTrue(all(item["is_completed"] for item in checklist))
         self.assertFalse((self.checklist_path.parent / "pending_ocr.json").exists())
         self.assertFalse((self.checklist_path.parent / "pending_skills.json").exists())
+
+    def test_compact_mode_creates_only_single_spec_preview(self):
+        (self.input_path / "notes.txt").write_text(
+            "Create a review workflow with evidence and approval.",
+            encoding="utf-8",
+        )
+
+        result = self.run_converter(legacy_docs=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.spec_path.exists())
+        self.assertFalse(self.docs_path.exists())
+
+        spec = self.spec_path.read_text(encoding="utf-8")
+        for requirement in (
+            "PREVIEW - USER APPROVAL REQUIRED",
+            "Cowork",
+            "KPI カード",
+            "バブルチャート",
+            "傾向分析",
+            "fixture・`T-*` / `E2E-*`",
+            "```mermaid",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, spec)
+        self.assertIn("notes.txt", spec)
+
+    def test_existing_spec_is_preserved_until_overwrite_is_explicit(self):
+        (self.input_path / "notes.txt").write_text(
+            "Initial source.",
+            encoding="utf-8",
+        )
+        first = self.run_converter(legacy_docs=False)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.spec_path.write_text("# Approved project spec\n", encoding="utf-8")
+
+        second = self.run_converter(legacy_docs=False)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("Approved project spec", self.spec_path.read_text(encoding="utf-8"))
+        self.assertIn("既存 SPEC を保護", second.stdout)
+
+        overwrite = self.run_converter("--overwrite-spec", legacy_docs=False)
+        self.assertEqual(overwrite.returncode, 0, overwrite.stdout + overwrite.stderr)
+        self.assertIn(
+            "PREVIEW - USER APPROVAL REQUIRED",
+            self.spec_path.read_text(encoding="utf-8"),
+        )
 
     def test_pdf_is_extracted_by_page_with_local_parser(self):
         page = SimpleNamespace(

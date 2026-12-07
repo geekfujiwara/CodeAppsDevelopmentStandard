@@ -41,6 +41,20 @@ Dataverse への接続は **Microsoft 標準の Microsoft Dataverse プラグイ
 | **標準（既定）** | Microsoft Dataverse プラグイン + 必要なら業務スキルのみのパッケージ。独自の `agentConnectors`・Entra OAuth アプリ・シークレット・OAuth registration・`allowedmcpclients` 追加登録は不要 | [標準プラグインの利用と業務スキルの配布](references/standard-dataverse-plugin.md) |
 | **フォールバック** | 標準経路で満たせない要件について、承認された既存カスタム MCP 接続を利用。独自コネクタを含む M365 アプリパッケージを配布 | 本文 Step 3〜10。自前サーバーの場合は [custom-mcp-connector.md](references/custom-mcp-connector.md) も参照 |
 
+## `spec/SPEC.md` 承認後にスキルを作る
+
+社内 / 社外システムの業務では、承認済みの `spec/SPEC.md` を入力にし、次の利用面を基本として業務 skill を設計する。
+
+1. データ登録: candidate / draft の登録と確認
+2. データレビュー: Evidence、差分、欠落、不一致、例外の照会
+3. データ分析: 集計、比較、優先付け、傾向の分析
+4. Render UI: KPI カード、バブルチャート、傾向グラフ、表
+5. HTML report: 保存・印刷・共有用の script-free report
+
+SPEC preview / ユーザーの明示的な `OK` 前に plugin package、connector、write tool、公開を作成しない。
+承認後はカード・表・グラフ・HTML が同じ計算結果を使うことを [visual output standard](references/visual-output.md) で検証する。
+KPI / バブル / 傾向が不要なら SPEC に `N/A` と理由を記録し、skill 内で勝手に省略しない。
+
 標準経路を使えない理由と必要な操作を記録してからフォールバックを選ぶ。
 ポリシー・権限の拒否を迂回するためには切り替えない。判断基準と異常系は
 [トラブルシュート](references/troubleshooting.md#標準-dataverse-プラグインの切り分けとフォールバック)を参照。

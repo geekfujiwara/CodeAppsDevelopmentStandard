@@ -25,11 +25,12 @@
 
 ## 1. 設計原則
 
-### 1.0 最小仕様・テストを先に固定する
+### 1.0 single SPEC preview とテストを先に固定する
 
 [AI 駆動開発の最小仕様・テスト標準](ai-driven-development.md) を全 Phase より優先する。
 
-- `spec/output/docs/` は全体のロールアップ、`spec/output/slices/` の 1〜3 ページ SPEC が実装単位
+- 新規案件は `spec/SPEC.md` を唯一の仕様とし、ユーザー preview / `OK` 後だけ fixture・テスト・実装・デプロイへ進む
+- SPEC に業務フロー、Mermaid 構成、Cowork の登録 / レビュー / 分析 / Render UI / HTML、KPI / バブル優先付け / 傾向を含める
 - 最初の受入テストと fixture を実装前に実行し、期待どおり失敗することを確認する
 - AI 抽出、確定的照合、人手承認、外部副作用を別レイヤーにする
 - 全体設計の承認待ちではなく、最小スライスのローカル実装・デモ・テストを先行できる
@@ -1559,7 +1560,7 @@ git status --ignored --short | Select-String "^!! src/"
 flowchart TD
     P0["🔧 Phase 0: 事前準備\n1. make.powerapps.com > ⚙️ > セッション詳細 > 詳細コピー\n2. コピー内容をチャットに貼り付け（ENV_ID・URL・Prefix確認）\n3. ブラウザーでインタラクティブ認証（auth_helper.py）\n4. 既存ソリューション・パブリッシャー確認"]
 
-    P1["🎨 Phase 1: 最小契約\n0. 既存資料・依頼・コードから事実を抽出\n1. 1つのスライス SPEC\n2. AC / fixture / 先行テスト\n3. AI・確定処理・人手承認境界\n4. 不可逆判断だけユーザー確認\n5. 最小の構成・E2E経路"]
+    P1["🎨 Phase 1: single SPEC preview\n0. 既存資料・依頼・コードから事実を抽出\n1. spec/SPEC.md を作成\n2. ユーザー preview / OK\n3. AC / fixture / 先行テスト\n4. AI・確定処理・人手承認境界\n5. 最小の構成・E2E経路"]
 
     subgraph TA["🗄️ Track A: Dataverse サブエージェント（データ基盤オーナー）"]
       direction TB
@@ -1773,14 +1774,16 @@ Code Apps を含む構成の場合、テーブル設計と同時に以下を提�
 
 - 通常のコンポーネント選定・画面構造・テスト実装は SPEC の根拠と受入条件に従い進める
 - 本番・外部送信・実データ・権限・管理設定・高額リソースなど、承認境界を越える操作だけをまとめて確認する
-- 承認待ちの操作以外は Step 4・ローカル実装・テストを続ける
+- SPEC 未承認の段階では、fixture・実装・テスト・デプロイを始めず SPEC の preview / 修正だけを続ける
+- SPEC 承認後は、承認待ちの外部操作以外の Step 4・ローカル実装・テストを続ける
 
 > **教訓**: 設計フェーズを省略してテーブルを作成すると、リレーションシップの漏れ（カテゴリ↔レコードの Lookup 未設定）、デモデータの漏れ（コメントテーブルにデータなし）、必要なマスタテーブルの漏れ（設備マスタ未作成）が発生する。設計レビューで防止できる。
 
-#### Step 4: `spec/requirements.md` の生成（必須）
+#### Step 4: `spec/SPEC.md` の生成・承認（必須）
 
-**契約確定後に、以下の内容で `spec/requirements.md` を作成する。** 同時に対象スライスを
-`spec/output/slices/<slice>/SPEC.md`、fixture を `spec/eval/cases/`、実テストを各コードベースへ作る。
+**初回提案では `spec/SPEC.md` だけを作成する。** ユーザーが preview して明示的に承認した後、
+fixture を `spec/eval/cases/`、実テストを各コードベースへ作る。
+別の slice SPEC や `requirements.md` で同じ内容を二重管理しない。
 
 ```markdown
 # {アプリ名} 機能要件

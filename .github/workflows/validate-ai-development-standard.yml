@@ -7,6 +7,7 @@ on:
       - ".github/prompts/quickstart.prompt.md"
       - ".github/skills/spec-builder/**"
       - ".github/skills/architecture/**"
+      - ".github/skills/cowork/**"
       - ".github/skills/standard/**"
       - ".github/skills/README.md"
       - ".github/workflows/validate-ai-development-standard.yml"
@@ -17,6 +18,7 @@ on:
       - ".github/agents/**"
       - ".github/skills/spec-builder/**"
       - ".github/skills/architecture/**"
+      - ".github/skills/cowork/**"
       - ".github/skills/standard/**"
       - ".github/workflows/validate-ai-development-standard.yml"
   workflow_dispatch:
@@ -43,6 +45,7 @@ jobs:
         run: |
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/spec-builder
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/architecture
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/cowork
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/standard
       - name: Test spec-builder
         run: python -B -m unittest discover -s .github/skills/spec-builder/tests -p "test_*.py" -v

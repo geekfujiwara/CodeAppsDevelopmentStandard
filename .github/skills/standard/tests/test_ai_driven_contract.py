@@ -15,13 +15,17 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
             STANDARD / "references/ai-driven-development.md"
         ).read_text(encoding="utf-8")
         for requirement in (
-            "1〜3 ページ",
-            "SPEC.md",
+            "spec/SPEC.md",
+            "preview / approval / implementation",
             "AC-*",
             "T-*",
             "fixture",
             "SpecQualityReviewer",
             "AI、確定処理、人間",
+            "Cowork",
+            "KPI カード",
+            "バブルチャート",
+            "傾向分析",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, text)
@@ -56,8 +60,10 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
             "openpyxl",
             "feature-spec-template.md",
             "acceptance-case-template.json",
-            "spec/output/slices/",
+            "spec/SPEC.md",
             "spec/eval/cases/",
+            "--legacy-docs",
+            "--overwrite-spec",
             "--overwrite-doc-templates",
             "document-extraction-licenses.md",
             "python-docx",
@@ -113,6 +119,52 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, text)
+
+    def test_cowork_analysis_defaults_are_carried_into_spec_and_architecture(self):
+        paths = (
+            SPEC_BUILDER / "SKILL.md",
+            ROOT / ".github/skills/architecture/SKILL.md",
+            ROOT / ".github/skills/cowork/SKILL.md",
+            SPEC_BUILDER / "references/feature-spec-template.md",
+        )
+        for path in paths:
+            with self.subTest(path=str(path)):
+                text = path.read_text(encoding="utf-8")
+                for requirement in (
+                    "Cowork",
+                    "KPI",
+                    "バブル",
+                    "傾向",
+                    "HTML",
+                ):
+                    self.assertIn(requirement, text)
+
+    def test_private_spec_inputs_and_staging_are_ignored_by_default(self):
+        template = (
+            STANDARD / "references/gitignore-template"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/spec/input/", template)
+        self.assertIn("/spec/output/staging/", template)
+        self.assertIn("/spec/.cache/", template)
+        self.assertIn("/spec/SPEC.md", template)
+        self.assertIn("confidential data", template)
+
+    def test_converter_defaults_to_single_spec_approval_gate(self):
+        converter = (
+            SPEC_BUILDER / "scripts/convert_documents.py"
+        ).read_text(encoding="utf-8")
+        guide = (
+            SPEC_BUILDER / "references/conversion-guide.md"
+        ).read_text(encoding="utf-8")
+        for text in (converter, guide):
+            self.assertIn("spec/SPEC.md", text)
+            self.assertIn("PREVIEW - USER APPROVAL REQUIRED", text)
+            self.assertIn("KPI カード", text)
+            self.assertIn("バブルチャート", text)
+            self.assertIn("傾向分析", text)
+        self.assertIn("legacy_docs_requested", converter)
+        self.assertIn("build_compact_spec_doc", converter)
+        self.assertIn("args.overwrite_spec", converter)
 
 
 if __name__ == "__main__":

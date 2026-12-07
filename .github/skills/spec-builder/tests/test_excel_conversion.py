@@ -21,6 +21,7 @@ class ExcelConversionTests(unittest.TestCase):
         self.workspace = Path(temporary.name).resolve()
         self.input_path = self.workspace / "input"
         self.staging_path = self.workspace / "staging"
+        self.spec_path = self.workspace / "spec/SPEC.md"
         self.docs_path = self.workspace / "docs"
         self.checklist_path = self.workspace / "cache/conversion-checklist.json"
         self.input_path.mkdir()
@@ -51,6 +52,8 @@ class ExcelConversionTests(unittest.TestCase):
                 str(self.input_path),
                 "--staging",
                 str(self.staging_path),
+                "--spec",
+                str(self.spec_path),
                 "--docs",
                 str(self.docs_path),
                 "--checklist",

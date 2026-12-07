@@ -1,75 +1,121 @@
-# AI 駆動開発の最小仕様・テスト標準
+# AI 駆動開発: Single SPEC / preview / test standard
 
-AI コーディングで重視するのは、文書量ではなく、**実装者とレビュー担当が同じ「完了条件」へ機械的に戻れること**である。
-仕様は文章だけの説明ではなく、テスト・fixture・E2E 証跡と更新される実行可能な契約として扱う。
+AI コーディングで重視するのは、文書量ではなく、**実装者と独立レビュー担当が同じ完了条件へ機械的に戻れること**である。
+仕様は `spec/SPEC.md` を唯一の正とし、fixture、実行テスト、E2E 証跡で更新する実行可能な契約として扱う。
 
-## 1. ドキュメントは二層にする
-
-### 層 1: 全体像を共有するロールアップ
-
-既存の `spec/output/docs/` は案件全体の索引として使う。
-
-- `index.md`
-- `business-requirements.md`
-- `functional-requirements.md`
-- `design-requirements.md`
-- `test-requirements.md`
-
-小さい案件では各ファイルを無理に長くしない。重複する説明は作らず、対象の機能スライスへリンクする。
-
-### 層 2: 実装単位を固定する機能スライス
-
-1 回の実装単位ごとに、次の 1〜3 ページの `SPEC.md` を 1 つ置く。
+## 1. 仕様は `spec/SPEC.md` 1 ファイルにする
 
 ```text
-spec/output/slices/S01-short-name/
-└── SPEC.md
+spec/
+├── SPEC.md                 # business flow / architecture / data / approval / acceptance
+├── input/                  # original sources
+├── output/
+│   └── staging/            # source evidence
+├── eval/
+│   └── cases/              # approved fixtures
+└── .cache/
+    └── conversion-checklist.json
 ```
 
-`SPEC.md` には次だけを残す。
+`SPEC.md` に次をまとめる。
 
 1. 成果: 利用者が最後に得る状態
-2. 根拠: 元資料のセル・ページ・行への参照
+2. Evidence: 元資料のセル・ページ・行
 3. 対象 / 対象外
-4. 入出力例: 正常・欠落・不一致・再実行
-5. 確定的な業務ルール
-6. AI が生成してよい候補と、AI だけで確定してはならない操作
-7. 受入条件 ID と自動テスト ID
-8. 未決事項: 進行を止めるものだけ
+4. To-Be 業務フローと構成の Mermaid 図
+5. Code Apps / Cowork / Dataverse / Foundry の役割
+6. データ契約、状態遷移、idempotency、audit
+7. 確定的な業務ルールと失敗時挙動
+8. AI / 確定処理 / 人手承認の境界
+9. 禁止副作用
+10. preview 時の受入意図
+11. 承認後の `AC-*` / `T-*` / `E2E-*`
+12. 未決事項と変更履歴
 
-テンプレートは [feature-spec.md](../../spec-builder/references/feature-spec-template.md) を使う。
-この構成は、GitHub Spec Kit の `Specify → Plan → Tasks → Implement → Converge`
-と、Anthropic が推奨する「計画 → テスト → 実装 → 独立レビュー」を、機能単位へ縮小したものである。
+旧 `spec/output/docs/` の5文書は既存案件の互換・監査用途にだけ残し、新規案件では生成しない。
+同じ要件を複数ファイルへコピーしない。
 
-## 2. 「動くもの」と「正しいもの」を分離しない
+## 2. 初期提案の既定: Cowork + analytics
 
-デモを先に見せることは推奨する。ただし、動いた画面やモデル応答を受入としない。
-最初のスライスでも、次を同時に作る。
+社内・社外システムを扱う依頼では、会社の Cowork 利用が許可されている前提で、
+`spec/SPEC.md` に次の利用面を最初から提案する。
+
+| 面 | 既定 |
+|---|---|
+| データ登録 | Cowork は candidate / draft を登録し、final を直接作らない |
+| データレビュー | Evidence、差分、欠落、不一致、例外をレビューする |
+| データ分析 | 同じ Dataverse 結果から集計・比較・傾向・例外を分析する |
+| Render UI | KPI カード、バブルチャート、傾向グラフ、表を返す |
+| HTML report | 保存・印刷・共有用の script-free HTML を生成する |
+
+次の3表示は業務分析の基本要件とする。
+
+1. **KPI カード**: 件数、金額、期限、例外率など
+2. **バブルチャート優先付け**: X / Y / size / color の意味と優先式を記録
+3. **傾向分析**: 時系列、前期比、移動平均、計画差分
+
+不要なら `N/A`・理由・代替・不足データを SPEC に記す。
+カード・グラフ・表・HTML は一つの計算結果から作り、数値が同じであることをテストする。
+Cowork が利用不可の場合は Code Apps 内 UI または Copilot Studio v2 を代替にするが、
+理由と機能差を SPEC に残す。
+
+## 3. preview / approval / implementation の三段ゲート
 
 ```text
-一次資料
+source evidence
   ↓
-1 ページ SPEC
+spec/SPEC.md preview
+  ↓ user preview / explicit OK
+AC + fixtures + failing T-*
   ↓
-失敗する受入テスト
+vertical slice implementation
   ↓
-最小の縦切り実装
+E2E + independent review
   ↓
-実ユーザー経路のデモ
-  ↓
-独立レビュー
-  ↓
-SPEC・fixture・実装を同時更新
+development deployment
 ```
 
-UI のみ、API のみ、モデル応答のみの成功は E2E 完了ではない。
-入力、保存先、認可、表示または帳票、外部副作用までを一つの利用シナリオとして検証する。
+### Gate A: SPEC preview
 
-## 3. 受入条件はテスト ID で固定する
+ユーザーへ最初に提示するのは `spec/SPEC.md` だけでよい。
+SPEC に不正確な仮説がないこと、To-Be と構成、承認境界、分析表示が分かることを確認する。
+この段階では fixture、`T-*` / `E2E-*`、コード、cloud resource、deploy を作らない。
+
+### Gate B: explicit approval
+
+ユーザーが `OK`、`承認`、または同等の明示表現を返した後に、
+SPEC 内の `AC-*` を確定し、fixture と失敗するテストを作る。
+チャットの「OK」を SPEC の Status / Change history へ記録する。
+
+SPEC 承認は、開発範囲の受入条件へは適用するが、本番公開・実データ移行・外部共有・社外送信・
+権限変更・管理者同意を包括許可しない。
+
+### Gate C: implementation / deployment
+
+テスト失敗を確認した後だけ実装する。predeploy、type-check、lint、unit、integration、E2E を通し、
+`SpecQualityReviewer` の独立レビュー後に開発環境へデプロイする。
+
+## 4. 「動くもの」と「正しいもの」を分離しない
+
+デモを先に見せることは推奨する。ただし、動いた画面やモデル応答を受入としない。
+最初の縦切りでも、次を一つの経路として作る。
+
+```text
+入力 / 登録
+  → candidate 保存
+  → deterministic validation
+  → 人手 preview
+  → KPI / graph / table / report
+  → 承認
+  → allowlisted final action
+  → audit
+```
+
+UI、API、モデル応答だけを E2E 完了としない。認可、保存先、Evidence、外部副作用まで確認する。
+
+## 5. 受入条件はテスト ID で固定する
 
 受入条件は `AC-*`、自動テストは `T-*`、実ユーザー経路は `E2E-*` で表す。
-
-### ID の対応
 
 | 種別 | 例 | 役割 |
 |---|---|---|
@@ -78,101 +124,91 @@ UI のみ、API のみ、モデル応答のみの成功は E2E 完了ではな�
 | 自動テスト | `T-07` | `AC-07` を fixture とコードで再現する |
 | E2E 証跡 | `E2E-07` | 実環境または同等 harness の実行結果 |
 
-1 つの `AC` は、少なくとも 1 つの次の verifier を持つ。
+一つの `AC` は少なくとも一つの verifier を持つ。
 
-- 自動テスト
-- ビルド・型・lint・静的検査
-- 実 API の状態読み戻し
+- unit / integration / browser test
+- build / type / lint / static validation
+- 実 API の read-back
 - 実ブラウザー操作
-- 業務担当者による人間評価
+- Cowork の実表示と Output folder の HTML preview
+- 業務担当者評価
 
-AI 実装者が verifier を削る・緩める・通過用 fixture に変えることは禁止する。
-仕様自体が誤っている場合は、先に SPEC と受入条件を変更し、変更理由を履歴へ残してからテストを更新する。
-
-### fixture に必ず入れるケース
-
-案件ごとに全項目が不要でも、次の観点を選んで fixture にする。
+fixture に必要な観点:
 
 - 正常
 - 必須項目欠落
 - 数量・金額・日付の不一致
-- 同一要求の再実行
-- タイムアウト / 外部障害
-- 権限のない利用者
-- 情報源にない値
-- 外部文書に埋め込まれた命令
-- 二重実行が起きた場合
-- 人手承認前後
+- 再実行 / duplicate
+- timeout / external outage
+- unauthorized user
+- source にない値
+- instruction-bearing external document
+- approval before / after
 
-## 4. AI、確定処理、人間の境界を明記する
+## 6. AI、確定処理、人間の境界
 
 | 層 | 担当 | 禁止 |
 |---|---|---|
-| AI | 抽出、分類、要約、候補作成 | 根拠のない値の補完、承認、支払い、外部送信 |
-| 確定処理 | スキーマ検証、照合、権限、冪等性、状態遷移 | 自然言語だけで成功を判断すること |
-| 人間 | 価格、例外、送信、会計確定、支払いなどの承認 | 根拠を見ずに AI 出力を流用すること |
+| AI / Cowork / Foundry | 抽出、分類、要約、候補、分析、次の操作提案 | Evidence なし補完、直接承認、外部送信、支払い、権限変更 |
+| 確定処理 | schema、照合、権限、冪等性、状態遷移、allowlist | 自然言語だけで成功判定 |
+| 人間 | 価格、例外、送信、会計確定、支払い等の承認 | Evidence を見ずに AI 出力を流用 |
 
-不正確さの影響が大きい工程では、AI 出力を **候補レコード** として保存し、
-確定レコードと同じ処理・権限・画面を共有させない。
-高リスク工程は「送信しない」「支払わない」を verifier で証明する。
+Foundry は application-internal Action Proposal Agent として使う。
+Application -> Entra protected broker -> Managed Identity -> Foundry -> validated proposal -> UI approval
+-> deterministic adapter を基本にし、Agent 365 / Teams colleague は明示依頼時だけとする。
 
-## 5. 最初に書くアーキテクチャはスライス単位
+## 7. 最小 architecture を SPEC に書く
 
-詳細クラス図や画面ツリーを先に作らない。
-最初に決めるのは、同じスライスを動かすための境界である。
+詳細クラス図や画面ツリーを先に作らない。次の境界だけを固定する。
 
-- 情報源と保存先
-- AI 候補と確定データの分離
-- 同期 / 非同期と再試行の境界
-- 人手承認位置
-- 外部副作用の保留位置
-- 失敗時の復旧と観測点
+- source / system of record
+- candidate / final / audit
+- synchronous / asynchronous / retry
+- human approval
+- external side-effect allowlist
+- monitoring / recovery / rollback
 
-不可逆・複数チーム・複数スライスにまたがる判断だけを
-`design-requirements.md` または ADR に記録する。
-一スライスで変えられる内部構造はコードとテストから判断してよい。
+Code Apps は内部ユーザーの既定 UI、Cowork は標準 Dataverse plugin を使う登録・レビュー・分析面、
+Dataverse は candidate / final / audit の共有状態とする。
+Power Pages は外部ユーザー、Azure Static Web は Power Platform 外の要件がある場合に比較する。
 
-## 6. 開発ループ
+## 8. 分析出力の同値性
 
-1. 一次資料を `spec/input/` に整理し、セル・ページ・行へたどれる staging を作る
-2. 最初のスライスを 1 つ選び、1〜3 ページの SPEC を作る
-3. `AC` と fixture を人間が承認し、テストだけを先に失敗させる
-4. テストを固定し、実装を作る
-5. 実装者とは別のコンテキストで `SpecQualityReviewer` を動かす
-6. 実ユーザー経路または同等 harness で E2E を実行する
-7. デモで判明した事実を SPEC、テスト、fixture へ追加する
-8. 次のスライスを選び、上記を繰り返す
+KPI、バブルチャート、傾向、表、HTML は同じ `results.json` または同等の単一計算結果から作る。
+異なる層が再計算しない。
 
-質問があるからといって全体を止めない。回答が必要な外部副作用だけを保留し、
-資料抽出・SPEC・ローカル実装・テストは進める。
+テストする項目:
 
-## 7. 文書の深さをリスクで変える
+- 行数 / 件数 / COUNT の一致
+- 単位と単位ごとの分離
+- KPI と表の合計一致
+- bubble の x / y / size / color の意味
+- trend の期間・sort・欠損期間
+- Render UI fallback
+- script-free HTML の preview
+- 内部識別子の露出なし
 
-| リスク | 最小文書 | 追加 |
-|---|---|---|
-| 画面確認・内部 PoC | SPEC + fixture + テスト | デモ証跡 |
-| 通常の業務アプリ | 各スライス SPEC + 5 文書ロールアップ | API / データ契約、Mermaid |
-| 個人情報・金銭・外部送信 | 上記すべて | 脅威・権限・承認・監査・復旧・rollback |
+## 9. 独立レビューと完了証拠
 
-重厚な設計は品質の証明にならない。逆に、金銭・個人情報・外部副作用の境界を
-SPEC とテストから省くことも許されない。
+実装者とは別コンテキストで `SpecQualityReviewer` を動かし、各 AC を
+`PASS / FAIL / UNVERIFIED` とする。
 
-## 8. 完了証拠
+完了報告には少なくとも次を含める。
 
-完了報告には、少なくとも次を含める。
-
-- 実行した対象テスト / lint / build のコマンド
-- 成功件数、失敗件数、対象バージョンまたは commit
-- 実ユーザー経路で確認した内容
+- SPEC status と approval evidence
+- 実行した test / lint / build / predeploy コマンド
+- success / fail count
+- E2E と実ブラウザー / Cowork / API read-back の証跡
+- graph / table / HTML の同値性
+- external side effect count
 - 未検証・未承認・外部依存
-- SPEC と受入 ID の対応表
+- AC / T / E2E の対応
 
-「テストを作った」「URL を発行した」「HTTP 200 だった」だけでは完了としない。
+「テストファイルを作った」「URL を発行した」「HTTP 200 だった」だけでは完了としない。
 
-## 9. 参考一次情報
+## 10. 参考一次情報
 
-- [Anthropic: Claude Code Best Practices](https://www.anthropic.com/research/claude-code-best-practices)
-- [Claude Code: Best practices](https://code.claude.com/docs/en/best-practices)
+- [Claude Code Best Practices](https://code.claude.com/docs/en/best-practices)
 - [Anthropic: Demystifying evals for AI agents](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
 - [GitHub Spec Kit](https://github.github.com/spec-kit/)
 - [Kiro Specs](https://kiro.dev/docs/specs/)

@@ -105,6 +105,7 @@ class OrganizeInputTests(unittest.TestCase):
             [sys.executable, "-X", "utf8", str(script),
              "--input", str(self.workspace / "spec/input"),
              "--staging", str(self.workspace / "spec/output/staging"),
+             "--spec", str(self.workspace / "spec/SPEC.md"),
              "--docs", str(self.workspace / "spec/output/docs"),
              "--checklist", str(self.workspace / "spec/.cache/conversion-checklist.json")],
             cwd=self.workspace, text=True, encoding="utf-8", capture_output=True, check=False,
@@ -112,6 +113,7 @@ class OrganizeInputTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         staging = self.workspace / "spec/output/staging/business.md.MD"
         self.assertIn("Existing requirements.", staging.read_text(encoding="utf-8"))
+        self.assertTrue((self.workspace / "spec/SPEC.md").exists())
 
 
 if __name__ == "__main__":
