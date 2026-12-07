@@ -1,0 +1,52 @@
+name: Validate AI-driven development standard
+
+on:
+  pull_request:
+    paths:
+      - ".github/agents/**"
+      - ".github/prompts/quickstart.prompt.md"
+      - ".github/skills/spec-builder/**"
+      - ".github/skills/architecture/**"
+      - ".github/skills/standard/**"
+      - ".github/skills/README.md"
+      - ".github/workflows/validate-ai-development-standard.yml"
+      - "README.md"
+  push:
+    branches: [main]
+    paths:
+      - ".github/agents/**"
+      - ".github/skills/spec-builder/**"
+      - ".github/skills/architecture/**"
+      - ".github/skills/standard/**"
+      - ".github/workflows/validate-ai-development-standard.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install declared standard dependencies
+        run: |
+          python -m pip install -r .github/skills/spec-builder/scripts/requirements.txt
+          python -m pip install -r .github/skills/standard/scripts/requirements.txt
+      - name: Validate affected skills
+        run: |
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/spec-builder
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/architecture
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/standard
+      - name: Test spec-builder
+        run: python -B -m unittest discover -s .github/skills/spec-builder/tests -p "test_*.py" -v
+      - name: Test AI-driven and quickstart contracts
+        run: |
+          python -B .github/skills/standard/tests/test_ai_driven_contract.py
+          python -B .github/skills/standard/tests/test_quickstart_contract.py

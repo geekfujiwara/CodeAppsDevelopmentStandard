@@ -1,4 +1,4 @@
-# 仕様書 markdown 変換ガイド（anthropics/skills + agent-ocr）
+# 仕様書 markdown 変換ガイド（ローカル parser + Tesseract）
 
 ## 1. 何を作るか
 
@@ -9,16 +9,19 @@ spec/
 ├── input/                     # 変換元ドキュメントを置く
 ├── output/
 │   ├── staging/               # ファイル単位 markdown
-│   └── docs/                  # 業務要件 / 機能要件 / 設計要件 / テスト要件 + インデックス
-│       ├── index.md
-│       ├── business-requirements.md
-│       ├── functional-requirements.md
-│       ├── design-requirements.md
-│       └── test-requirements.md
+│   ├── docs/                  # 案件全体のロールアップ
+│   │   ├── index.md
+│   │   ├── business-requirements.md
+│   │   ├── functional-requirements.md
+│   │   ├── design-requirements.md
+│   │   └── test-requirements.md
+│   └── slices/                # 1 実装単位 = 1 SPEC
+│       └── S01-short-name/
+│           └── SPEC.md
+├── eval/
+│   └── cases/                 # 正常 / 異常 / 回帰 fixture
 └── .cache/                    # システム内部用
-    ├── conversion-checklist.json
-    ├── pending_ocr.json
-    └── pending_skills.json
+    └── conversion-checklist.json
 ```
 
 ## 2. 推奨コマンド
@@ -58,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File run_windows.ps1
 
 `spec/input/` に変換対象がない場合、`convert_documents.py` はワークスペース・フォルダ全体をスキャンし、変換候補になりうるファイル（対応拡張子）がないか確認する。見つかった場合は候補一覧を提示するので、`spec/input/` に移動するか `--input` で対象パスを指定する。
 **「移動」は元ファイルの削除まで含む。** `spec/input/` へコピーした後、元の場所のファイルを残したままにしない（重複ファイルがワークスペースに残るのを防ぐため）。
-オプション（checklist のパスを変えると pending JSON も同じディレクトリに移動する）:
+オプション:
 
 ```bash
 python convert_documents.py \
@@ -66,6 +69,24 @@ python convert_documents.py \
   --staging /absolute/path/to/staging \
   --docs /absolute/path/to/docs \
   --checklist /absolute/path/to/.cache/conversion-checklist.json
+```
+
+画像:
+
+```bash
+python convert_documents.py --input /path/to/images --ocr-lang jpn+eng
+```
+
+Office 埋め込み画像:
+
+```bash
+python convert_documents.py --ocr-embedded-images --ocr-lang jpn+eng
+```
+
+旧 Office 形式（既定では拒否）:
+
+```bash
+python convert_documents.py --enable-legacy-office
 ```
 
 ## 4. 出力ファイル命名
@@ -77,29 +98,33 @@ python convert_documents.py \
 
 同名衝突時は相対ディレクトリ由来のサフィックスを自動付与する。
 
-## 5. pending manifest
+xlsx / xlsm の staging は `excel_io.py` が直接生成し、Evidence を `シート名!セル座標` で残す。
+塗りつぶし色と数式も取り込むため、現行 / AI 化シートの視覚差を後続の仕様判断へ追跡できる。
+変換済み xlsx は `processor: openpyxl` / `is_completed: true` となる。
 
-### pending_ocr.json
+## 5. ローカル processor
 
-画像ファイルを agent-ocr で処理するための manifest。
+- `openpyxl`: xlsx / VBAなしのxlsm
+- `python-docx`: docx
+- `python-pptx`: pptx
+- `pdfplumber`: PDF
+- `beautifulsoup4`: HTML
+- `pytesseract`: 画像
+- `inline-text-copy`: UTF-8 text / Markdown
+- `libreoffice+...`: 明示許可した旧 Office 形式
 
-- `source_path`
-- `relative_path`
-- `staging_markdown_path`
-- `sha256`
-- `processor` (`agent-ocr`)
-- `ocr_prompt_hint`（抽出時の最小指示）
+外部 AI やクラウド OCR へ文書を送信する processor は使用しない。
+旧 `pending_ocr.json` / `pending_skills.json` は読み込まず、
+変換実行時に検出されれば削除する。
 
-### pending_skills.json
+Evidence 単位:
 
-画像以外を anthropics/skills で処理するための manifest。
-
-- `source_path`
-- `relative_path`
-- `staging_markdown_path`
-- `sha256`
-- `processor` (`anthropics/skills`)
-- `context_hint`（抽出時の観点ヒント — どの要件観点で読み取るかを明示）
+- Excel: `Sheet!A1`
+- Word: `DOCX!paragraph-N` / `DOCX!table-N`
+- PowerPoint: `PPTX!slide-N!shape-M`
+- PDF: `PDF!page-N`
+- Image: `IMAGE!page-N`
+- HTML: `HTML!body`
 
 ## 6. docs の構成
 
@@ -152,12 +177,22 @@ python convert_documents.py \
 
 ## 8. 処理ルール
 
-- 画像は必ず agent-ocr
-- 画像以外は anthropics/skills（`context_hint` を参照して抽出観点を確認）
+- 画像は必ずローカル Tesseract。実行ファイル・言語データがなければ失敗する
+- xlsx / xlsm は openpyxl で直接抽出し、pending を作らない
+- VBA project を含む workbook はセルだけの抽出で完了扱いしない
+- docx / pptx / PDF / HTML は許可済みのローカル parser で直接抽出する
+- PPT chart の category / series / value を表へ抽出する
+- multi-page TIFF / GIF はページごとにOCRし、OCR設定変更時はキャッシュを再生成する
+- PDF の一部ページだけが抽出できた場合は成功にせず、画像OCRへ回す
+- 旧 Office 形式は `--enable-legacy-office` の場合だけローカル LibreOffice を使う
+- 外部 API、クラウド OCR、Anthropic Skills へ資料を送らない
 - 推測で埋めず、情報不足は `要確認`
-- OCR 抽出では表を markdown table 化し、判読不能箇所は `[判読不可]` とする
+- OCR / parser の失敗を placeholder や成功へ変換しない
+- 既存 docs は既定で保護する。テンプレートを上書き再生成する場合だけ
+  `--overwrite-doc-templates` を明示する
 
-補足: anthropics/skills（Claude）も画像読解は可能だが、この運用では OCR を agent-ocr に固定する。
+ライセンスと採否は
+[文書抽出ライブラリとライセンス方針](document-extraction-licenses.md) を参照する。
 
 ## 9. staging → docs 統合後の開発フロー
 
@@ -170,8 +205,27 @@ staging が全件完了したら、以下の流れで開発に入る。
 5. **開発着手**: `design-requirements.md` の実装タスク表を元にタスクを割り当てる
 6. **変更管理**: 仕様変更時は各 docs の「要件変更履歴」に変更内容と理由を記録する
 
-## 10. 備考
+## 10. 機能スライスへ分割する
 
-`convert_documents.py` は `spec/output/staging/`・`spec/output/docs/` の土台作成と  
-`spec/.cache/` への pending manifest 生成を担当する。  
-manifest の解消（agent-ocr / anthropics/skills 実行）後、`spec/output/docs/` を確定版に更新する。
+全体文書を完成させてから開発に入らない。
+最初の 1 経路を `spec/output/slices/S01-*/SPEC.md` へ 1〜3 ページで固定し、
+受入ケースを `spec/eval/cases/` に置き、実装前に失敗させる。
+
+- `AC-*` と `T-*` を対応付ける
+- 正常、必須欠落、不一致、再実行、権限、障害を fixture 化する
+- AI、確定的検証、人手承認の境界を記す
+- 会計確定、外部送信、支払い等の承認前禁止副作用をテストで表す
+- `SpecQualityReviewer` が SPEC・diff・証跡を独立レビューする
+
+雛形:
+
+- [feature-spec-template.md](feature-spec-template.md)
+- [acceptance-case-template.json](acceptance-case-template.json)
+- [AI 駆動開発標準](../../standard/references/ai-driven-development.md)
+
+## 11. 備考
+
+`convert_documents.py` は `spec/output/staging/`・`spec/output/docs/` の土台作成と
+`spec/.cache/conversion-checklist.json` の更新を担当する。
+現在の抽出は同期的に完了し、pending manifest は作らない。
+`spec/output/docs/` は抽出 Evidence から明示的に更新する。

@@ -41,6 +41,23 @@ triggers:
 全スキル共通の開発基盤。このスキルが扱うのは **認証 / .env / ソリューション運用** の 3 テーマのみ。
 個別コンポーネントの設計・構築ルールは各専門スキルが持つ（→ [スキルカタログ README](https://github.com/geekfujiwara/CodeAppsDevelopmentStandard/blob/main/.github/skills/README.md)）。
 
+## AI 駆動開発は「最小仕様 + 実行可能な受入契約」で進める
+
+[AI 駆動開発の最小仕様・テスト標準](references/ai-driven-development.md) を全スキル共通で使う。
+既存の `spec/output/docs/` は案件全体のロールアップとし、実装の正は
+`spec/output/slices/<slice>/SPEC.md`、`spec/eval/cases/`、実テストの三点に置く。
+
+- 1 回の実装単位は 1〜3 ページの SPEC とする
+- 先に `AC-*` と `T-*` を定義し、実装前に期待どおり失敗することを確認する
+- 初回は入力から結果表示・保存まで到達する最小の縦切りを作る
+- デモで見つかった事実を実装だけでなく SPEC・fixture・テストへ反映する
+- AI 出力は候補、確定処理は決定的バリデーション、人の承認は高リスク副作用の前に置く
+- 実装者とは別コンテキストの `SpecQualityReviewer` が SPEC と diff・証跡を照合する
+- テスト、型、lint、実デプロイの観測結果がそろうまで「全て完了」と報告しない
+
+この契約は重厚な設計書を減らすためのものだが、個人情報・金銭・権限・外部送信・
+会計確定・支払いの確認を省くためのものではない。
+
 ## 明示された開発範囲は質問で止めず、実装・デプロイ・E2E検証まで継続する
 
 リポジトリ URL と「クイックスタート」を依頼されたら [quickstart.md](references/quickstart.md) を優先する。
@@ -87,6 +104,7 @@ Step 0〜3 の契約に従い、
 |---|---|
 | [一気通貫クイックスタート](references/quickstart.md) | Step 0〜3: 既知の要件を質問で止めず、仕様・テンプレート・環境調査からフル構成の開発デプロイ・実動作検証まで自律実行する。配置は `scripts/initialize_workspace.py` |
 | [E2Eデリバリー契約](references/end-to-end-delivery.md) | 質問を真の承認・権限ブロッカーに限定し、DLP / カスタムコネクタ / Foundry モデル / Code Apps を実環境で連結して検証する共通手順 |
+| [AI 駆動開発の最小仕様・テスト標準](references/ai-driven-development.md) | 1ページ機能SPEC、受入テスト、最小縦切り、独立レビュー、証跡までの反復ループ |
 | [クイックスタートの異常系](references/troubleshooting.md) | 配置の競合・権限不足・資料なしの場合の継続方法と恒久対策 |
 | [Power Platform 開発標準](references/power-platform-development-standard.md) | 設計原則・Phase 別手順・チェックリストをまとめた全体ガイド |
 | [インタラクティブ環境セットアップ](references/interactive-setup.md) | PAC CLI + Dataverse API で `.env` を対話的に構成する手順（**プロジェクト開始時に最初に参照**） |

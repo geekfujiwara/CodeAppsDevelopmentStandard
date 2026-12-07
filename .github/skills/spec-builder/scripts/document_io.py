@@ -7,10 +7,11 @@ from pathlib import Path
 
 
 SUPPORTED_EXTENSIONS = {
-    ".pdf", ".ppt", ".pptx", ".xls", ".xlsx", ".doc", ".docx",
+    ".pdf", ".ppt", ".pptx", ".xls", ".xlsx", ".xlsm", ".doc", ".docx",
     ".md", ".txt", ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif",
 }
+OOXML_SPREADSHEET_EXTENSIONS = {".xlsx", ".xlsm"}
 HASH_CHUNK_SIZE = 8192
 
 
