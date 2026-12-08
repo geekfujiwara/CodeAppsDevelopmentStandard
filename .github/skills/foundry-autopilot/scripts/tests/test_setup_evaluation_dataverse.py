@@ -29,6 +29,8 @@ class FakeDataverse:
         # logical_name -> {"metadata_id": str, "columns": set[str], "owner_solution": str | None}
         self.tables: dict[str, dict] = {}
         self._next_id = 1
+        self.patches: list[tuple[str, dict]] = []
+        self.rules: dict[str, dict] = {}
 
     def _new_id(self) -> str:
         self._next_id += 1
@@ -54,6 +56,13 @@ class FakeDataverse:
             name = match.group(1) if match else ""
             sid = self.solutions.get(name)
             return {"value": [{"solutionid": sid}] if sid else []}
+
+        if path.startswith("acme_evaljobs?") or path.startswith("my_org_evaljobs?"):
+            return {"value": []}
+        if path.startswith(("acme_evalrules?", "my_org_evalrules?")):
+            match = re.search(r"(?:acme|my_org)_rulekey eq '([^']+)'", path)
+            key = match.group(1) if match else ""
+            return {"value": [self.rules[key]] if key in self.rules else []}
 
         if path.startswith("EntityDefinitions?"):
             match = re.search(r"startswith\(LogicalName,'([^']+)'\)", path)
@@ -102,6 +111,13 @@ class FakeDataverse:
 
         if path == "PublishAllXml":
             return None
+        if path in {"acme_evalrules", "my_org_evalrules"}:
+            prefix = path.removesuffix("_evalrules")
+            self.rules[body[f"{prefix}_rulekey"]] = {
+                f"{prefix}_evalruleid": self._new_id(),
+                **body,
+            }
+            return self.rules[body[f"{prefix}_rulekey"]][f"{prefix}_evalruleid"]
 
         if path == "RelationshipDefinitions":
             # A lookup is a relationship, not an attribute; it lands on the referencing table.
@@ -111,24 +127,29 @@ class FakeDataverse:
 
         raise AssertionError(f"unexpected api_post path: {path}")
 
+    def api_patch(self, path: str, body: dict) -> None:
+        self.patches.append((path, body))
+
 
 def install_fake(fake: FakeDataverse) -> None:
     sed.api_get = fake.api_get
     sed.api_post = fake.api_post
+    sed.api_patch = fake.api_patch
     sed.retry_metadata = lambda fn, description, max_attempts=5: fn()
     sed._sleep = lambda seconds: None
 
 
 class BuildTablesTests(unittest.TestCase):
-    def test_nine_tables_with_expected_logical_names(self) -> None:
+    def test_thirteen_tables_with_expected_logical_names(self) -> None:
         tables = sed.build_tables("acme")
         names = {t["logical"] for t in tables}
         self.assertEqual(
             names,
             {
                 "acme_evalagent", "acme_evalturn", "acme_evalrule", "acme_evalresult",
-                "acme_evaljob", "acme_evaltestrun", "acme_evaltestresult", "acme_skill",
-                "acme_aiteammatefeedback",
+                "acme_evaljob", "acme_evalconversation", "acme_evaltoolevent",
+                "acme_evalinsight", "acme_evalkpi", "acme_evaltestrun",
+                "acme_evaltestresult", "acme_skill", "acme_aiteammatefeedback",
             },
         )
 
@@ -162,6 +183,10 @@ class BuildTablesTests(unittest.TestCase):
             "response", "toolcalls", "toolcount", "toolcallaccuracy", "taskadherence",
             "toolcallaccuracyreason", "taskadherencereason", "humancomment", "humanverdict",
             "mergedinto", "mergedfrom", "turncount", "conversation",
+            "conversationkey", "conversationid", "operationid", "sessionid",
+            "runtimeversion", "startedon", "completedon", "durationms", "inputtokens",
+            "outputtokens", "cachedtokens", "costusd", "toolsuccesscount",
+            "toolfailurecount", "toolretrycount", "analysisstatus", "analysisversion",
         }
         tables = sed.build_tables("acme")
         evalturn = next(t for t in tables if t["logical"] == "acme_evalturn")
@@ -172,11 +197,31 @@ class BuildTablesTests(unittest.TestCase):
         expected_suffixes = {
             "agentkeys", "status", "scope", "rulekeys", "fromdate", "todate", "requestedby",
             "requestedon", "startedon", "completedon", "targetcount", "donecount", "message",
+            "jobtype", "processor", "sourcekind", "idempotencykey", "scopeids",
+            "attemptcount", "maxattempts", "nextretryon", "claimedby", "heartbeaton",
+            "foundrysessionid", "operationid", "evaluatoragentversion", "modeldeployment",
+            "promptversion", "errorclass", "errorsummary",
         }
         tables = sed.build_tables("acme")
         evaljob = next(t for t in tables if t["logical"] == "acme_evaljob")
         actual_suffixes = {c["logical"].removeprefix("acme_") for c in evaljob["columns"]}
         self.assertEqual(actual_suffixes, expected_suffixes)
+
+    def test_v2_tables_cover_dashboard_and_processing_contracts(self) -> None:
+        tables = {table["logical"]: table for table in sed.build_tables("acme")}
+        conversation = {c["logical"].removeprefix("acme_") for c in tables["acme_evalconversation"]["columns"]}
+        tool = {c["logical"].removeprefix("acme_") for c in tables["acme_evaltoolevent"]["columns"]}
+        feedback = {c["logical"].removeprefix("acme_") for c in tables["acme_aiteammatefeedback"]["columns"]}
+        self.assertTrue({"conversationid", "turnids", "stitchconfidence", "outcome"} <= conversation)
+        self.assertTrue({"turnname", "toolname", "status", "durationms", "wastecategory"} <= tool)
+        self.assertTrue({"sourcekind", "analysisrunid", "evidencecount", "dedupekey"} <= feedback)
+
+    def test_default_rules_are_complete_and_unique(self) -> None:
+        keys = [rule["key"] for rule in sed.DEFAULT_RULES]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(set(keys), {
+            "task_adherence", "tool_call_accuracy", "intent_resolution", "context_retention",
+        })
 
     def test_prefix_with_underscore_is_not_mis_split(self) -> None:
         # Regression: table/column logical names must use the *whole* prefix, not just the text
@@ -258,6 +303,7 @@ class RunExecuteTests(unittest.TestCase):
 
         # Rerunning must not fail and must not error on "already exists" columns/tables.
         self.assertEqual(sed.run_execute("acme", "EvalSolution", {}), 0)
+        self.assertEqual(len(fake.rules), 4)
 
     def test_foreign_table_collision_blocks_execute(self) -> None:
         fake = FakeDataverse()

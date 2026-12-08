@@ -24,6 +24,23 @@ export const JF = {
   targetCount: `${p}_targetcount`,
   doneCount: `${p}_donecount`,
   message: `${p}_message`,
+  jobType: `${p}_jobtype`,
+  processor: `${p}_processor`,
+  sourceKind: `${p}_sourcekind`,
+  idempotencyKey: `${p}_idempotencykey`,
+  scopeIds: `${p}_scopeids`,
+  attemptCount: `${p}_attemptcount`,
+  maxAttempts: `${p}_maxattempts`,
+  nextRetryOn: `${p}_nextretryon`,
+  claimedBy: `${p}_claimedby`,
+  heartbeatOn: `${p}_heartbeaton`,
+  foundrySessionId: `${p}_foundrysessionid`,
+  operationId: `${p}_operationid`,
+  evaluatorAgentVersion: `${p}_evaluatoragentversion`,
+  modelDeployment: `${p}_modeldeployment`,
+  promptVersion: `${p}_promptversion`,
+  errorClass: `${p}_errorclass`,
+  errorSummary: `${p}_errorsummary`,
 } as const
 
 export const STATUS_PENDING = 1
@@ -74,6 +91,23 @@ export type EvalJob = {
   targetCount: number | null
   doneCount: number | null
   message: string
+  jobType: number | null
+  processor: string
+  sourceKind: string
+  idempotencyKey: string
+  scopeIds: string
+  attemptCount: number | null
+  maxAttempts: number | null
+  nextRetryOn: string
+  claimedBy: string
+  heartbeatOn: string
+  foundrySessionId: string
+  operationId: string
+  evaluatorAgentVersion: string
+  modelDeployment: string
+  promptVersion: string
+  errorClass: string
+  errorSummary: string
   statusLabel: string
   scopeLabel: string
 }
@@ -97,6 +131,23 @@ function toEvalJob(row: DataverseRow): EvalJob {
     targetCount: num(row, JF.targetCount),
     doneCount: num(row, JF.doneCount),
     message: str(row, JF.message),
+    jobType: num(row, JF.jobType),
+    processor: str(row, JF.processor),
+    sourceKind: str(row, JF.sourceKind),
+    idempotencyKey: str(row, JF.idempotencyKey),
+    scopeIds: str(row, JF.scopeIds),
+    attemptCount: num(row, JF.attemptCount),
+    maxAttempts: num(row, JF.maxAttempts),
+    nextRetryOn: str(row, JF.nextRetryOn),
+    claimedBy: str(row, JF.claimedBy),
+    heartbeatOn: str(row, JF.heartbeatOn),
+    foundrySessionId: str(row, JF.foundrySessionId),
+    operationId: str(row, JF.operationId),
+    evaluatorAgentVersion: str(row, JF.evaluatorAgentVersion),
+    modelDeployment: str(row, JF.modelDeployment),
+    promptVersion: str(row, JF.promptVersion),
+    errorClass: str(row, JF.errorClass),
+    errorSummary: str(row, JF.errorSummary),
     statusLabel: statusLabel(status),
     scopeLabel: scopeLabel(scope),
   }
@@ -127,8 +178,15 @@ export async function queueEvalJob(input: EvalJobInput): Promise<void> {
   const agentKeys = [...new Set(input.agentKeys.map((key) => key.trim()).filter(Boolean))]
   if (agentKeys.length === 0) throw new Error("対象 Autopilot を 1 件以上選んでください。")
   const requestedOn = new Date().toISOString()
+  const scopeIds: string[] = []
   await Promise.all(
     agentKeys.map((agentKey) => {
+      const requestIdentity = [
+        agentKey, input.scope, input.ruleKeys.slice().sort().join(","),
+        input.fromDate ?? "", input.toDate ?? "", requestedOn,
+      ].join("|")
+      let hash = 5381
+      for (const character of requestIdentity) hash = ((hash << 5) + hash) ^ character.charCodeAt(0)
       const body: DataverseRow = {
         [JF.name]: `job-${agentKey}-${requestedOn}`,
         [JF.status]: STATUS_PENDING,
@@ -136,6 +194,15 @@ export async function queueEvalJob(input: EvalJobInput): Promise<void> {
         [JF.agentKeys]: agentKey,
         [JF.ruleKeys]: input.ruleKeys.join(","),
         [JF.requestedOn]: requestedOn,
+        [JF.jobType]: input.scope === SCOPE_PERIOD ? 3 : 1,
+        [JF.processor]: "evaluation-agent-v2",
+        [JF.sourceKind]: "manual",
+        [JF.idempotencyKey]: `manual:${agentKey}:${(hash >>> 0).toString(16)}`,
+        [JF.scopeIds]: JSON.stringify(scopeIds),
+        [JF.attemptCount]: 0,
+        [JF.maxAttempts]: 3,
+        [JF.requestedBy]: "evaluation-hub",
+        [JF.message]: "Code Appから評価Agent v2へ依頼しました",
       }
       if (input.scope === SCOPE_PERIOD) {
         if (input.fromDate) body[JF.fromDate] = new Date(input.fromDate).toISOString()
@@ -150,7 +217,11 @@ export async function queueEvalJob(input: EvalJobInput): Promise<void> {
 export async function queueUnlessPending(agentKey: string): Promise<boolean> {
   if (!agentKey.trim()) throw new Error("統合した会話の Autopilot を特定できません。")
   const jobs = await listEvalJobs(20)
-  if (jobs.some((job) => job.status === STATUS_PENDING && job.agentKeys === agentKey)) return false
+  if (jobs.some((job) =>
+    job.status === STATUS_PENDING
+    && job.processor === "evaluation-agent-v2"
+    && job.agentKeys === agentKey
+  )) return false
   await queueEvalJob({ agentKeys: [agentKey], scope: SCOPE_UNEVALUATED, ruleKeys: [] })
   return true
 }

@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { LoadingSkeletonList } from "@/components/loading-skeleton"
 import { ScoreBadge, VerdictBadge } from "@/components/eval-bits"
 import { formatDateTime } from "@/lib/date-format"
+import { FEEDBACK_DASHBOARD_KEY, listAllFeedback } from "@/lib/eval-feedback"
 import {
   EMPTY_TURN_FILTER,
   listEvalTurns,
@@ -185,8 +186,19 @@ export default function Dashboard() {
     queryKey: turnsQueryKey(EMPTY_TURN_FILTER),
     queryFn: () => listEvalTurns(),
   })
+  const {
+    data: feedbackData,
+    isLoading: feedbackLoading,
+    isError: feedbackIsError,
+    error: feedbackError,
+  } = useQuery({
+    queryKey: FEEDBACK_DASHBOARD_KEY,
+    queryFn: listAllFeedback,
+    staleTime: 60_000,
+  })
 
   const all = useMemo(() => data ?? [], [data])
+  const allFeedback = useMemo(() => feedbackData ?? [], [feedbackData])
 
   const { current, previous } = useMemo(() => {
     if (days === 0) return { current: all, previous: null as EvalTurn[] | null }
@@ -201,6 +213,20 @@ export default function Dashboard() {
       previous: all.filter((turn) => inRange(turn, now - span * 2, now - span)),
     }
   }, [all, days])
+
+  const { feedbackCurrent, feedbackPrevious } = useMemo(() => {
+    if (days === 0) return { feedbackCurrent: allFeedback, feedbackPrevious: [] }
+    const now = Date.now()
+    const span = days * 24 * 60 * 60 * 1000
+    const inRange = (value: string, from: number, to: number) => {
+      const time = new Date(value).getTime()
+      return !Number.isNaN(time) && time >= from && time < to
+    }
+    return {
+      feedbackCurrent: allFeedback.filter((item) => inRange(item.createdOn, now - span, now + 1)),
+      feedbackPrevious: allFeedback.filter((item) => inRange(item.createdOn, now - span * 2, now - span)),
+    }
+  }, [allFeedback, days])
 
   const actors = useMemo(() => countBy(current, (turn) => [turn.actorLabel]), [current])
   const tools = useMemo(() => countBy(current, toolNames), [current])
@@ -263,6 +289,18 @@ export default function Dashboard() {
   const avgAccuracy = average(current.map((turn) => turn.toolCallAccuracy))
   const avgAdherence = average(current.map((turn) => turn.taskAdherence))
   const okCount = current.filter((turn) => turn.humanVerdict === VERDICT_OK).length
+  const feedbackOpen = feedbackCurrent.filter((item) => [1, 2].includes(item.status ?? 0)).length
+  const feedbackActive = feedbackCurrent.filter((item) => [3, 4].includes(item.status ?? 0)).length
+  const feedbackDone = feedbackCurrent.filter((item) => item.status === 5).length
+  const feedbackAi = feedbackCurrent.filter((item) => item.source === "evaluation-agent").length
+  const feedbackByCategory = [...feedbackCurrent.reduce((map, item) => {
+    map.set(item.categoryLabel, (map.get(item.categoryLabel) ?? 0) + 1)
+    return map
+  }, new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 8)
+  const feedbackBySource = [...feedbackCurrent.reduce((map, item) => {
+    map.set(item.sourceLabel, (map.get(item.sourceLabel) ?? 0) + 1)
+    return map
+  }, new Map<string, number>())].sort((a, b) => b[1] - a[1])
 
   const toggle = (next: Drill) =>
     setDrill((prev) =>
@@ -345,6 +383,94 @@ export default function Dashboard() {
           to="/turns?view=unlabeled"
         />
       </div>
+
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold">改善リクエスト</h2>
+            <p className="text-xs text-muted-foreground">Teams要望と評価AI提案（{periodNote}）</p>
+          </div>
+          <Button asChild size="sm" variant="outline"><Link to="/feedback">すべて見る</Link></Button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <Kpi title="改善リクエスト" value={feedbackLoading ? "-" : String(feedbackCurrent.length)}
+            description={deltaText(feedbackCurrent.length, feedbackPrevious.length)} to="/feedback" />
+          <Kpi title="未対応" value={feedbackLoading ? "-" : String(feedbackOpen)}
+            description="新規受付 + 検討中" tone="warn" to="/feedback?status=open" />
+          <Kpi title="対応中" value={feedbackLoading ? "-" : String(feedbackActive)}
+            description="対応予定 + 対応中" to="/feedback?status=active" />
+          <Kpi title="対応済み" value={feedbackLoading ? "-" : String(feedbackDone)}
+            description="完了した要望" to="/feedback?status=done" />
+          <Kpi title="AI提案" value={feedbackLoading ? "-" : String(feedbackAi)}
+            description="評価Agentが根拠付きで提案" to="/feedback?status=ai" />
+        </div>
+        {feedbackIsError ? (
+          <p className="text-sm text-destructive">
+            改善リクエストを取得できませんでした: {(feedbackError as Error).message}
+          </p>
+        ) : (
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+            <Card className="min-w-0">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">最近の改善リクエスト</CardTitle>
+                <CardDescription>クリックで要件・根拠・Issueを表示</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {feedbackCurrent.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">この期間の改善リクエストはありません。</p>
+                ) : (
+                  <ul className="divide-y">
+                    {feedbackCurrent.slice(0, 8).map((item) => (
+                      <li key={item.id}>
+                        <Link to={`/feedback?id=${encodeURIComponent(item.id)}`}
+                          className="flex min-w-0 items-center gap-3 rounded-md px-1 py-2.5 hover:bg-muted">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <span className="min-w-0 truncate text-sm font-medium">{item.title}</span>
+                              <Badge variant="outline" className="shrink-0 text-[10px]">{item.statusLabel}</Badge>
+                              <Badge variant="secondary" className="shrink-0 text-[10px]">{item.sourceLabel}</Badge>
+                            </div>
+                            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                              {item.summary || "（概要なし）"}
+                            </p>
+                            <p className="mt-1 text-[10px] text-muted-foreground">
+                              {item.categoryLabel} · {formatDateTime(item.createdOn)}
+                              {item.evidenceCount ? ` · 根拠 ${item.evidenceCount} 件` : ""}
+                            </p>
+                          </div>
+                          <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+            <div className="grid gap-4">
+              <Card className="min-w-0">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">カテゴリ別</CardTitle>
+                  <CardDescription>改善対象がどこに集まっているか</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <BarList rows={feedbackByCategory.map(([label, count]) => ({ key: label, label, count }))}
+                    selected={null} onSelect={() => {}} emptyText="改善リクエストはありません" />
+                </CardContent>
+              </Card>
+              <Card className="min-w-0">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">出所別</CardTitle>
+                  <CardDescription>利用者・AI提案・障害の内訳</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <BarList rows={feedbackBySource.map(([label, count]) => ({ key: label, label, count }))}
+                    selected={null} onSelect={() => {}} emptyText="改善リクエストはありません" />
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="min-w-0">

@@ -610,6 +610,7 @@ def write_evaluation_app_env(target: Path, env: dict[str, str]) -> None:
         "VITE_CODEAPPS_APP_SUBTITLE=",
         f"VITE_CODEAPPS_DOCUMENT_TITLE={_evaluation_app_display_name(env)}",
         "VITE_CODEAPPS_THEME_STORAGE_KEY=code-app-theme",
+        f"VITE_AZURE_TENANT_ID={env.get('TENANT_ID', '')}",
     ]
     # Optional VITE_ settings (GitHub repo, org-chart owner, ...) live in the target .env so a
     # redeploy does not silently drop what the operator configured for the hub.

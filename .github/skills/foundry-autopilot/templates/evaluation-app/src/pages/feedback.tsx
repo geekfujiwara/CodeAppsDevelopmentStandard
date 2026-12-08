@@ -17,9 +17,12 @@ import { UpdateNote } from "@/components/update-note"
 import { formatDateTime } from "@/lib/date-format"
 import {
   FEEDBACK_KEY,
-  listFeedback,
+  FEEDBACK_DASHBOARD_KEY,
+  listAllFeedback,
+  PROPOSAL_STATUS_OPTIONS,
   STATUS_OPTIONS,
   updateFeedbackGithubIssueUrl,
+  updateFeedbackProposalStatus,
   updateFeedbackStatus,
   type Feedback,
 } from "@/lib/eval-feedback"
@@ -38,23 +41,30 @@ export default function FeedbackPage() {
   // スキル画面と同じく、選択は URL に置く（?id=）。
   const [searchParams, setSearchParams] = useSearchParams()
   const openId = searchParams.get("id")
+  const statusView = searchParams.get("status") ?? ""
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: FEEDBACK_KEY,
-    queryFn: listFeedback,
+    queryFn: listAllFeedback,
     staleTime: 60 * 1000,
   })
 
   const items = useMemo(() => data ?? [], [data])
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase()
-    if (!term) return items
-    return items.filter((item) =>
-      [item.title, item.summary, item.requirements, item.requesterName, item.requesterEmail].some(
-        (field) => field.toLowerCase().includes(term),
-      ),
-    )
-  }, [items, search])
+    return items.filter((item) => {
+      if (statusView === "open" && ![1, 2].includes(item.status ?? 0)) return false
+      if (statusView === "active" && ![3, 4].includes(item.status ?? 0)) return false
+      if (statusView === "done" && item.status !== 5) return false
+      if (statusView === "rejected" && item.status !== 6) return false
+      if (statusView === "ai" && item.source !== "evaluation-agent") return false
+      if (!term) return true
+      return [
+        item.title, item.summary, item.requirements, item.requesterName,
+        item.requesterEmail, item.sourceLabel, item.analysisRunId,
+      ].some((field) => field.toLowerCase().includes(term))
+    })
+  }, [items, search, statusView])
 
   // 選んだフィードバックが絞り込みで消えたら、先頭に落とす。
   const current: Feedback | undefined =
@@ -63,7 +73,21 @@ export default function FeedbackPage() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-xl font-semibold">AI チームメイト フィードバック</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-xl font-semibold">AI チームメイト フィードバック</h2>
+          {statusView && (
+            <Badge variant="secondary">
+              {statusView === "open" ? "未対応" : statusView === "active" ? "対応中"
+                : statusView === "done" ? "対応済み" : statusView === "rejected" ? "却下" : "AI提案"}
+            </Badge>
+          )}
+          {statusView && (
+            <Button size="sm" variant="ghost"
+              onClick={() => setSearchParams(openId ? { id: openId } : {}, { replace: true })}>
+              フィルター解除
+            </Button>
+          )}
+        </div>
         <p className="text-sm text-muted-foreground">
           このエージェントが Teams で受け取った改善要望・不具合報告を、Dataverse MCP 経由で登録した一覧です。
         </p>
@@ -109,7 +133,10 @@ export default function FeedbackPage() {
                 <li key={item.id}>
                   <button
                     type="button"
-                    onClick={() => setSearchParams({ id: item.id }, { replace: true })}
+                    onClick={() => setSearchParams(
+                      { ...(statusView ? { status: statusView } : {}), id: item.id },
+                      { replace: true },
+                    )}
                     className={`block w-full rounded-md px-2 py-2 text-left text-xs ${
                       item.id === current?.id ? "bg-primary/10 font-medium" : "hover:bg-muted"
                     }`}
@@ -125,6 +152,10 @@ export default function FeedbackPage() {
                     </div>
                     <p className="mt-0.5 line-clamp-2 break-words text-muted-foreground">
                       {item.summary}
+                    </p>
+                    <p className="mt-1 text-[10px] text-muted-foreground">
+                      {item.sourceLabel}
+                      {item.evidenceCount ? ` · 根拠 ${item.evidenceCount} 件` : ""}
                     </p>
                   </button>
                 </li>
@@ -146,11 +177,13 @@ function FeedbackDetail({ item }: { item: Feedback }) {
   const queryClient = useQueryClient()
   const [status, setStatus] = useState(String(item.status ?? ""))
   const [githubIssueUrl, setGithubIssueUrl] = useState(item.githubIssueUrl)
+  const [proposalStatus, setProposalStatus] = useState(String(item.proposalStatus ?? ""))
 
   const mutation = useMutation({
     mutationFn: (next: number) => updateFeedbackStatus(item.id, next),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: FEEDBACK_KEY })
+      queryClient.invalidateQueries({ queryKey: FEEDBACK_DASHBOARD_KEY })
     },
   })
 
@@ -158,6 +191,15 @@ function FeedbackDetail({ item }: { item: Feedback }) {
     mutationFn: (next: string) => updateFeedbackGithubIssueUrl(item.id, next),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: FEEDBACK_KEY })
+      queryClient.invalidateQueries({ queryKey: FEEDBACK_DASHBOARD_KEY })
+    },
+  })
+
+  const proposalMutation = useMutation({
+    mutationFn: (next: number) => updateFeedbackProposalStatus(item.id, next),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: FEEDBACK_KEY })
+      queryClient.invalidateQueries({ queryKey: FEEDBACK_DASHBOARD_KEY })
     },
   })
 
@@ -176,7 +218,7 @@ function FeedbackDetail({ item }: { item: Feedback }) {
       </div>
       <p className="mt-1 text-sm text-muted-foreground">{item.summary}</p>
 
-      <div className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4 lg:grid-cols-5">
         <div>
           <div className="text-xs text-muted-foreground">依頼者</div>
           <div className="truncate">{item.requesterName || "不明"}</div>
@@ -188,6 +230,10 @@ function FeedbackDetail({ item }: { item: Feedback }) {
         <div>
           <div className="text-xs text-muted-foreground">カテゴリ</div>
           <div>{item.categoryLabel}</div>
+        </div>
+        <div>
+          <div className="text-xs text-muted-foreground">出所</div>
+          <div>{item.sourceLabel}</div>
         </div>
         <div className="flex items-end gap-2">
           <Select value={status} onValueChange={setStatus}>
@@ -211,6 +257,51 @@ function FeedbackDetail({ item }: { item: Feedback }) {
           </Button>
         </div>
       </div>
+
+      <div className="mt-4 grid gap-3 rounded-md border bg-muted/20 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <div className="text-xs text-muted-foreground">評価run</div>
+          <code className="break-all text-xs">{item.analysisRunId || "—"}</code>
+        </div>
+        <div>
+          <div className="text-xs text-muted-foreground">インサイト</div>
+          <code className="break-all text-xs">{item.insightId || "—"}</code>
+        </div>
+        <div>
+          <div className="text-xs text-muted-foreground">根拠件数</div>
+          <div>{item.evidenceCount ?? 0} 件</div>
+        </div>
+        <div>
+          <div className="text-xs text-muted-foreground">AI確信度</div>
+          <div>{item.confidence === null ? "—" : `${Math.round(item.confidence * 100)}%`}</div>
+        </div>
+      </div>
+
+      {item.source === "evaluation-agent" && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 p-3">
+          <span className="text-xs text-muted-foreground">AI提案のレビュー</span>
+          <Select value={proposalStatus} onValueChange={setProposalStatus}>
+            <SelectTrigger className="h-8 w-36 text-xs">
+              <SelectValue placeholder="未レビュー" />
+            </SelectTrigger>
+            <SelectContent>
+              {PROPOSAL_STATUS_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={String(option.value)}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!proposalStatus || Number(proposalStatus) === item.proposalStatus || proposalMutation.isPending}
+            onClick={() => proposalMutation.mutate(Number(proposalStatus))}
+          >
+            レビューを保存
+          </Button>
+        </div>
+      )}
 
       <div className="mt-4 text-sm [overflow-wrap:anywhere]">
         <div className="mb-1 text-xs text-muted-foreground">要件</div>

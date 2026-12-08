@@ -47,12 +47,13 @@ python scripts/setup_foundry_evaluation.py --execute --mode scheduled --hour 9 -
 
 Foundry のトレース評価とは別に、Code App から通常会話の業務ルール評価を依頼できる。
 Code App は選択した Autopilot ごとに `<prefix>_evaljob` を 1 行作り、`agentkeys` には単一の
-`agentkey` を保存する。各 Autopilot に常駐する Python `EvaluationWorker` は自分の key と
-完全一致する待機ジョブだけを ETag 条件付き更新で取得し、結果を `<prefix>_evalresult` へ
-同じ `agentkey` 付きで保存する。複数 Autopilot が同じ Hub を共有してもジョブや進捗は競合しない。
+`agentkey` を保存し、`processor=evaluation-agent-v2` を固定する。Mol本体には評価workerを置かず、
+別の Foundry hosted Evaluation Agent だけが Foundry `invocations` の定期 tick で待機ジョブを
+ETag 条件付き更新で取得し、結果を `<prefix>_evalresult` へ保存する。複数 Autopilot が同じ Hub
+を共有しても対象`agentkey`とprocessorの分離で進捗が競合しない。
 
-旧バージョンが作った `agentkeys` 未指定ジョブは、誤って別 Autopilot が取得しないよう処理しない。
-Code App から対象を指定して作り直す。
+`processor`未指定の旧ジョブはスキーマ更新時に`evaluation-agent-v2`へ一度だけ移行する。
+Mol container 内の旧評価workerは新規scaffoldにも既存プロジェクトにも含めない。
 
 ## 評価器
 

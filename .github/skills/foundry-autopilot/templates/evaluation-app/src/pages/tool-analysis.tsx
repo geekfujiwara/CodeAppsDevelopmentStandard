@@ -1,0 +1,22 @@
+import { useMemo, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { AlertTriangle, CheckCircle2, RefreshCw, Search, Wrench } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { LoadingSkeletonList } from "@/components/loading-skeleton"
+import { formatDateTime } from "@/lib/date-format"
+import { EVAL_TOOL_EVENTS_KEY, listEvalToolEvents, toolStatusLabel, wasteLabel } from "@/lib/eval-tool-events"
+
+export default function ToolAnalysis() {
+  const [search,setSearch]=useState("")
+  const {data,isLoading,isError,error}=useQuery({queryKey:EVAL_TOOL_EVENTS_KEY,queryFn:listEvalToolEvents,refetchInterval:60_000})
+  const events=useMemo(()=>{const term=search.trim().toLowerCase();return(data??[]).filter((event)=>!term||[event.toolName,event.server,event.turnName,event.errorClass,event.wasteReason].some((value)=>value.toLowerCase().includes(term)))},[data,search])
+  const all=data??[]
+  const failures=all.filter((event)=>event.status===3||event.status===5).length
+  const retries=all.filter((event)=>(event.attempt??1)>1).length
+  const waste=all.filter((event)=>(event.wasteCategory??1)!==1&&(event.wasteCategory??0)!==0).length
+  if(isLoading)return<LoadingSkeletonList count={4}/>
+  if(isError)return<p className="text-sm text-destructive">ツール分析を取得できませんでした: {(error as Error).message}</p>
+  return <div className="space-y-6"><div><h1 className="text-2xl font-bold tracking-tight">ツール分析</h1><p className="text-muted-foreground">失敗・retry・重複・不要呼び出し・fallbackを実行順で確認</p></div><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[["呼び出し",all.length,Wrench],["失敗 / 拒否",failures,AlertTriangle],["再試行",retries,RefreshCw],["無駄候補",waste,AlertTriangle]].map(([label,value,Icon])=>{const Component=Icon as typeof Wrench;return<Card key={String(label)}><CardContent className="flex items-center gap-3 pt-4"><Component className="size-5 text-primary"/><div><div className="text-xs text-muted-foreground">{String(label)}</div><div className="text-xl font-semibold">{String(value)}</div></div></CardContent></Card>})}</div><div className="relative max-w-md"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" placeholder="tool・server・error・Turnを検索" value={search} onChange={(event)=>setSearch(event.target.value)}/></div><Card><CardHeader><CardTitle className="text-base">実行イベント</CardTitle><CardDescription>引数はhashと秘匿化済みpreviewだけを表示</CardDescription></CardHeader><CardContent>{events.length===0?<p className="text-sm text-muted-foreground">ツールイベントはありません。</p>:<ul className="divide-y">{events.map((event)=><li key={event.id} className="space-y-2 py-3"><div className="flex flex-wrap items-center gap-2">{event.status===2?<CheckCircle2 className="size-4 text-emerald-600"/>:<AlertTriangle className="size-4 text-destructive"/>}<span className="font-medium">{event.toolName}</span><Badge variant="outline">{event.server||"提供元不明"}</Badge><Badge variant={event.status===2?"default":"destructive"}>{toolStatusLabel(event.status)}</Badge><Badge variant="secondary">{wasteLabel(event.wasteCategory)}</Badge>{(event.attempt??1)>1&&<Badge variant="secondary">attempt {event.attempt}</Badge>}<span className="ml-auto text-xs text-muted-foreground">{formatDateTime(event.startedOn)}</span></div><div className="grid gap-2 text-xs sm:grid-cols-3"><div><span className="text-muted-foreground">Turn: </span><code className="break-all">{event.turnName}</code></div><div><span className="text-muted-foreground">duration: </span>{event.durationMs??0} ms</div><div><span className="text-muted-foreground">error: </span>{event.errorClass||"—"}</div></div>{event.wasteReason&&<p className="text-xs text-amber-700 dark:text-amber-300">{event.wasteReason}</p>}<details className="rounded-md border bg-muted/20 p-2 text-xs"><summary className="cursor-pointer font-medium">秘匿化済み引数・結果summary</summary><div className="mt-2 grid gap-2 md:grid-cols-2"><pre className="overflow-x-auto rounded bg-background p-2">{event.argumentPreview||"{}"}</pre><pre className="overflow-x-auto rounded bg-background p-2">{event.resultSummary||"（なし）"}</pre></div><p className="mt-2 break-all text-muted-foreground">argument hash: {event.argumentHash||"—"}</p></details></li>)}</ul>}</CardContent></Card></div>
+}

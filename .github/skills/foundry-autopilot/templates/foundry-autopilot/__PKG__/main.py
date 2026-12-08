@@ -14,6 +14,7 @@ import os
 import sys
 
 from .host_agent_server import create_and_run_host
+from .evaluation_agent import EvaluationAgent
 from .teammate_agent import TeammateAgent
 
 logging.basicConfig(
@@ -24,8 +25,12 @@ logging.basicConfig(
 
 def main() -> int:
     try:
-        print(f"Starting {os.getenv('AGENT_DISPLAY_NAME', 'AI teammate')} host...")
-        create_and_run_host(TeammateAgent)
+        if os.getenv("EVALUATION_AGENT_MODE", "").strip().lower() in {"1", "true", "yes"}:
+            print("Starting hosted Evaluation Agent...")
+            create_and_run_host(EvaluationAgent)
+        else:
+            print(f"Starting {os.getenv('AGENT_DISPLAY_NAME', 'AI teammate')} host...")
+            create_and_run_host(TeammateAgent)
     except Exception as ex:  # noqa: BLE001 - surfaced in container logs
         print(f"Failed to start server: {ex}")
         import traceback

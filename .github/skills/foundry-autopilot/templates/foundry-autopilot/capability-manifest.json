@@ -9,7 +9,8 @@
     "custom_skills.py",
     "dataverse.py",
     "eval_turns.py",
-    "evaluation_worker.py",
+    "evaluation_agent.py",
+    "evaluation_processor.py",
     "feedback_intake.py",
     "file_delivery.py",
     "image_tools.py",
@@ -40,7 +41,9 @@
     "run_first_stage.py",
     "test_first_stage.py",
     "audit_existing_autopilot.py",
-    "application_insights_incidents.py"
+    "application_insights_incidents.py",
+    "deploy_evaluation_agent.py",
+    "setup_evaluation_hub_user_role.py"
   ],
   "canonicalSkills": [
     "feedback-intake",

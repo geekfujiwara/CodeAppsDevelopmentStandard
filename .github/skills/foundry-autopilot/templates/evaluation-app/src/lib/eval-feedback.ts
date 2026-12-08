@@ -9,6 +9,7 @@ const p = PUBLISHER_PREFIX || "geek"
 export const FEEDBACK_ENTITY_SET = `${p}_aiteammatefeedbacks`
 
 export const FEEDBACK_KEY = ["ai-teammate-feedback"]
+export const FEEDBACK_DASHBOARD_KEY = ["ai-teammate-feedback-dashboard"]
 
 export const FF = {
   id: `${p}_aiteammatefeedbackid`,
@@ -22,6 +23,13 @@ export const FF = {
   requestedByEmail: `${p}_requestedbyemail`,
   requesterLookup: `_${p}_requester_value`,
   githubIssueUrl: `${p}_githubissueurl`,
+  source: `${p}_sourcekind`,
+  insightId: `${p}_insightid`,
+  analysisRunId: `${p}_analysisrunid`,
+  confidence: `${p}_confidence`,
+  evidenceCount: `${p}_evidencecount`,
+  proposalStatus: `${p}_proposalstatus`,
+  dedupeKey: `${p}_dedupekey`,
   createdOn: "createdon",
 } as const
 
@@ -33,6 +41,12 @@ export const PURPOSE_OPTIONS = [
   { value: 3, label: "不具合報告" },
   { value: 4, label: "使い方の相談" },
   { value: 5, label: "その他" },
+] as const
+
+export const PROPOSAL_STATUS_OPTIONS = [
+  { value: 1, label: "未承認" },
+  { value: 2, label: "採用" },
+  { value: 3, label: "却下" },
 ] as const
 
 export const CATEGORY_OPTIONS = [
@@ -67,6 +81,19 @@ export function statusLabel(value: number | null): string {
   return STATUS_OPTIONS.find((option) => option.value === value)?.label ?? "不明"
 }
 
+export function sourceLabel(value: string): string {
+  const labels: Record<string, string> = {
+    "evaluation-agent": "AI提案",
+    incident: "障害",
+    human: "利用者",
+  }
+  return labels[value] ?? (value ? value : "利用者")
+}
+
+export function proposalStatusLabel(value: number | null): string {
+  return PROPOSAL_STATUS_OPTIONS.find((option) => option.value === value)?.label ?? ""
+}
+
 export type Feedback = {
   id: string
   title: string
@@ -78,10 +105,19 @@ export type Feedback = {
   requesterName: string
   requesterEmail: string
   githubIssueUrl: string
+  source: string
+  insightId: string
+  analysisRunId: string
+  confidence: number | null
+  evidenceCount: number | null
+  proposalStatus: number | null
+  dedupeKey: string
   createdOn: string
   purposeLabel: string
   categoryLabel: string
   statusLabel: string
+  sourceLabel: string
+  proposalStatusLabel: string
 }
 
 function toFeedback(row: DataverseRow): Feedback {
@@ -102,31 +138,55 @@ function toFeedback(row: DataverseRow): Feedback {
     requesterName,
     requesterEmail: str(row, FF.requestedByEmail),
     githubIssueUrl: str(row, FF.githubIssueUrl),
+    source: str(row, FF.source),
+    insightId: str(row, FF.insightId),
+    analysisRunId: str(row, FF.analysisRunId),
+    confidence: num(row, FF.confidence),
+    evidenceCount: num(row, FF.evidenceCount),
+    proposalStatus: num(row, FF.proposalStatus),
+    dedupeKey: str(row, FF.dedupeKey),
     createdOn: str(row, FF.createdOn),
     purposeLabel: purposeLabel(purpose),
     categoryLabel: categoryLabel(category),
     statusLabel: statusLabel(status),
+    sourceLabel: sourceLabel(str(row, FF.source)),
+    proposalStatusLabel: proposalStatusLabel(num(row, FF.proposalStatus)),
   }
 }
 
-export async function listFeedback(): Promise<Feedback[]> {
+const FEEDBACK_SELECT = [
+  FF.id, FF.name, FF.summary, FF.requirements, FF.purpose, FF.category, FF.status,
+  FF.requestedByName, FF.requestedByEmail, FF.requesterLookup, FF.githubIssueUrl,
+  FF.source, FF.insightId, FF.analysisRunId, FF.confidence, FF.evidenceCount,
+  FF.proposalStatus, FF.dedupeKey, FF.createdOn,
+]
+
+export async function listFeedback(top = 500): Promise<Feedback[]> {
+  const rows = await DataverseService.ListRecords(FEEDBACK_ENTITY_SET, {
+    select: FEEDBACK_SELECT,
+    orderBy: `${FF.createdOn} desc`,
+    top,
+  })
+  return rows.map(toFeedback)
+}
+
+export async function listAllFeedback(): Promise<Feedback[]> {
+  const rows = await DataverseService.ListAllRecords(FEEDBACK_ENTITY_SET, {
+    select: FEEDBACK_SELECT,
+    orderBy: `${FF.createdOn} desc`,
+    top: 1_000,
+  })
+  return rows.map(toFeedback)
+}
+
+export async function listRecentFeedback(top = 10): Promise<Feedback[]> {
   const rows = await DataverseService.ListRecords(FEEDBACK_ENTITY_SET, {
     select: [
-      FF.id,
-      FF.name,
-      FF.summary,
-      FF.requirements,
-      FF.purpose,
-      FF.category,
-      FF.status,
-      FF.requestedByName,
-      FF.requestedByEmail,
-      FF.requesterLookup,
-      FF.githubIssueUrl,
-      FF.createdOn,
+      FF.id, FF.name, FF.summary, FF.category, FF.status, FF.source,
+      FF.requestedByName, FF.createdOn, FF.evidenceCount,
     ],
     orderBy: `${FF.createdOn} desc`,
-    top: 500,
+    top,
   })
   return rows.map(toFeedback)
 }
@@ -137,4 +197,10 @@ export async function updateFeedbackStatus(id: string, status: number): Promise<
 
 export async function updateFeedbackGithubIssueUrl(id: string, githubIssueUrl: string): Promise<void> {
   await DataverseService.UpdateRecord(FEEDBACK_ENTITY_SET, id, { [FF.githubIssueUrl]: githubIssueUrl })
+}
+
+export async function updateFeedbackProposalStatus(id: string, proposalStatus: number): Promise<void> {
+  await DataverseService.UpdateRecord(FEEDBACK_ENTITY_SET, id, {
+    [FF.proposalStatus]: proposalStatus,
+  })
 }

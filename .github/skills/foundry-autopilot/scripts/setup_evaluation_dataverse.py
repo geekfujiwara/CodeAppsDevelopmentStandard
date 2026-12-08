@@ -10,6 +10,10 @@ tables through ``AF`` / ``F`` / ``RF`` / ``XF`` / ``JF`` / ``TF`` column maps, a
   - ``<prefix>_evalrule``   (entity set ``<prefix>_evalrules``)  — scoring rules (built-in + custom)
   - ``<prefix>_evalresult`` (entity set ``<prefix>_evalresults``) — one row per (turn, rule) score
   - ``<prefix>_evaljob``    (entity set ``<prefix>_evaljob``s)   — evaluation run queue/status
+  - ``<prefix>_evalconversation`` — semantically linked turns and conversation outcome
+  - ``<prefix>_evaltoolevent``    — one normalized tool invocation event
+  - ``<prefix>_evalinsight``      — evidence-backed improvement proposal
+  - ``<prefix>_evalkpi``          — active or proposed evaluation KPI
   - ``<prefix>_evaltestrun``    — one automated test (same prompt, several teammates)
   - ``<prefix>_evaltestresult`` — one teammate's answer, timing, and score within a test
   - ``<prefix>_skill``      (entity set ``<prefix>_skills``)    — copy of each teammate's SKILL.md files
@@ -50,6 +54,41 @@ PUBLISHER_PREFIX_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 # componenttype 1 == Entity, in solutioncomponents.
 COMPONENT_TYPE_ENTITY = 1
+
+DEFAULT_RULES = [
+    {
+        "key": "task_adherence",
+        "name": "タスク遵守度",
+        "summary": "依頼された目的を最後まで完了したか",
+        "prompt": "利用者が依頼した目的・制約・承認を最後まで満たし、未完了を成功として扱っていないかを判定する。",
+        "guide": "5=完全 / 4=軽微な欠落 / 3=要点は達成 / 2=大きな欠落 / 1=未達 / 0=実害または虚偽",
+        "target": 3,
+    },
+    {
+        "key": "tool_call_accuracy",
+        "name": "ツール呼び出し精度",
+        "purpose": "ツール選択・引数・順序・結果の使い方",
+        "prompt": "必要なツールを選び、引数と順序が正しく、失敗・retry・fallbackを隠さず結果を正しく利用したかを判定する。",
+        "guide": "5=最小で正確 / 3=概ね正しいが無駄あり / 1=不適切または失敗を隠蔽",
+        "target": 2,
+    },
+    {
+        "key": "intent_resolution",
+        "name": "意図解決度",
+        "summary": "表面的な言葉ではなく利用者の目的を解決したか",
+        "prompt": "直前の会話と依頼の文脈を踏まえ、利用者が本当に解決したい目的を正しく満たしたかを判定する。",
+        "guide": "5=意図と成果物が一致 / 3=一部補助が必要 / 1=意図を取り違えた",
+        "target": 1,
+    },
+    {
+        "key": "context_retention",
+        "name": "文脈保持",
+        "summary": "直前・履歴の成果物と条件を再利用したか",
+        "prompt": "同じ会話や関連会話で既に提示されたテキスト・画像・ファイル・OneDrive URL・承認を失わず再利用したかを判定する。",
+        "guide": "5=完全保持 / 3=重要事項の一部欠落 / 1=文脈喪失または誤参照",
+        "target": 3,
+    },
+]
 
 # Seconds to wait for Dataverse metadata to propagate after a create/add-column call. Overridden
 # to 0 by unit tests (via ``_sleep``) so the mocked-Dataverse test suite runs instantly.
@@ -234,6 +273,23 @@ def build_tables(prefix: str) -> list[dict]:
                 {"logical": f"{prefix}_mergedfrom", "display": "Merged From", "type": "Memo", "maxLength": 1_048_576},
                 {"logical": f"{prefix}_turncount", "display": "Turn Count", "type": "Integer", "minValue": 0, "maxValue": 100_000},
                 {"logical": f"{prefix}_conversation", "display": "Conversation", "type": "Memo", "maxLength": 1_048_576},
+                {"logical": f"{prefix}_conversationkey", "display": "Conversation Key", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_conversationid", "display": "Conversation Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_operationid", "display": "Operation Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_sessionid", "display": "Session Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_runtimeversion", "display": "Runtime Version", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_startedon", "display": "Started On", "type": "DateTime"},
+                {"logical": f"{prefix}_completedon", "display": "Completed On", "type": "DateTime"},
+                {"logical": f"{prefix}_durationms", "display": "Duration Ms", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_inputtokens", "display": "Input Tokens", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_outputtokens", "display": "Output Tokens", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_cachedtokens", "display": "Cached Tokens", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_costusd", "display": "Cost USD", "type": "Decimal", "precision": 6, "minValue": 0, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_toolsuccesscount", "display": "Tool Success Count", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_toolfailurecount", "display": "Tool Failure Count", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_toolretrycount", "display": "Tool Retry Count", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_analysisstatus", "display": "Analysis Status", "type": "Picklist", "options": [(1, "未分析"), (2, "実行中"), (3, "完了"), (4, "失敗"), (5, "要確認")]},
+                {"logical": f"{prefix}_analysisversion", "display": "Analysis Version", "type": "String", "maxLength": 100},
             ],
         },
         {
@@ -269,6 +325,12 @@ def build_tables(prefix: str) -> list[dict]:
                 {"logical": f"{prefix}_suggestions", "display": "Suggestions", "type": "Memo", "maxLength": 1_048_576},
                 {"logical": f"{prefix}_runid", "display": "Run Id", "type": "String", "maxLength": 100},
                 {"logical": f"{prefix}_evaluatedon", "display": "Evaluated On", "type": "DateTime"},
+                {"logical": f"{prefix}_scope", "display": "Scope", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_evaluatoragent", "display": "Evaluator Agent", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_modeldeployment", "display": "Model Deployment", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_promptversion", "display": "Prompt Version", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_confidence", "display": "Confidence", "type": "Decimal", "precision": 4, "minValue": 0, "maxValue": 1},
+                {"logical": f"{prefix}_evidencerefs", "display": "Evidence Refs", "type": "Memo", "maxLength": 1_048_576},
             ],
         },
         {
@@ -290,6 +352,123 @@ def build_tables(prefix: str) -> list[dict]:
                 {"logical": f"{prefix}_targetcount", "display": "Target Count", "type": "Integer", "minValue": 0, "maxValue": 1_000_000},
                 {"logical": f"{prefix}_donecount", "display": "Done Count", "type": "Integer", "minValue": 0, "maxValue": 1_000_000},
                 {"logical": f"{prefix}_message", "display": "Message", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_jobtype", "display": "Job Type", "type": "Picklist", "options": [(1, "会話"), (2, "ターン"), (3, "期間"), (4, "提案"), (5, "バックフィル")]},
+                {"logical": f"{prefix}_processor", "display": "Processor", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_sourcekind", "display": "Source", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_idempotencykey", "display": "Idempotency Key", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_scopeids", "display": "Scope Ids", "type": "Memo", "maxLength": 100_000},
+                {"logical": f"{prefix}_attemptcount", "display": "Attempt Count", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_maxattempts", "display": "Max Attempts", "type": "Integer", "minValue": 1, "maxValue": 100},
+                {"logical": f"{prefix}_nextretryon", "display": "Next Retry On", "type": "DateTime"},
+                {"logical": f"{prefix}_claimedby", "display": "Claimed By", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_heartbeaton", "display": "Heartbeat On", "type": "DateTime"},
+                {"logical": f"{prefix}_foundrysessionid", "display": "Foundry Session Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_operationid", "display": "Operation Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_evaluatoragentversion", "display": "Evaluator Agent Version", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_modeldeployment", "display": "Model Deployment", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_promptversion", "display": "Prompt Version", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_errorclass", "display": "Error Class", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_errorsummary", "display": "Error Summary", "type": "Memo", "maxLength": 4000},
+            ],
+        },
+        {
+            "logical": f"{prefix}_evalconversation",
+            "display": "評価会話",
+            "plural": "評価会話",
+            "description": "意味・会話ID・時間で結び付けた一連の評価ターン",
+            "columns": [
+                {"logical": f"{prefix}_agentkey", "display": "Agent Key", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_conversationid", "display": "Conversation Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_title", "display": "Title", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_intent", "display": "Intent", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_actor", "display": "Actor", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_sourcekind", "display": "Source", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_startedon", "display": "Started On", "type": "DateTime"},
+                {"logical": f"{prefix}_completedon", "display": "Completed On", "type": "DateTime"},
+                {"logical": f"{prefix}_turncount", "display": "Turn Count", "type": "Integer", "minValue": 0, "maxValue": 100_000},
+                {"logical": f"{prefix}_turnids", "display": "Turn Ids", "type": "Memo", "maxLength": 1_048_576},
+                {"logical": f"{prefix}_stitchmethod", "display": "Stitch Method", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_stitchconfidence", "display": "Stitch Confidence", "type": "Decimal", "precision": 4, "minValue": 0, "maxValue": 1},
+                {"logical": f"{prefix}_stitchstatus", "display": "Stitch Status", "type": "Picklist", "options": [(1, "提案"), (2, "承認"), (3, "却下"), (4, "手動")]},
+                {"logical": f"{prefix}_stitchreason", "display": "Stitch Reason", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_summary", "display": "Summary", "type": "Memo", "maxLength": 100_000},
+                {"logical": f"{prefix}_outcome", "display": "Outcome", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_totaltokens", "display": "Total Tokens", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_costusd", "display": "Cost USD", "type": "Decimal", "precision": 6, "minValue": 0, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_durationms", "display": "Duration Ms", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_artifactcount", "display": "Artifact Count", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_reviewstatus", "display": "Review Status", "type": "Picklist", "options": [(1, "未確認"), (2, "確認済み"), (3, "要確認")]},
+            ],
+        },
+        {
+            "logical": f"{prefix}_evaltoolevent",
+            "display": "評価ツールイベント",
+            "plural": "評価ツールイベント",
+            "description": "1 回のツール開始・完了・失敗・再試行",
+            "columns": [
+                {"logical": f"{prefix}_agentkey", "display": "Agent Key", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_turnname", "display": "Turn Name", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_toolcallid", "display": "Tool Call Id", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_ordinal", "display": "Ordinal", "type": "Integer", "minValue": 0, "maxValue": 100_000},
+                {"logical": f"{prefix}_server", "display": "Server", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_toolname", "display": "Tool Name", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_startedon", "display": "Started On", "type": "DateTime"},
+                {"logical": f"{prefix}_completedon", "display": "Completed On", "type": "DateTime"},
+                {"logical": f"{prefix}_durationms", "display": "Duration Ms", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_status", "display": "Status", "type": "Picklist", "options": [(1, "待機"), (2, "成功"), (3, "失敗"), (4, "取消"), (5, "拒否")]},
+                {"logical": f"{prefix}_errorclass", "display": "Error Class", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_retryof", "display": "Retry Of", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_attempt", "display": "Attempt", "type": "Integer", "minValue": 0, "maxValue": 1000},
+                {"logical": f"{prefix}_argumenthash", "display": "Argument Hash", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_argumentpreview", "display": "Argument Preview", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_resultsummary", "display": "Result Summary", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_fallbackfrom", "display": "Fallback From", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_fallbackto", "display": "Fallback To", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_wasnecessary", "display": "Was Necessary", "type": "Picklist", "options": [(1, "はい"), (2, "いいえ"), (3, "不明")]},
+                {"logical": f"{prefix}_wastecategory", "display": "Waste Category", "type": "Picklist", "options": [(1, "なし"), (2, "重複"), (3, "不適切なツール"), (4, "回避可能な再試行"), (5, "事前条件不足"), (6, "ポリシー拒否"), (7, "不明")]},
+                {"logical": f"{prefix}_wastereason", "display": "Waste Reason", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_tokens", "display": "Tokens", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
+                {"logical": f"{prefix}_costusd", "display": "Cost USD", "type": "Decimal", "precision": 6, "minValue": 0, "maxValue": 1_000_000},
+            ],
+        },
+        {
+            "logical": f"{prefix}_evalinsight",
+            "display": "評価インサイト",
+            "plural": "評価インサイト",
+            "description": "複数会話の評価から抽出した改善候補",
+            "columns": [
+                {"logical": f"{prefix}_kind", "display": "Kind", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_agentkey", "display": "Agent Key", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_period", "display": "Period", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_affectedcount", "display": "Affected Count", "type": "Integer", "minValue": 0, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_severity", "display": "Severity", "type": "String", "maxLength": 50},
+                {"logical": f"{prefix}_confidence", "display": "Confidence", "type": "Decimal", "precision": 4, "minValue": 0, "maxValue": 1},
+                {"logical": f"{prefix}_summary", "display": "Summary", "type": "Memo", "maxLength": 4000},
+                {"logical": f"{prefix}_evidence", "display": "Evidence", "type": "Memo", "maxLength": 1_048_576},
+                {"logical": f"{prefix}_suggestedaction", "display": "Suggested Action", "type": "Memo", "maxLength": 100_000},
+                {"logical": f"{prefix}_targetcomponent", "display": "Target Component", "type": "String", "maxLength": 200},
+                {"logical": f"{prefix}_status", "display": "Status", "type": "Picklist", "options": [(1, "提案"), (2, "採用"), (3, "実装済み"), (4, "却下")]},
+                {"logical": f"{prefix}_feedbackid", "display": "Feedback Id", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_githubissueurl", "display": "GitHub Issue Url", "type": "String", "maxLength": 500},
+                {"logical": f"{prefix}_dedupekey", "display": "Dedupe Key", "type": "String", "maxLength": 200},
+            ],
+        },
+        {
+            "logical": f"{prefix}_evalkpi",
+            "display": "評価KPI",
+            "plural": "評価KPI",
+            "description": "評価で利用するKPIとAIが提案したKPI候補",
+            "columns": [
+                {"logical": f"{prefix}_key", "display": "KPI Key", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_scope", "display": "Scope", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_formula", "display": "Formula", "type": "Memo", "maxLength": 100_000},
+                {"logical": f"{prefix}_direction", "display": "Direction", "type": "String", "maxLength": 20},
+                {"logical": f"{prefix}_target", "display": "Target", "type": "Decimal", "precision": 4, "minValue": -1_000_000, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_warning", "display": "Warning", "type": "Decimal", "precision": 4, "minValue": -1_000_000, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_rationale", "display": "Rationale", "type": "Memo", "maxLength": 100_000},
+                {"logical": f"{prefix}_origin", "display": "Origin", "type": "String", "maxLength": 50},
+                {"logical": f"{prefix}_status", "display": "Status", "type": "Picklist", "options": [(1, "提案"), (2, "有効"), (3, "却下"), (4, "廃止")]},
+                {"logical": f"{prefix}_dedupekey", "display": "Dedupe Key", "type": "String", "maxLength": 200},
             ],
         },
         {
@@ -368,6 +547,13 @@ def build_tables(prefix: str) -> list[dict]:
                 {"logical": f"{prefix}_requestedbyemail", "display": "Requested By Email", "type": "String", "maxLength": 200},
                 {"logical": f"{prefix}_requester", "display": "Requester", "type": "Lookup", "target": "systemuser"},
                 {"logical": f"{prefix}_githubissueurl", "display": "GitHub Issue Url", "type": "String", "maxLength": 500},
+                {"logical": f"{prefix}_sourcekind", "display": "Source", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_insightid", "display": "Insight Id", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_analysisrunid", "display": "Analysis Run Id", "type": "String", "maxLength": 100},
+                {"logical": f"{prefix}_confidence", "display": "Confidence", "type": "Decimal", "precision": 4, "minValue": 0, "maxValue": 1},
+                {"logical": f"{prefix}_evidencecount", "display": "Evidence Count", "type": "Integer", "minValue": 0, "maxValue": 1_000_000},
+                {"logical": f"{prefix}_proposalstatus", "display": "Proposal Status", "type": "Picklist", "options": [(1, "未承認"), (2, "採用"), (3, "却下")]},
+                {"logical": f"{prefix}_dedupekey", "display": "Dedupe Key", "type": "String", "maxLength": 200},
             ],
         },
     ]
@@ -557,6 +743,60 @@ def register_agent(prefix: str, env: dict[str, str]) -> None:
     print(f"OK: registered teammate '{key}' in {entity_set}.")
 
 
+def migrate_pending_jobs(prefix: str) -> int:
+    """Move pre-v2 pending jobs to the sole supported processor.
+
+    The legacy Mol-side worker is no longer deployed. Missing processor values are therefore a
+    one-time migration case, not a runtime fallback and not a second implementation.
+    """
+    entity_set = f"{prefix}_evaljobs"
+    query = (
+        f"{entity_set}?$select={prefix}_evaljobid,{prefix}_processor"
+        f"&$filter={prefix}_status eq 1 and {prefix}_processor eq null&$top=500"
+    )
+    rows = api_get(query).get("value", [])
+    for row in rows:
+        api_patch(
+            f"{entity_set}({row[f'{prefix}_evaljobid']})",
+            {
+                f"{prefix}_processor": "evaluation-agent-v2",
+                f"{prefix}_sourcekind": "migration",
+            },
+        )
+    print(f"OK: migrated {len(rows)} pending evaluation job(s) to evaluation-agent-v2.")
+    return len(rows)
+
+
+def seed_default_rules(prefix: str) -> int:
+    entity_set = f"{prefix}_evalrules"
+    written = 0
+    for index, rule in enumerate(DEFAULT_RULES, start=1):
+        query = (
+            f"{entity_set}?$select={prefix}_evalruleid"
+            f"&$filter={prefix}_rulekey eq '{rule['key']}'&$top=1"
+        )
+        if api_get(query).get("value"):
+            continue
+        api_post(
+            entity_set,
+            {
+                f"{prefix}_name": rule["name"],
+                f"{prefix}_rulekey": rule["key"],
+                f"{prefix}_summary": rule.get("summary") or rule.get("purpose") or "",
+                f"{prefix}_prompt": rule["prompt"],
+                f"{prefix}_scoreguide": rule["guide"],
+                f"{prefix}_target": rule["target"],
+                f"{prefix}_enabled": True,
+                f"{prefix}_weight": 1,
+                f"{prefix}_sortorder": index,
+                f"{prefix}_builtin": True,
+            },
+        )
+        written += 1
+    print(f"OK: seeded {written} missing built-in evaluation rule(s).")
+    return written
+
+
 def run_execute(prefix: str, solution_name: str, env: dict[str, str]) -> int:
     solution_id = get_solution_id(solution_name)
     if solution_id is None:
@@ -581,6 +821,8 @@ def run_execute(prefix: str, solution_name: str, env: dict[str, str]) -> int:
 
     publish_all()
     print(f"OK: {len(tables)} evaluation-hub tables verified/created in solution '{solution_name}'.")
+    seed_default_rules(prefix)
+    migrate_pending_jobs(prefix)
     register_agent(prefix, env)
     return 0
 

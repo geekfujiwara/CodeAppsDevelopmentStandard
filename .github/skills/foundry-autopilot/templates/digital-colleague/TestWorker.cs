@@ -1,7 +1,6 @@
 /// <summary>
 /// Polls for automated tests the review app (AI チームメイト評価Hub) addressed to this teammate.
-/// Same shape as <see cref="EvaluationWorker"/>: the always-on app is what makes "テストを開始" in
-/// the UI actually produce an answer, without the app ever holding agent credentials.
+/// The always-on app makes "テストを開始" produce an answer without the UI holding agent credentials.
 /// </summary>
 public sealed class TestWorker(
     TestRunner runner,

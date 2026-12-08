@@ -34,10 +34,26 @@ export type ListOptions = {
   filter?: string
   orderBy?: string
   top?: number
+  skipToken?: string
+}
+
+export type ListPage = {
+  value: DataverseRow[]
+  nextToken?: string
+  count?: number
+}
+
+function skipTokenOf(nextLink: string | undefined): string | undefined {
+  if (!nextLink) return undefined
+  try {
+    return new URL(nextLink).searchParams.get("$skiptoken") ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 export const DataverseService = {
-  async ListRecords(entityName: string, options: ListOptions = {}) {
+  async ListRecordsPage(entityName: string, options: ListOptions = {}): Promise<ListPage> {
     const org = await getOrgUrl()
     const result = await MicrosoftDataverseService.ListRecordsWithOrganization(
       org,
@@ -52,8 +68,36 @@ export const DataverseService = {
       undefined,
       undefined,
       options.top,
+      options.skipToken,
     )
-    return unwrap<{ value?: DataverseRow[] }>(result).value ?? []
+    const data = unwrap<{ value?: DataverseRow[]; "@odata.nextLink"?: string; "@odata.count"?: number }>(
+      result,
+    )
+    return {
+      value: data.value ?? [],
+      nextToken: skipTokenOf(data["@odata.nextLink"]),
+      count: data["@odata.count"],
+    }
+  },
+  async ListRecords(entityName: string, options: ListOptions = {}) {
+    const page = await this.ListRecordsPage(entityName, options)
+    return page.value
+  },
+  async ListAllRecords(entityName: string, options: ListOptions = {}, maxRows = 50_000) {
+    const rows: DataverseRow[] = []
+    let skipToken = options.skipToken
+    while (rows.length < maxRows) {
+      const page = await this.ListRecordsPage(entityName, {
+        ...options,
+        top: Math.min(options.top ?? 1_000, maxRows - rows.length),
+        skipToken,
+      })
+      rows.push(...page.value)
+      if (!page.nextToken || page.value.length === 0) break
+      if (skipToken === page.nextToken) throw new Error("Dataverse paging returned the same skip token.")
+      skipToken = page.nextToken
+    }
+    return rows
   },
   async GetItem(entityName: string, recordId: string, select?: string[]) {
     const org = await getOrgUrl()

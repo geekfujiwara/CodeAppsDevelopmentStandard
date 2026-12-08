@@ -48,11 +48,10 @@ builder.Services.AddSingleton<AgenticTokenSource>();
 builder.Services.AddSingleton<UsageStore>();
 builder.Services.AddSingleton<UsageTools>();
 
-// Evaluation Hub (required): mirrors every turn into Dataverse and runs queued judge jobs.
+// Evaluation Hub (required): mirrors every turn into Dataverse. Hosted evaluation jobs are
+// processed by the separate Evaluation Agent, never by this teammate process.
 builder.Services.AddSingleton<EvaluationDataverse>();
 builder.Services.AddSingleton<EvaluationLog>();
-builder.Services.AddSingleton<EvaluationRunner>();
-builder.Services.AddHostedService<EvaluationWorker>();
 builder.Services.AddSingleton<TestRunner>();
 builder.Services.AddHostedService<TestWorker>();
 builder.Services.AddHostedService<SkillSync>();

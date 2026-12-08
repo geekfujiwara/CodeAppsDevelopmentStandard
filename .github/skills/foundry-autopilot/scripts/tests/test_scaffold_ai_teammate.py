@@ -145,12 +145,14 @@ class HostingTests(unittest.TestCase):
         )
         self.assertEqual(plan.runtime, "copilot-sdk")
 
-    def test_foundry_autopilot_template_always_contains_evaluation_worker(self) -> None:
+    def test_foundry_autopilot_template_uses_separate_evaluation_agent(self) -> None:
         package = SKILL_ROOT / "templates" / "foundry-autopilot" / "__PKG__"
-        self.assertTrue((package / "evaluation_worker.py").is_file())
+        self.assertFalse((package / "evaluation_worker.py").exists())
+        self.assertTrue((package / "evaluation_agent.py").is_file())
+        self.assertTrue((package / "evaluation_processor.py").is_file())
         agent_source = (package / "teammate_agent.py").read_text(encoding="utf-8")
-        self.assertIn("EvaluationWorker", agent_source)
-        self.assertIn("self._evaluation_worker.start()", agent_source)
+        self.assertNotIn("EvaluationWorker", agent_source)
+        self.assertNotIn("_evaluation_worker", agent_source)
         self.assertIn('assets.remember_url(url, actor="agent"', agent_source)
         self.assertIn("history_presentation_filename(raw_message)", agent_source)
 
@@ -485,9 +487,7 @@ class SanitizationScanTests(unittest.TestCase):
 
 
 class PublisherPrefixSubstitutionTests(unittest.TestCase):
-    """Regression coverage for the geek_ -> ${PUBLISHER_PREFIX}_ fix in EvaluationDataverse.cs /
-    EvaluationRunner.cs: generated C# must use whatever PUBLISHER_PREFIX the project configured,
-    never the sample prefix "geek" hardcoded."""
+    """Regression coverage for prefix substitution in EvaluationDataverse.cs."""
 
     def test_generated_csharp_has_no_leftover_geek_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,11 +498,8 @@ class PublisherPrefixSubstitutionTests(unittest.TestCase):
             scaffold_ai_teammate.scaffold(plan, env, force=False)
 
             dataverse_content = (target / "EvaluationDataverse.cs").read_text(encoding="utf-8")
-            runner_content = (target / "EvaluationRunner.cs").read_text(encoding="utf-8")
             self.assertNotIn("geek_", dataverse_content)
-            self.assertNotIn("geek_", runner_content)
             self.assertIn("contoso_evalturns", dataverse_content)
-            self.assertIn("contoso_evaljobs", runner_content)
 
     def test_arbitrary_publisher_prefix_is_honored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
