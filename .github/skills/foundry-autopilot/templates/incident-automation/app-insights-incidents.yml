@@ -96,6 +96,8 @@ jobs:
 
       - name: Sanitize and classify the incident
         id: detect
+        env:
+          LOOKBACK_MINUTES: ${{ vars.APP_INSIGHTS_LOOKBACK_MINUTES || '120' }}
         run: |
           set -euo pipefail
           if [ -f .github/skills/foundry-autopilot/scripts/application_insights_incidents.py ]; then
@@ -106,6 +108,8 @@ jobs:
           python "$script" detect \
             --input .agent/raw-incidents.json \
             --policy .github/app-insights-incident-policy.json \
+            --lookback-minutes "$LOOKBACK_MINUTES" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --output .agent/incident-plan.json
           status="$(python -c 'import json; print(json.load(open(".agent/incident-plan.json"))["status"])')"
           if [ "$status" = ready ]; then
@@ -290,6 +294,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          repair_agent_status=unavailable
+          if [ -n "$COPILOT_CLI_TOKEN" ]; then
+            repair_agent_status=available
+          fi
           python "${{ steps.select.outputs.script }}" publish-pr \
             --plan .agent/trusted/plan.json \
             --policy "${{ steps.select.outputs.policy }}" \
@@ -299,4 +307,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --branch "${{ steps.branch.outputs.name }}" \
             --reviewer "$GITHUB_REPOSITORY_OWNER" \
+            --repair-agent-status "$repair_agent_status" \
             --execute

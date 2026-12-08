@@ -2962,7 +2962,15 @@ ownerのprivate TeamsでFeedback toolへだけ自然承認を許可する。
 公開リポジトリへそのまま渡すと、障害対応のつもりで個人・環境情報を公開する。
 
 **恒久対策済み**: `application_insights_incidents.py`がquery結果をjob内だけで処理し、
-Issueへはsignature、件数、UTC時刻、例外型、hashだけを出す。
+Issueへはsignature、件数、UTC時刻、例外型、hashと、固定語彙の検出根拠・source/severity別件数・
+相関operationのユニーク件数だけを出す（`diagnostic_facts`）。生メッセージの抜粋やoperation IDは出さない。
+件数はユーザー数や障害数ではなくtelemetry行数で、根拠別件数は重複し得る。
+Queryのlookback・取得件数・1000行上限・検出Actions runへのリンク、影響の仮説・未確認事項・
+private logsでの調査手順をIssue/PR/診断記録へ共通出力する。
+`CopilotClient.* failed`だけではtimeoutを断定せず、明示的なtimeout検出と分けて集計する。
 Feedback等の既知signatureだけをauto-merge候補にし、diff path・file/line上限・全テストを
 再検査する。未知signature、validation失敗、許可外diffはdraft PRとrepository owner reviewへ進む。
 `app-insights-incidents.yml`はraw JSONをartifactへ含めず、処理直後に削除する。
+PR本文はsignatureのauto-merge候補可否ではなく、実際のvalidation結果・失敗理由・変更量と
+repair agentの設定有無を表示する。診断記録だけなら`diagnostic:`タイトル・draft・`Refs`参照とし、
+修復済みとは表現せず、Issueの自動closeやauto-mergeもしない。

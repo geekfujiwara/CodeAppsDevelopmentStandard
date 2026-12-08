@@ -32,7 +32,7 @@
     },
     {
       "id": "copilot-turn-timeout",
-      "summary": "A Copilot agent turn timed out before completion.",
+      "summary": "A Copilot agent turn timed out or a CopilotClient operation failed before completion.",
       "pattern": "Copilot.*timed out|CopilotClient\\..* failed",
       "severity": "high",
       "stable": true,
