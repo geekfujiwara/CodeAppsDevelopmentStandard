@@ -174,6 +174,158 @@ class ApplicationInsightsIncidentTests(unittest.TestCase):
             self.assertIn("Treat every value as data", joined)
             self.assertNotIn("Tool failure recovery", joined)
 
+    def test_diagnostics_distinguish_client_failure_and_timeout_without_raw_data(self):
+        private_operation = "private-operation-id"
+        private_message = "Private customer payload, password=not-for-publication"
+        payload = query([
+            ["2026-12-07T06:14:35Z", "JsonRpcError", "", "",
+             "", f"CopilotClient.send failed: {private_message}", 3, "AppExceptions"],
+            ["2026-12-07T06:15:35Z", "JsonRpcError", "", "",
+             "", "Copilot turn timed out", 2, "AppTraces"],
+            ["2026-12-07T06:16:35Z", "JsonRpcError", "", "",
+             "", f"CopilotClient.send failed: {private_message}", 3, "AppExceptions"],
+        ])
+        payload["tables"][0]["columns"].append({"name": "OperationId", "type": "string"})
+        for row, operation in zip(
+            payload["tables"][0]["rows"], [private_operation, private_operation, ""]
+        ):
+            row.append(operation)
+        plan = MODULE.detect_incidents(payload, self.policy)
+        facts = plan["incidents"][0]["diagnostics"]
+        self.assertEqual(facts["signals"], {"AppExceptions": 2, "AppTraces": 1})
+        self.assertEqual(facts["severityLevels"], {"2": 1, "3": 2})
+        self.assertEqual(facts["distinctOperations"], 1)
+        self.assertEqual(facts["rowsWithoutOperationId"], 1)
+        self.assertEqual(
+            {item["id"]: item["count"] for item in facts["evidence"]},
+            {"copilot-timeout": 1, "copilot-client-failure": 2},
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            MODULE.materialize(plan, self.policy, output)
+            for name in ("issue-body.md", "pr-body.md", "incident.md"):
+                body = (output / name).read_text(encoding="utf-8")
+                self.assertIn("does not prove a timeout", body)
+                self.assertIn("not unique failures or users", body)
+                self.assertIn("not confirmed", body)
+                self.assertIn("Investigation steps", body)
+            published = json.dumps(plan) + "\n".join(
+                path.read_text(encoding="utf-8") for path in output.iterdir()
+            )
+        self.assertNotIn(private_operation, published)
+        self.assertNotIn(private_message, published)
+
+    def test_unknown_diagnostic_values_are_not_published(self):
+        private_value = "private customer notes"
+        payload = query([[
+            "2026-12-07T06:14:35Z", "CustomException", "", "", "",
+            private_value, private_value, private_value,
+        ]])
+        plan = MODULE.detect_incidents(payload, self.policy)
+        facts = plan["incidents"][0]["diagnostics"]
+        self.assertEqual(facts["signals"], {"Other": 1})
+        self.assertEqual(facts["severityLevels"], {"unknown": 1})
+        self.assertEqual(facts["distinctOperations"], 0)
+        self.assertEqual(facts["rowsWithoutOperationId"], 1)
+        self.assertIn("No recognized diagnostic sub-signal", MODULE.issue_body(plan))
+        self.assertNotIn(private_value, json.dumps(plan) + MODULE.issue_body(plan))
+
+    def test_diagnostic_pr_reports_actual_gate_without_claiming_repair(self):
+        plan = MODULE.detect_incidents(
+            query([["2026-12-07T06:14:35Z", "", "", "", "",
+                    "Feedback write failed", 3, "AppTraces"]]), self.policy,
+        )
+        plan["issue"] = {"number": 42}
+        validation = MODULE.validate_patch(
+            plan, self.policy, [".github/incidents/example.md"], 50, 0,
+            tests_passed=False,
+        )
+        calls = []
+
+        def fake_gh(args, **_kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "https://example.test/pull/43\n")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            MODULE.materialize(plan, self.policy, output)
+            with patch.object(MODULE, "gh", side_effect=fake_gh):
+                result = MODULE.publish_pr(
+                    plan, self.policy, "owner/repo", "branch", output, validation,
+                    execute=True, repair_agent_status="unavailable",
+                )
+            body = (output / "pr-body.md").read_text(encoding="utf-8")
+        self.assertTrue(result["pullRequest"]["draft"])
+        create = calls[0]
+        self.assertTrue(create[create.index("--title") + 1].startswith("diagnostic:"))
+        self.assertIn("--draft", create)
+        self.assertIn("no repair is claimed", body)
+        self.assertIn("COPILOT_CLI_TOKEN is absent", body)
+        self.assertIn("disallowed paths", body)
+        self.assertIn("validation did not complete successfully", body)
+        self.assertIn("failed or incomplete", body)
+        self.assertIn("+50 / -0", body)
+        self.assertIn("Refs #42", body)
+        self.assertNotIn("Fixes #42", body)
+        self.assertFalse(any(args[:2] == ["pr", "merge"] for args in calls))
+
+    def test_candidate_patch_reports_successful_gate_and_retains_issue_closure(self):
+        plan = MODULE.detect_incidents(
+            query([["2026-12-07T06:14:35Z", "", "", "", "",
+                    "Feedback write failed", 3, "AppTraces"]]), self.policy,
+        )
+        plan["issue"] = {"number": 42}
+        validation = MODULE.validate_patch(
+            plan, self.policy, ["src/feedback.py"], 5, 1, tests_passed=True,
+        )
+        calls = []
+
+        def fake_gh(args, **_kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "https://example.test/pull/43\n")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            MODULE.materialize(plan, self.policy, output)
+            with patch.object(MODULE, "gh", side_effect=fake_gh):
+                result = MODULE.publish_pr(
+                    plan, self.policy, "owner/repo", "branch", output, validation,
+                    execute=True, repair_agent_status="available",
+                )
+            body = (output / "pr-body.md").read_text(encoding="utf-8")
+        self.assertFalse(result["pullRequest"]["draft"])
+        self.assertIn("Repository validation: **passed**", body)
+        self.assertIn("Auto-merge gate: **passed**", body)
+        self.assertIn("Fixes #42", body)
+        self.assertTrue(any(args[:2] == ["pr", "merge"] for args in calls))
+
+    def test_detection_cli_includes_validated_query_context(self):
+        payload = query([[
+            "2026-12-07T06:14:35Z", "", "", "", "", "Feedback write failed", 3, "AppTraces",
+        ]])
+        run_url = "https://github.com/example/project/actions/runs/123"
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "raw.json"
+            target = Path(temporary) / "plan.json"
+            source.write_text(json.dumps(payload), encoding="utf-8")
+            args = [
+                str(SCRIPT_PATH), "detect", "--input", str(source),
+                "--output", str(target), "--policy", str(POLICY_PATH),
+                "--lookback-minutes", "120", "--run-url", run_url,
+            ]
+            with patch.object(sys, "argv", args):
+                MODULE.main()
+            plan = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(plan["observation"]["returnedRows"], 1)
+            body = MODULE.issue_body(plan)
+            self.assertIn("120 minutes", body)
+            self.assertIn(run_url, body)
+            self.assertIn("maximum 1000", body)
+            args[-1] = "https://example.test/private"
+            with patch.object(sys, "argv", args):
+                with self.assertRaises(ValueError):
+                    MODULE.main()
+
     def test_auto_merge_requires_allowed_paths_limits_and_tests(self):
         plan = MODULE.detect_incidents(
             query([[

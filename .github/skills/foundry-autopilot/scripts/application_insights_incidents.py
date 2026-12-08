@@ -10,7 +10,7 @@ import json
 import re
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,65 @@ WORKSPACE_ID = re.compile(
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 TOKENISH = re.compile(r"\b[A-Fa-f0-9]{32,}\b")
 SAFE_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,119}")
+EVIDENCE_RULES = (
+    ("copilot-timeout", r"Copilot.*timed out", "A Copilot timeout message was observed."),
+    ("copilot-client-failure", r"CopilotClient\..* failed",
+     "A CopilotClient failure was observed; this alone does not prove a timeout."),
+    ("feedback-write", r"Feedback write failed", "Feedback registration reported a write failure."),
+    ("feedback-recovery", r"Tool failure recovery: tool=record_feedback",
+     "Feedback tool failure recovery was invoked."),
+    ("tool-recovery", r"Tool failure recovery: tool=",
+     "Agent tool failure recovery was invoked."),
+    ("dataverse-http-error",
+     r"Dataverse.*(?:403|404|409|429|500|502|503|504)|HTTP Request: (?:POST|PATCH|DELETE).*dynamics\.com.*HTTP/[0-9.]+ [45][0-9]{2}",
+     "A failing Dataverse write HTTP status was observed."),
+)
+INVESTIGATION = {
+    "copilot-turn-timeout": (
+        "An agent response may be delayed or incomplete. A client failure is not necessarily a timeout.",
+        "Compare the UTC window with private Copilot SDK logs; distinguish an explicit timeout "
+        "from another CopilotClient failure, then inspect turn duration, tool latency and cancellation.",
+    ),
+    "feedback-write-failed": (
+        "Approved feedback may not have been registered or verified in Dataverse.",
+        "Check the private tool result, Dataverse response and read-back; confirm whether a row "
+        "already exists before retrying to avoid duplicate registration.",
+    ),
+    "dataverse-write-failed": (
+        "A requested Dataverse change may not have completed or been verified.",
+        "Inspect the private HTTP status and Dataverse response; check permissions, schema and "
+        "throttling, and verify persisted state before retrying.",
+    ),
+    "deterministic-tool-failure": (
+        "A tool operation may be incomplete even if the agent returned a response.",
+        "Identify the tool in private logs, inspect its failure and fallback outcome, and "
+        "reproduce the failed operation with sanitized inputs.",
+    ),
+}
+
+
+def diagnostic_facts(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Publish only fixed-vocabulary facts and counts, never excerpts from telemetry."""
+    signals = Counter()
+    levels = Counter()
+    evidence = []
+    for row in rows:
+        signal = row.get("Signal")
+        signals[signal if signal in ("AppExceptions", "AppTraces") else "Other"] += 1
+        level = str(row.get("SeverityLevel", ""))
+        levels[level if level in ("0", "1", "2", "3", "4") else "unknown"] += 1
+    for rule_id, pattern, description in EVIDENCE_RULES:
+        count = sum(bool(re.search(pattern, row_text(row), re.I)) for row in rows)
+        if count:
+            evidence.append({"id": rule_id, "description": description, "count": count})
+    operations = [row.get("OperationId") for row in rows if row.get("OperationId")]
+    return {
+        "signals": dict(sorted(signals.items())),
+        "severityLevels": dict(sorted(levels.items())),
+        "evidence": evidence,
+        "distinctOperations": len({str(value) for value in operations}),
+        "rowsWithoutOperationId": len(rows) - len(operations),
+    }
 
 
 def load_json(path: Path) -> Any:
@@ -198,6 +257,7 @@ def detect_incidents(payload: dict[str, Any], policy: dict[str, Any]) -> dict[st
                 "summary": str(signature["summary"]),
                 "severity": str(signature.get("severity") or "medium"),
                 "occurrences": len(rows),
+                "diagnostics": diagnostic_facts(rows),
                 "firstSeenUtc": timestamps[0] if timestamps else "",
                 "lastSeenUtc": timestamps[-1] if timestamps else "",
                 "evidenceHash": fingerprint(*sorted(bucket["details"])),
@@ -252,6 +312,43 @@ def one_incident(plan: dict[str, Any]) -> dict[str, Any]:
 def issue_body(plan: dict[str, Any]) -> str:
     incident = one_incident(plan)
     types = ", ".join(f"`{item}`" for item in incident["exceptionTypes"]) or "`ApplicationError`"
+    facts = incident.get("diagnostics")
+    if facts:
+        signals = ", ".join(f"{key}: {value}" for key, value in facts["signals"].items())
+        levels = ", ".join(
+            f"{key}: {value}" for key, value in facts["severityLevels"].items()
+        )
+        evidence = "\n".join(
+            f"- {item['description']} Matching telemetry rows: **{item['count']}**."
+            for item in facts["evidence"]
+        ) or "- No recognized diagnostic sub-signal; inspect private telemetry."
+        details = f"""- Telemetry sources: {signals}
+- Telemetry severity levels (0=Verbose, 1=Information, 2=Warning, 3=Error, 4=Critical): {levels}
+- Distinct correlated operations: **{facts["distinctOperations"]}**
+- Rows without an operation ID: **{facts["rowsWithoutOperationId"]}**
+
+### Observed evidence
+
+{evidence}
+
+Evidence counts can overlap. Occurrences count telemetry rows, not unique failures or users.
+Operation counts cover only rows with an operation ID and do not measure affected users."""
+    else:
+        details = "Detailed diagnostic counts were not collected by this version of the detector."
+    impact, investigation = INVESTIGATION.get(incident["signature"], (
+        "An application operation may be incomplete; its business impact is not yet known.",
+        "Inspect exceptions and correlated traces in the private UTC window, identify the "
+        "failing operation, and reproduce it with sanitized inputs before changing code.",
+    ))
+    observation = plan.get("observation", {})
+    context = ""
+    if observation:
+        context = (
+            f"\n- Query lookback: **{observation['lookbackMinutes']} minutes**"
+            f"\n- Query result: **{observation['returnedRows']} telemetry rows** "
+            "(newest first; maximum 1000, so older events may be omitted)"
+            f"\n- Detection workflow: {observation['runUrl']}\n"
+        )
     return f"""## Sanitized Application Insights incident
 
 - Signature: `{incident["signature"]}`
@@ -264,7 +361,27 @@ def issue_body(plan: dict[str, Any]) -> str:
 
 {incident["summary"]}
 
-No message body, URL, email address, tenant identifier, token, ARM path, or raw trace is
+## Diagnostic facts
+
+{details}
+{context}
+## Potential impact and uncertainty
+
+{impact}
+
+The root cause, affected users, successful retries and final persisted state are **not confirmed**
+by this classification. The first/last timestamps describe only the selected query results,
+not the start or end of an outage.
+
+## Investigation steps
+
+1. {investigation}
+2. Correlate AppExceptions and AppTraces in Application Insights within the UTC window above.
+   Keep raw messages and operation IDs in the private monitoring environment.
+3. Confirm the root cause in repository code and add a reproducing regression test before
+   claiming a repair. Verify recovery after deployment.
+
+No message body, telemetry URL, email address, tenant identifier, token, ARM path, or raw trace is
 included in this issue. The automation matched and grouped the incident locally before
 publishing this sanitized record.
 
@@ -312,18 +429,12 @@ def materialize(plan: dict[str, Any], policy: dict[str, Any], directory: Path) -
     (directory / "implementation-prompt.md").write_text(
         prompt(plan, policy), encoding="utf-8"
     )
-    report = (
-        f"# Incident {incident['id']}\n\n"
-        f"- Signature: `{incident['signature']}`\n"
-        f"- Occurrences: {incident['occurrences']}\n"
-        f"- Evidence fingerprint: `{incident['evidenceHash']}`\n\n"
-        "This file intentionally contains no raw Application Insights data.\n"
-    )
+    report = f"# Incident {incident['id']}\n\n" + issue_body(plan)
     (directory / "incident.md").write_text(report, encoding="utf-8")
-    validation = "full" if incident["autoMergeEligible"] else "owner-review"
     (directory / "pr-body.md").write_text(
         issue_body(plan)
-        + f"\n## Automated handling\n\nValidation path: **{validation}**.\n",
+        + "\n## Automated handling\n\n"
+        "Patch validation is pending; signature eligibility alone does not prove a repair.\n",
         encoding="utf-8",
     )
 
@@ -407,6 +518,7 @@ def validate_patch(
         errors.append("incident signature is not auto-merge eligible")
     return {
         "autoMergeReady": not errors,
+        "testsPassed": tests_passed,
         "files": files,
         "addedLines": added,
         "deletedLines": deleted,
@@ -524,14 +636,20 @@ def publish_pr(
     reviewer: str = "",
     *,
     execute: bool,
+    repair_agent_status: str = "unknown",
 ) -> dict[str, Any]:
     incident = one_incident(plan)
     issue_number = int((plan.get("issue") or {}).get("number") or 0)
     if not issue_number:
         raise ValueError("The incident issue must be published before the PR.")
     reviewer = reviewer.strip() or str(policy.get("reviewer") or "").strip()
-    safe = validation.get("autoMergeReady") is True
-    title = f"fix: remediate Application Insights incident {incident['id']}"
+    files = validation.get("files", [])
+    diagnostic_only = bool(files) and all(
+        str(path).startswith(".github/incidents/") for path in files
+    )
+    safe = validation.get("autoMergeReady") is True and not diagnostic_only
+    kind = "diagnostic" if diagnostic_only else "fix"
+    title = f"{kind}: {incident['signature']} incident {incident['id']}"
     args = [
         "pr", "create", "--repo", repo, "--head", branch,
         "--title", title, "--body-file", str(directory / "pr-body.md"),
@@ -542,8 +660,34 @@ def publish_pr(
         plan["pullRequest"] = {"status": "planned", "title": title, "draft": not safe}
         return plan
     body = (directory / "pr-body.md").read_text(encoding="utf-8")
+    reasons = "\n".join(f"- {reason}" for reason in validation.get("errors", []))
+    handling = (
+        "Diagnostic record only; **no runtime code was changed and no repair is claimed**."
+        if diagnostic_only else
+        "A candidate patch was produced; runtime recovery still requires post-deployment verification."
+    )
+    tests = {True: "passed", False: "failed or incomplete"}.get(
+        validation.get("testsPassed"), "not recorded"
+    )
+    handling += (
+        f"\n\n- Repository validation: **{tests}**"
+        f"\n- Changed files: **{len(files)}**"
+        f"\n- Patch lines: **+{validation.get('addedLines', 0)} / -{validation.get('deletedLines', 0)}**"
+        f"\n- Auto-merge gate: **{'passed' if safe else 'not passed; owner review required'}**"
+    )
+    if repair_agent_status == "unavailable":
+        handling += "\n- Repair agent: **not configured (COPILOT_CLI_TOKEN is absent)**."
+    elif repair_agent_status == "available":
+        handling += "\n- Repair agent: configured; availability does not prove a successful repair."
+    else:
+        handling += "\n- Repair agent availability: not recorded."
+    if reasons:
+        handling += "\n\n### Reasons owner review is required\n\n" + reasons
+    reference = "Refs" if diagnostic_only else "Fixes"
     (directory / "pr-body.md").write_text(
-        body + f"\n\nFixes #{issue_number}.\n", encoding="utf-8"
+        body.split("\n## Automated handling\n", 1)[0]
+        + f"\n## Automated handling\n\n{handling}\n\n{reference} #{issue_number}.\n",
+        encoding="utf-8",
     )
     result = gh(args)
     url = result.stdout.strip()
@@ -583,6 +727,8 @@ def parse_args() -> argparse.Namespace:
     detect.add_argument("--input", type=Path, required=True)
     detect.add_argument("--policy", type=Path, required=True)
     detect.add_argument("--output", type=Path, required=True)
+    detect.add_argument("--lookback-minutes", type=int)
+    detect.add_argument("--run-url")
 
     validate_monitoring = commands.add_parser("validate-monitoring")
     validate_monitoring.add_argument("--component-id", required=True)
@@ -617,6 +763,10 @@ def parse_args() -> argparse.Namespace:
     publish_pr_command.add_argument("--repo", required=True)
     publish_pr_command.add_argument("--branch", required=True)
     publish_pr_command.add_argument(
+        "--repair-agent-status", choices=("available", "unavailable", "unknown"),
+        default="unknown",
+    )
+    publish_pr_command.add_argument(
         "--reviewer", default="",
         help="GitHub reviewer for unverified incidents (defaults to policy.reviewer).",
     )
@@ -638,6 +788,21 @@ def main() -> int:
             load_json(args.input),
             load_policy(args.policy),
         )
+        if args.lookback_minutes is not None or args.run_url is not None:
+            if (
+                args.lookback_minutes is None
+                or not 1 <= args.lookback_minutes <= 10_080
+                or not re.fullmatch(
+                    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+",
+                    args.run_url or "",
+                )
+            ):
+                raise ValueError("A valid lookback and GitHub Actions run URL are required.")
+            result["observation"] = {
+                "lookbackMinutes": args.lookback_minutes,
+                "returnedRows": len(log_rows(load_json(args.input))),
+                "runUrl": args.run_url,
+            }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(
             json.dumps(result, ensure_ascii=False, indent=2) + "\n",
@@ -689,6 +854,7 @@ def main() -> int:
             load_json(args.validation),
             args.reviewer,
             execute=args.execute,
+            repair_agent_status=args.repair_agent_status,
         )
     else:
         raise ValueError(f"Unknown command: {args.command}")
