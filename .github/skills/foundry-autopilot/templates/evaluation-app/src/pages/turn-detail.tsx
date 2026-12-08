@@ -486,6 +486,24 @@ export default function TurnDetail() {
             </Card>
           )}
 
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">実行trace</CardTitle>
+              <p className="text-xs text-muted-foreground">セッション・token・tool・Application Insights相関</p>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 gap-3 text-xs">
+              <div><div className="text-muted-foreground">処理時間</div><div>{data.durationMs ?? 0} ms</div></div>
+              <div><div className="text-muted-foreground">runtime</div><div className="truncate">{data.runtimeVersion || "—"}</div></div>
+              <div><div className="text-muted-foreground">input / output</div><div>{data.inputTokens ?? 0} / {data.outputTokens ?? 0}</div></div>
+              <div><div className="text-muted-foreground">推定cost</div><div>${data.costUsd?.toFixed(6) ?? "—"}</div></div>
+              <div><div className="text-muted-foreground">tool success</div><div>{data.toolSuccessCount ?? 0}</div></div>
+              <div><div className="text-muted-foreground">tool failure / retry</div><div>{data.toolFailureCount ?? 0} / {data.toolRetryCount ?? 0}</div></div>
+              <div className="col-span-2 min-w-0"><div className="text-muted-foreground">operation ID</div><code className="break-all text-[11px]">{data.operationId || "—"}</code></div>
+              <div className="col-span-2 min-w-0"><div className="text-muted-foreground">session ID</div><code className="break-all text-[11px]">{data.sessionId || "—"}</code></div>
+              <div className="col-span-2 min-w-0"><div className="text-muted-foreground">analysis version</div><code className="break-all text-[11px]">{data.analysisVersion || "未分析"}</code></div>
+            </CardContent>
+          </Card>
+
           <HumanLabel turn={data} />
         </div>
       </div>

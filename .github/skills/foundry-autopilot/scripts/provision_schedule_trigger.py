@@ -76,14 +76,13 @@ def arm(method: str, path: str, body: dict | None = None) -> requests.Response:
                             json=body, timeout=120)
 
 
-def tick_url(session: str = TICK_SESSION) -> str:
+def tick_url(agent_name: str, session: str = TICK_SESSION) -> str:
     base = need("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
-    # A fixed session id reuses one sandbox instead of leaving a new stopped session per tick.
-    return (f"{base}/agents/{need('AGENT_NAME')}/endpoint/protocols/invocations"
+    return (f"{base}/agents/{agent_name}/endpoint/protocols/invocations"
             f"?api-version=v1&agent_session_id={session}")
 
 
-def workflow_body(location: str, minutes: int) -> dict:
+def workflow_body(location: str, minutes: int, agent_name: str) -> dict:
     return {
         "location": location,
         "identity": {"type": "SystemAssigned"},
@@ -101,7 +100,7 @@ def workflow_body(location: str, minutes: int) -> dict:
                         "runAfter": {},
                         "inputs": {
                             "method": "POST",
-                            "uri": tick_url(),
+                            "uri": tick_url(agent_name),
                             "headers": {"Content-Type": "application/json"},
                             "body": {"type": "schedule_tick"},
                             "authentication": {"type": "ManagedServiceIdentity", "audience": "https://ai.azure.com"},
@@ -154,9 +153,12 @@ def ensure_provider(subscription: str, namespace: str) -> None:
     sys.exit(f"{namespace} の登録が終わりません。少し待ってやり直してください")
 
 
-def tick_now() -> None:
+def tick_now(agent_name: str | None = None) -> None:
+    agent_name = (agent_name or os.environ.get("AGENT_NAME") or "").strip()
+    if not agent_name:
+        sys.exit("AGENT_NAME or an agent_name argument is required")
     token = auth_helper.get_token(FOUNDRY_SCOPE)
-    resp = requests.post(tick_url(f"{MANUAL_TICK_SESSION}-{uuid.uuid4().hex[:12]}"), headers={"Authorization": f"Bearer {token}"},
+    resp = requests.post(tick_url(agent_name, f"{MANUAL_TICK_SESSION}-{uuid.uuid4().hex[:12]}"), headers={"Authorization": f"Bearer {token}"},
                          json={"type": "schedule_tick"}, timeout=180)
     print(f"  tick -> {resp.status_code} {resp.text[:200]}")
     if resp.status_code not in (200, 202):
@@ -166,22 +168,28 @@ def tick_now() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env", type=Path, help="値を読む .env")
+    parser.add_argument("--agent-name", help="Invocationsを呼ぶFoundry hosted agent名")
+    parser.add_argument("--logic-app-name", help="作成するtimer Logic App名")
     parser.add_argument("--execute", action="store_true", help="Logic App を作成・更新してロールを付与する")
     parser.add_argument("--tick-now", action="store_true", help="今すぐ 1 回だけ tick を送る（自分の資格情報で）")
     args = parser.parse_args()
     load_env(args.env)
 
+    agent_name = (args.agent_name or os.environ.get("AGENT_NAME") or "").strip()
+    if not agent_name:
+        sys.exit("AGENT_NAME または --agent-name が必要です")
+
     if args.tick_now:
-        tick_now()
+        tick_now(agent_name)
         return 0
 
     minutes = int(os.environ.get("SCHEDULE_TICK_MINUTES") or 15)
-    name = os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{need('AGENT_NAME')}-schedule"
+    name = args.logic_app_name or os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{agent_name}-schedule"
     group = f"/subscriptions/{need('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{need('AZURE_RESOURCE_GROUP')}"
     location = arm("GET", f"{group}?api-version=2021-04-01").json()["location"]
-    body = workflow_body(location, minutes)
+    body = workflow_body(location, minutes, agent_name)
     print(f"== Logic App {name}（{location}、{minutes} 分ごと）==")
-    print(f"  POST {tick_url()}")
+    print(f"  POST {tick_url(agent_name)}")
     if not args.execute:
         print(json.dumps(body, ensure_ascii=False, indent=2))
         print("dry-run です。--execute で作成します。")

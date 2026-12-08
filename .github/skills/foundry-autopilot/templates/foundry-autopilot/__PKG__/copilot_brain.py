@@ -16,7 +16,9 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -33,6 +35,46 @@ _SESSION_ID_PREFIX = "conv-"
 _TURN_TIMEOUT_SECONDS = 600
 
 ProgressSink = Callable[[str], Awaitable[None]]
+_SENSITIVE_ARGUMENT_KEYS = {
+    "access_token", "authorization", "client_secret", "credential", "password", "secret",
+    "signature", "token",
+}
+
+
+def _safe_preview(value: Any, limit: int = 2_000) -> tuple[str, str]:
+    serialized = json.dumps(value, ensure_ascii=False, default=str, sort_keys=True)
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def sanitize(item: Any, depth: int = 0) -> Any:
+        if depth > 4:
+            return "[omitted]"
+        if isinstance(item, dict):
+            return {
+                str(key): (
+                    "[redacted]"
+                    if any(token in str(key).casefold() for token in _SENSITIVE_ARGUMENT_KEYS)
+                    else sanitize(child, depth + 1)
+                )
+                for key, child in item.items()
+            }
+        if isinstance(item, list):
+            return [sanitize(child, depth + 1) for child in item[:50]]
+        if isinstance(item, str):
+            lowered = item.casefold()
+            if lowered.startswith(("bearer ", "token=")) or ("sig=" in lowered and "http" in lowered):
+                return "[redacted]"
+            redacted = re.sub(
+                r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                "[email redacted]",
+                item,
+            )
+            if len(redacted) > 500:
+                return f"{redacted[:500]}…"
+            return redacted
+        return item
+
+    preview = json.dumps(sanitize(value), ensure_ascii=False, default=str, sort_keys=True)
+    return digest, preview[:limit]
 
 
 class BrainError(RuntimeError):
@@ -99,6 +141,8 @@ class CopilotBrain:
         self._lock = asyncio.Lock()
         self.last_tool_calls: list[str] = []
         self.last_tool_success: list[bool | None] = []
+        self.last_tool_events: list[dict[str, Any]] = []
+        self.last_session_id = ""
         # Summed per turn from assistant.usage; one turn makes several model calls.
         self.last_usage: dict[str, Any] = {}
         # Read by the hooks at call time, so a new fence per turn needs no new session.
@@ -151,6 +195,8 @@ class CopilotBrain:
             )
             self.last_tool_calls = []
             self.last_tool_success = []
+            self.last_tool_events = []
+            self.last_session_id = _session_id(conversation_id)
             self.last_usage = {}
             prompt = self._fence.frame(message)
             # Text from outside (a mail body) goes after the request, inside this turn's fence.
@@ -355,6 +401,7 @@ class CopilotBrain:
         unsubscribe = session.on(_on_event)
         answer = ""
         pending_tools: dict[str, int] = {}
+        pending_events: dict[str, dict[str, Any]] = {}
         try:
             await session.send(message, attachments=attachments or None)
             while True:
@@ -366,15 +413,65 @@ class CopilotBrain:
                     await reporter.send(getattr(event.data, "intent", "") or "")
                 elif event.type == SessionEventType.TOOL_EXECUTION_START:
                     name = getattr(event.data, "tool_name", "") or "(unknown)"
-                    pending_tools[event.data.tool_call_id] = len(self.last_tool_calls)
+                    call_id = event.data.tool_call_id
+                    pending_tools[call_id] = len(self.last_tool_calls)
                     self.last_tool_calls.append(name)
                     self.last_tool_success.append(None)
+                    argument_hash, argument_preview = _safe_preview(
+                        getattr(event.data, "arguments", None)
+                    )
+                    server = (
+                        getattr(event.data, "mcp_server_name", "")
+                        or getattr(event.data, "mcp_config_server_name", "")
+                        or ""
+                    )
+                    similar = [
+                        item for item in self.last_tool_events
+                        if item["name"] == name and item["argument_hash"] == argument_hash
+                    ]
+                    attempt = len(similar) + 1
+                    tool_event = {
+                        "tool_call_id": call_id,
+                        "name": name,
+                        "server": server,
+                        "started_on": datetime.now(timezone.utc).isoformat(),
+                        "completed_on": "",
+                        "duration_ms": 0,
+                        "success": None,
+                        "error_class": "",
+                        "result_summary": "",
+                        "argument_hash": argument_hash,
+                        "argument_preview": argument_preview,
+                        "attempt": attempt,
+                        "retry_of": similar[-1]["tool_call_id"] if similar else "",
+                        "_started_monotonic": time.monotonic(),
+                    }
+                    self.last_tool_events.append(tool_event)
+                    pending_events[call_id] = tool_event
                     logger.info("Copilot SDK tool: %s", name)
                     await reporter.send(_describe_tool_call(event.data))
                 elif event.type == SessionEventType.TOOL_EXECUTION_COMPLETE:
-                    index = pending_tools.pop(event.data.tool_call_id, None)
+                    call_id = event.data.tool_call_id
+                    index = pending_tools.pop(call_id, None)
                     if index is not None:
                         self.last_tool_success[index] = event.data.success
+                    tool_event = pending_events.pop(call_id, None)
+                    if tool_event is not None:
+                        elapsed = time.monotonic() - tool_event.pop("_started_monotonic")
+                        error = getattr(event.data, "error", None)
+                        error_class = (
+                            getattr(error, "code", "")
+                            or (getattr(error, "message", "").split(":", 1)[0] if error else "")
+                        )
+                        result = getattr(event.data, "result", None)
+                        result_content = getattr(result, "content", "") if result is not None else ""
+                        tool_event.update({
+                            "completed_on": datetime.now(timezone.utc).isoformat(),
+                            "duration_ms": max(int(elapsed * 1000), 0),
+                            "success": event.data.success,
+                            "error_class": str(error_class or "")[:200],
+                            "result_summary": _safe_preview(result_content, limit=1_000)[1],
+                        })
                 elif event.type == SessionEventType.ASSISTANT_USAGE:
                     _add_usage(self.last_usage, event.data)
                 elif event.type in (SessionEventType.SESSION_IDLE, SessionEventType.ASSISTANT_IDLE):

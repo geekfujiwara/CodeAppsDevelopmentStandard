@@ -1,6 +1,6 @@
 ---
 name: foundry-autopilot
-description: "Use when: AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot / Agent 365 / 同僚エージェントの開発・公開。既定は Foundry hosted agent を Agent template として発行する経路。publish_foundry_autopilot.py が必須で、汎用 scripts/deploy.py や SDK agents.create_version だけで完了にしない。明示的な Agent Template / Autopilot 要求の前提が不足したら停止し、通常 Agent・自己ホストへの自動フォールバックは禁止。明示選択の自己ホストは別経路として対応する。M365 Requests の Type=Agent template と Teams Agents for your team での hire を手動確認するまで未完了。初回 scaffold で評価Hub（Code Apps）・Python EvaluationWorker・回帰テスト、publish 時に Foundry Monitor/Evaluations を構成する。CI/CD・レビューゲートは alm に委譲する。"
+description: "Use when: AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot / Agent 365 / 同僚エージェントの開発・公開。既定は Foundry hosted agent を Agent template として発行する経路。publish_foundry_autopilot.py が必須で、汎用 scripts/deploy.py や SDK agents.create_version だけで完了にしない。明示的な Agent Template / Autopilot 要求の前提が不足したら停止し、通常 Agent・自己ホストへの自動フォールバックは禁止。明示選択の自己ホストは別経路として対応する。M365 Requests の Type=Agent template と Teams Agents for your team での hire を手動確認するまで未完了。初回 scaffold で評価Hub（Code Apps）・別Foundry Evaluation Agent・回帰テスト、publish 時に Foundry Monitor/Evaluations を構成する。Mol container 内の旧評価workerは含めない。CI/CD・レビューゲートは alm に委譲する。"
 category: automation
 triggers:
   - "Agent 365"
@@ -18,7 +18,7 @@ triggers:
 
 **Foundry hosted agent** を **Agent 365 Autopilot** として発行し、Teams / Microsoft 365 Copilot の
 **同僚エージェント（agentUser）**として実際に会話できる状態にする。評価Hub、Python
-`EvaluationWorker`、Foundry Monitor/Evaluations まで初回 scaffold / publish の標準範囲に含める。
+別のHosted Evaluation Agent、Foundry Monitor/Evaluations まで初回 scaffold / publish の標準範囲に含める。
 初回の Azure 基盤は既定で**新規 Foundry アカウント・プロジェクト・ACR をパブリックエンドポイントで作成**する。
 公開は匿名アクセスではなく Entra ID / Managed Identity 認証。利用者が既存の Foundry account / project を
 明示選択した場合だけ、その account / project と endpoint を読み戻して再利用できる。
@@ -302,8 +302,10 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [configure_work_iq.py](scripts/configure_work_iq.py) | 成果物照合用の Work IQ 委任接続と、構成した場合は実行用カタログを検証する。Teams の本人委任 `ask` は独立した個別検証。テナント ポリシーは変更しない | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
-| [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の 9 テーブル（`evalagent`/`evalturn`/`evalrule`/`evalresult`/`evaljob`/`evaltestrun`/`evaltestresult`/`skill`/`aiteammatefeedback`）を `PUBLISHER_PREFIX` で冪等作成・列補完し、自分のチームメイト行を登録する。`--check` は作成せず不足だけ列挙する | 3・6 |
-| [setup_agent_dataverse_user.py](scripts/setup_agent_dataverse_user.py) | エージェントの **マネージド ID** に Dataverse のアプリケーション ユーザーと専用ロール（上記 9 テーブルの Global 権限だけ）を冪等に与える。これが無いと常駐ワーカーの Dataverse 呼び出しが全部 403 になる。**テーブルを追加したら必ず再実行する** | 3・6 |
+| [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の13テーブル（既存9 + `evalconversation` / `evaltoolevent` / `evalinsight` / `evalkpi`）を冪等作成・列補完し、標準4評価ルールとチームメイト行を登録する。`--check`は作成せず不足を列挙する | 3・6 |
+| [setup_agent_dataverse_user.py](scripts/setup_agent_dataverse_user.py) | Mol / Evaluation Agent の各 **マネージド ID** にDataverse application userと13テーブルのGlobal権限だけを与える。`--client-id`で評価Agent identityを指定できる。旧評価workerはMolへ置かない | 3・6 |
+| [setup_evaluation_hub_user_role.py](scripts/setup_evaluation_hub_user_role.py) | 人向け`Evaluation Hub User` roleへ13テーブルのCRUD/App/Lookup privilegeだけを同期する。既存ロールのSystem/Admin権限は追加しない | 3・6 |
+| [deploy_evaluation_agent.py](scripts/deploy_evaluation_agent.py) | 同じcontainer tagから別Foundry hosted Evaluation Agentを`invocations`限定で発行し、軽量model・Dataverse role・session recycle・Managed Identity scheduleを構成する。Teams/Autopilot publishは行わない | 6・10・13 |
 | [provision_selfhost.py](scripts/provision_selfhost.py) | UAMI + Azure Bot（Teams チャネル）+ App Service を冪等に作成し `.env` へ書き戻す。`--check` でプラン・Always On のドリフト検出 | 6 |
 | [deploy_agent_webapp.py](scripts/deploy_agent_webapp.py) | ブループリント作成/シークレット ローテーション（App Service 設定へのみ注入・ログ非出力）・`dotnet publish`・`az webapp deploy`/`restart`・`a365 setup blueprint --endpoint-only` を実行する | 4・6 |
 | [provision_code_sandbox.py](scripts/provision_code_sandbox.py) | コード実行サンドボックス（Container Apps 動的セッション プール）を冪等に作成しロールを付与。B12 のとき `deploy_ai_teammate.py --execute` が発行前に自動実行する | 6・8 |
@@ -508,35 +510,23 @@ src/<agent-name>-agent/
 # 1. UAMI + Azure Bot(Teams チャネル) + App Service を作成し .env に書き戻す
 python scripts/provision_selfhost.py --write .env
 
-# 2. target tenant / subscription を read-back して Azure CLI を揃える
-python <STANDARD_REPO>\.github\skills\azure-infra\scripts\resolve_azure_target.py `
-  --tenant-id $env:AZURE_TENANT_ID `
-  --subscription-id $env:AZURE_SUBSCRIPTION_ID --authenticate --select
-
-# 3. prebuilt ZIP を plan → apply で配備（timeout / 502 後の自動再送なし）
-Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
-dotnet publish -c Release -o .\publish
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
-python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py plan `
-  --tenant-id $env:AZURE_TENANT_ID `
-  --subscription-id $env:AZURE_SUBSCRIPTION_ID `
-  --resource-group $env:AZURE_RESOURCE_GROUP `
-  --app-name $env:AGENT_WEBAPP_NAME `
-  --zip .\publish.zip --health-path / --health-status 200 `
-  --protected-path /api/messages --protected-method POST --protected-status 401 `
-  --out .mcp\agent-webapp-deploy-plan.json
-python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py apply `
-  --plan .mcp\agent-webapp-deploy-plan.json --expected-hash <PLAN_HASH>
-
-# 4. ブループリント用シークレットを App Service のアプリ設定へ注入（ファイルには書かない）
+# 2. ブループリント用シークレットを App Service のアプリ設定へ注入（ファイルには書かない）
 $sec = az ad app credential reset --id $env:A365_AGENT_BLUEPRINT_ID --append `
          --display-name "$env:AGENT_NAME-agent" --years 1 --query password -o tsv
 az webapp config appsettings set -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
   --settings "Connections__ServiceConnection__Settings__ClientSecret=$sec"
 Remove-Variable sec
 
-# 5. ブループリントにエンドポイントを登録（Step 4 と同じカレントディレクトリで実行）
+# 3. デプロイ（発行前に publish フォルダを必ず削除する）
+Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
+dotnet publish -c Release -o .\publish
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
+az webapp deploy -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
+  --src-path .\publish.zip --type zip --track-status false --timeout 600000
+az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
+
+# 4. ブループリントにエンドポイントを登録（Step 4 と同じカレントディレクトリで実行）
 a365 setup blueprint -n <agent-name> --endpoint-only --messaging-endpoint $env:AGENT_MESSAGING_ENDPOINT
 ```
 
@@ -912,7 +902,7 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] `deploy_ai_teammate.py --execute` の末尾で回帰テストが自動実行されている（`--skip-regression` を惰性で付けていない）
 - [ ] `regression/suite.json` に、**入れていない機能ブロックのケースが残っていない**（毎回赤いテストは赤を無視する習慣を作る）
 - [ ] `publish_foundry_autopilot.py --execute` が Foundry のスケジュール評価を自動構成し、`python scripts/setup_foundry_evaluation.py --check --mode scheduled` が OK
-- [ ] 評価Hub で対象 Autopilot を指定して通常会話の評価ジョブを作成すると、その Autopilot の `EvaluationWorker` だけが完了させる
+- [ ] 評価Hub で対象 Autopilot を指定して通常会話の評価ジョブを作成すると、別Foundry Evaluation Agentだけが完了させる。Mol container内の旧workerは存在しない
 - [ ] Teams で数ターン話しかけたあと、Foundry の **Monitor** または **Evaluations** にスコアが出る
 - [ ] 評価ハブの「スキル」ページに、このチームメイトのスキルが 1 件以上表示される（SkillSync が動いている確認）
 

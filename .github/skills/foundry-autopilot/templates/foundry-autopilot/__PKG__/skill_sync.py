@@ -9,6 +9,7 @@ on purpose, as an audit trail of what the teammate used to know.
 from __future__ import annotations
 
 import asyncio
+import ast
 import hashlib
 import logging
 import os
@@ -25,22 +26,106 @@ BODY_MAX = 1_000_000
 SUMMARY_MAX = 4_000
 
 
+def _plain_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        try:
+            parsed = ast.literal_eval(value)
+            return str(parsed) if parsed is not None else ""
+        except (SyntaxError, ValueError):
+            return value[1:-1]
+    return value
+
+
+def _block_scalar(lines: list[str], *, index: int, folded: bool) -> tuple[str, int]:
+    values: list[str] = []
+    indents: list[int] = []
+    cursor = index
+    while cursor < len(lines):
+        line = lines[cursor]
+        if line and not line[:1].isspace():
+            break
+        values.append(line)
+        stripped = line.lstrip(" ")
+        if stripped:
+            indents.append(len(line) - len(stripped))
+        cursor += 1
+    remove = min(indents) if indents else 0
+    values = [line[remove:] if line else "" for line in values]
+    while values and not values[-1].strip():
+        values.pop()
+    if not folded:
+        return "\n".join(values).strip(), cursor
+    paragraphs: list[str] = []
+    paragraph: list[str] = []
+    for line in values:
+        if line.strip():
+            paragraph.append(line.strip())
+        elif paragraph:
+            paragraphs.append(" ".join(paragraph))
+            paragraph = []
+    if paragraph:
+        paragraphs.append(" ".join(paragraph))
+    return "\n".join(paragraphs).strip(), cursor
+
+
+def parse_front_matter(raw: str) -> dict[str, str]:
+    lines = raw.splitlines()
+    values: dict[str, str] = {}
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line[:1].isspace():
+            index += 1
+            continue
+        match = re.match(r"^([A-Za-z0-9_-]+):(?:\s*(.*))?$", line)
+        if match is None:
+            index += 1
+            continue
+        key = match.group(1).strip().lower()
+        value = (match.group(2) or "").strip()
+        if value in {"|", "|-", "|+"}:
+            parsed, index = _block_scalar(lines, index=index + 1, folded=False)
+            values[key] = parsed
+            continue
+        if value in {">", ">-", ">+"}:
+            parsed, index = _block_scalar(lines, index=index + 1, folded=True)
+            values[key] = parsed
+            continue
+        values[key] = _plain_value(value)
+        index += 1
+    return values
+
+
+def _body_summary(body: str) -> str:
+    paragraphs = re.split(r"\n\s*\n", body)
+    for paragraph in paragraphs:
+        candidate = " ".join(
+            line.strip()
+            for line in paragraph.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ).strip()
+        if candidate:
+            return candidate
+    return ""
+
+
 def parse_skill(path: Path) -> dict[str, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     title = path.parent.name
     summary = ""
     match = FRONT_MATTER.match(text)
     if match:
-        for line in match.group(1).splitlines():
-            key, _, value = line.partition(":")
-            value = value.strip().strip('"').strip("'")
-            if key.strip() == "name" and value:
-                title = value
-            elif key.strip() == "description" and value:
-                summary = value
+        metadata = parse_front_matter(match.group(1))
+        if metadata.get("name"):
+            title = metadata["name"]
+        if metadata.get("description"):
+            summary = metadata["description"]
     if not summary:
         body = FRONT_MATTER.sub("", text).strip()
-        summary = next((line.strip() for line in body.splitlines() if line.strip()), "")
+        summary = _body_summary(body)
+    if summary in {"|", ">"}:
+        summary = _body_summary(FRONT_MATTER.sub("", text).strip())
     return {
         "key": path.parent.name,
         "title": title[:200],

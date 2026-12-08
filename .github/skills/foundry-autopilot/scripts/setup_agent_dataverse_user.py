@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Give the AI teammate's managed identity its own Dataverse application user and role.
 
-The agent's background workers (``EvaluationDataverse``, ``EvaluationRunner``, ``TestRunner``,
-``SkillSync``) call the Dataverse Web API with the app's **managed identity**, not with the signed-in
-user and not with the agentic user. A managed identity that has no application user in the
+The teammate's hub mirror/test workers (``EvaluationDataverse``, ``TestRunner``, ``SkillSync``)
+and the separate Evaluation Agent call the Dataverse Web API with their **managed identities**,
+not with the signed-in user and not with the agentic user. A managed identity that has no application user in the
 environment gets 403 on every call, and because the failure happens inside a ``BackgroundService``
 the host can stop outright - so the symptom is "the teammate answers in Teams but nothing ever
 reaches the hub", or an App Service that restarts in a loop.
@@ -177,14 +177,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="report what is missing without changing anything")
     parser.add_argument("--env", default=".env", help="path to the .env file (default: .env)")
+    parser.add_argument("--client-id", help="override managed identity client ID")
+    parser.add_argument("--display-name", help="override application-user display name")
     args = parser.parse_args()
 
     env = load_env(Path(args.env))
     # Foundry Autopilot records the container's agent identity as AGENT_IDENTITY_CLIENT_ID.
-    client_id = (env.get("AZURE_CLIENT_ID", "") or env.get("AGENT_IDENTITY_CLIENT_ID", "")).strip()
+    client_id = (
+        args.client_id
+        or env.get("AZURE_CLIENT_ID", "")
+        or env.get("AGENT_IDENTITY_CLIENT_ID", "")
+    ).strip()
     prefix = env.get("PUBLISHER_PREFIX", "").strip()
     solution_name = env.get("SOLUTION_NAME", "").strip()
-    display_name = env.get("AGENT_DISPLAY_NAME", "").strip() or env.get("AGENT_NAME", "").strip() or "Teammate"
+    display_name = (
+        args.display_name
+        or env.get("AGENT_DISPLAY_NAME", "").strip()
+        or env.get("AGENT_NAME", "").strip()
+        or "Teammate"
+    )
     if not client_id or not prefix or not solution_name:
         print("FATAL: .env needs AZURE_CLIENT_ID (or AGENT_IDENTITY_CLIENT_ID), PUBLISHER_PREFIX and SOLUTION_NAME.")
         return 1

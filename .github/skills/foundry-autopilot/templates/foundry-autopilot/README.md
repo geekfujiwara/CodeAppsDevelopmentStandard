@@ -15,7 +15,7 @@ Foundry デプロイ**を BYOK で使います。Azure OpenAI は Responses API�
 | 出所 | 内容 |
 | --- | --- |
 | Microsoft 公式クイックスタート（`fetch_autopilot_quickstart.py` が取得） | `host_agent_server.py` / `agent_interface.py` / `infra/` / `scripts/` |
-| このスキルのオーバーレイ | `teammate_agent.py` / `copilot_brain.py` / `model_provider.py` / `skill_sync.py` / `test_worker.py` / `image_tools.py` / `file_delivery.py` / `incoming_files.py` / `untrusted_content.py` / `dataverse.py` / `usage.py` / `schedules.py` / `schedule_host.py` / `main.py` / `ToolingManifest.json` |
+| このスキルのオーバーレイ | `teammate_agent.py` / `copilot_brain.py` / `model_provider.py` / `skill_sync.py` / `test_worker.py` / `evaluation_agent.py` / `evaluation_processor.py` / `image_tools.py` / `file_delivery.py` / `incoming_files.py` / `untrusted_content.py` / `dataverse.py` / `usage.py` / `schedules.py` / `schedule_host.py` / `main.py` / `ToolingManifest.json` |
 
 公式サンプルは**フォークせずそのまま**置いてあります。差分はオーバーレイ側だけにあるので、
 上流の修正を取り込みたくなったら `fetch_autopilot_quickstart.py --force` を流し直せます。
@@ -69,6 +69,9 @@ python <skill>/scripts/provision_schedule_trigger.py --execute --env .env
 # 3. 検証済み Agent template のコードだけを直したとき
 ./deploy.ps1 -ContainerOnly -ConfirmExistingTemplate
 ```
+
+`deploy.ps1`はMolと同じcontainer tagから、Teams非公開の別Hosted Evaluation AgentもInvocations endpointへ発行します。
+評価jobはCode AppがDataverseへ作り、標準schedule tickが処理します。Power Platform custom connectorは作りません。
 
 `AZURE_LOCATION` は未指定なら `japaneast`。ポリシーで public が禁止されている場合や
 RBAC 割当権限が不足する場合は停止し、設定の緩和や別 hosting への切替はしません。

@@ -7,7 +7,6 @@ deployment, which is why no separate model quota or API key exists anywhere in t
 Three things run alongside the turn handler:
   * SkillSync   - publishes the SKILL.md bundles shipped here to the evaluation hub
   * TestWorker  - executes regression / evaluation cases queued in the hub
-  * EvaluationWorker - scores normal conversation turns queued in the hub
   * generate_image - optional (B17), only when IMAGE_MODEL_DEPLOYMENT is set
 """
 
@@ -15,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -32,6 +32,7 @@ from azure.core.exceptions import AzureError
 from azure.identity.aio import DefaultAzureCredential, ManagedIdentityCredential
 from microsoft_agents.activity import Activity, Attachment
 from microsoft_agents.hosting.core import Authorization, TurnContext
+from opentelemetry import trace
 
 from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
@@ -54,6 +55,32 @@ _ACK_MAX_OUTPUT_TOKENS = 200
 _ACK_TIMEOUT_SECONDS = 8
 # asyncio keeps only weak references to tasks; this holds the fire-and-forget ones until done.
 _BACKGROUND: set[asyncio.Task] = set()
+
+
+def _current_operation_id() -> str:
+    context = trace.get_current_span().get_span_context()
+    return f"{context.trace_id:032x}" if context.is_valid else ""
+
+
+def _deterministic_tool_event(
+    name: str, success: bool, started_on: datetime, error_class: str = ""
+) -> dict[str, Any]:
+    completed_on = datetime.now(timezone.utc)
+    identity = f"{name}:{started_on.isoformat()}"
+    return {
+        "tool_call_id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32],
+        "name": name,
+        "server": "mol-deterministic",
+        "started_on": started_on.isoformat(),
+        "completed_on": completed_on.isoformat(),
+        "duration_ms": max(int((completed_on - started_on).total_seconds() * 1000), 0),
+        "success": success,
+        "error_class": error_class[:200],
+        "argument_preview": "{}",
+        "argument_hash": hashlib.sha256(b"{}").hexdigest(),
+        "attempt": 1,
+        "retry_of": "",
+    }
 
 
 def clean_acknowledgement(text: str | None) -> Optional[str]:
@@ -239,7 +266,6 @@ class TeammateAgent(AgentInterface):
         self._skill_sync = None
         self._custom_skills = None
         self._test_worker = None
-        self._evaluation_worker = None
         self.schedule_book = None
         self.schedule_client = None
 
@@ -290,7 +316,6 @@ class TeammateAgent(AgentInterface):
         )
         from .skill_sync import SkillSync
         from .test_worker import TestWorker
-        from .evaluation_worker import EvaluationWorker
         from .custom_skills import CustomSkillStore
 
         self._skill_sync = SkillSync(directories=self._skill_dirs)
@@ -300,8 +325,6 @@ class TeammateAgent(AgentInterface):
             run_turn=self._run_headless_turn, judge=self._judge_text, facts=self._judge_facts()
         )
         self._test_worker.start()
-        self._evaluation_worker = EvaluationWorker(judge=self._judge_text)
-        self._evaluation_worker.start()
         from .eval_turns import TurnMirror
 
         self._turn_mirror = TurnMirror()
@@ -317,7 +340,7 @@ class TeammateAgent(AgentInterface):
         logger.info("Agent initialized (schedules=%s, email=%s)", bool(self.schedule_book), email_enabled())
 
     async def cleanup(self) -> None:
-        for component in (self._skill_sync, self._test_worker, self._evaluation_worker):
+        for component in (self._skill_sync, self._test_worker):
             if component is not None:
                 await component.stop()
         if self._custom_skills is not None:
@@ -342,6 +365,7 @@ class TeammateAgent(AgentInterface):
         external: tuple[tuple[str, str], ...] = (),
     ) -> str:
         raw_message = message
+        turn_started_at = datetime.now(timezone.utc)
         conversation_id = getattr(getattr(context, "activity", None), "conversation", None)
         conversation_id = getattr(conversation_id, "id", "") or ""
         activity = getattr(context, "activity", None)
@@ -472,6 +496,7 @@ class TeammateAgent(AgentInterface):
             marker = feedback.marker or acceptance_marker(raw_message)
             label = marker or "feedback intake"
             started = time.monotonic()
+            tool_started_at = datetime.now(timezone.utc)
             success = False
             try:
                 saved = await record_feedback(
@@ -511,8 +536,19 @@ class TeammateAgent(AgentInterface):
                     response=response,
                     tool_calls=tool_calls,
                     tool_success=[success],
+                    tool_events=[
+                        _deterministic_tool_event(
+                            tool_calls[0], success, tool_started_at, error_code
+                        )
+                    ],
                     actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                     source=source_of(activity),
+                    started_on=turn_started_at,
+                    completed_on=datetime.now(timezone.utc),
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    conversation_id=conversation_id,
+                    operation_id=_current_operation_id(),
+                    runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
                 ))
                 if marker:
                     logger.info("Acceptance turn completed: %s", marker)
@@ -539,6 +575,7 @@ class TeammateAgent(AgentInterface):
             marker = acceptance_marker(raw_message) or Path(requested_presentation).stem
             image_path = assets.latest_path("image")
             started = time.monotonic()
+            tool_started_at = datetime.now(timezone.utc)
             success = False
             error_code = ""
             response = ""
@@ -599,8 +636,19 @@ class TeammateAgent(AgentInterface):
                     response=response,
                     tool_calls=tool_calls,
                     tool_success=[success],
+                    tool_events=[
+                        _deterministic_tool_event(
+                            tool_calls[0], success, tool_started_at, error_code
+                        )
+                    ],
                     actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                     source=source_of(activity),
+                    started_on=turn_started_at,
+                    completed_on=datetime.now(timezone.utc),
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    conversation_id=conversation_id,
+                    operation_id=_current_operation_id(),
+                    runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
                 ))
                 if marker:
                     logger.info("Acceptance turn completed: %s", marker)
@@ -686,8 +734,17 @@ class TeammateAgent(AgentInterface):
                 response=answer,
                 tool_calls=list(self._brain.last_tool_calls),
                 tool_success=list(self._brain.last_tool_success),
+                tool_events=list(self._brain.last_tool_events),
                 actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                 source=source_of(activity),
+                started_on=turn_started_at,
+                completed_on=datetime.now(timezone.utc),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                conversation_id=conversation_id,
+                session_id=self._brain.last_session_id,
+                operation_id=_current_operation_id(),
+                runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+                usage=self._brain.last_usage,
             ))
             if marker:
                 logger.info("Acceptance turn completed: %s", marker)

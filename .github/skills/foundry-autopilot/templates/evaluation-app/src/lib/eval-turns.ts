@@ -31,6 +31,23 @@ export const F = {
   mergedFrom: `${p}_mergedfrom`,
   turnCount: `${p}_turncount`,
   conversation: `${p}_conversation`,
+  conversationKey: `${p}_conversationkey`,
+  conversationId: `${p}_conversationid`,
+  operationId: `${p}_operationid`,
+  sessionId: `${p}_sessionid`,
+  runtimeVersion: `${p}_runtimeversion`,
+  startedOn: `${p}_startedon`,
+  completedOn: `${p}_completedon`,
+  durationMs: `${p}_durationms`,
+  inputTokens: `${p}_inputtokens`,
+  outputTokens: `${p}_outputtokens`,
+  cachedTokens: `${p}_cachedtokens`,
+  costUsd: `${p}_costusd`,
+  toolSuccessCount: `${p}_toolsuccesscount`,
+  toolFailureCount: `${p}_toolfailurecount`,
+  toolRetryCount: `${p}_toolretrycount`,
+  analysisStatus: `${p}_analysisstatus`,
+  analysisVersion: `${p}_analysisversion`,
 } as const
 
 export const VERDICT_OK = 1
@@ -68,6 +85,23 @@ export type EvalTurn = {
   runLabel: string
   actorLabel: string
   sourceLabel: string
+  conversationKey: string
+  conversationId: string
+  operationId: string
+  sessionId: string
+  runtimeVersion: string
+  startedOn: string
+  completedOn: string
+  durationMs: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedTokens: number | null
+  costUsd: number | null
+  toolSuccessCount: number | null
+  toolFailureCount: number | null
+  toolRetryCount: number | null
+  analysisStatus: number | null
+  analysisVersion: string
 }
 
 export type ToolCall = {
@@ -199,6 +233,23 @@ function toEvalTurn(row: DataverseRow): EvalTurn {
     runLabel: runId || "(なし)",
     actorLabel: actor || "(不明)",
     sourceLabel: sourceLabel(source),
+    conversationKey: str(row, F.conversationKey),
+    conversationId: str(row, F.conversationId),
+    operationId: str(row, F.operationId),
+    sessionId: str(row, F.sessionId),
+    runtimeVersion: str(row, F.runtimeVersion),
+    startedOn: str(row, F.startedOn),
+    completedOn: str(row, F.completedOn),
+    durationMs: num(row, F.durationMs),
+    inputTokens: num(row, F.inputTokens),
+    outputTokens: num(row, F.outputTokens),
+    cachedTokens: num(row, F.cachedTokens),
+    costUsd: num(row, F.costUsd),
+    toolSuccessCount: num(row, F.toolSuccessCount),
+    toolFailureCount: num(row, F.toolFailureCount),
+    toolRetryCount: num(row, F.toolRetryCount),
+    analysisStatus: num(row, F.analysisStatus),
+    analysisVersion: str(row, F.analysisVersion),
   }
 }
 

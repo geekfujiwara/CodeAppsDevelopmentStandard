@@ -327,10 +327,14 @@ function global:az {
     $global:LASTEXITCODE = 0
 }
 & '__DEPLOY__' -UseAzureCli
-if ($global:testCalls.Count -ne 4) { throw "Unexpected cloud command sequence ($($global:testCalls | ConvertTo-Json -Compress))" }
+if ($global:testCalls.Count -ne 6) { throw "Unexpected cloud command sequence ($($global:testCalls | ConvertTo-Json -Compress))" }
 if ($global:testCalls[0][0] -notlike "*provision_foundry.py") { throw "Provision must come first" }
 if ($global:testCalls[1][1] -ne "--check") { throw "Preflight must precede build" }
-if ($global:testCalls[3][1] -ne "--execute") { throw "Publish was not reached" }
+if ($global:testCalls[3][0] -notlike "*deploy_evaluation_agent.py") { throw "Evaluation Agent preflight must follow the build" }
+if ($global:testCalls[3][1] -ne "--check") { throw "Evaluation Agent preflight is required" }
+if ($global:testCalls[4][1] -ne "--execute") { throw "Publish was not reached" }
+if ($global:testCalls[5][0] -notlike "*deploy_evaluation_agent.py") { throw "Evaluation Agent was not deployed" }
+if ($global:testCalls[5][1] -ne "--execute") { throw "Evaluation Agent execute was not reached" }
 '''
             script = script.replace("__PYTHON__", sys.executable.replace("'", "''"))
             script = script.replace("__DEPLOY__", str(target / "deploy.ps1").replace("'", "''"))

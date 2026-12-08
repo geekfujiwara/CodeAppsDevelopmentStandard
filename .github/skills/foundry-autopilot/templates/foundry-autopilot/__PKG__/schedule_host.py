@@ -47,13 +47,25 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             logger.exception("Could not stop the schedule op session")
 
     async def tick() -> None:
+        handler = getattr(host.agent_instance, "handle_schedule_tick", None)
+        if handler is not None:
+            try:
+                await handler()
+            except Exception as exc:
+                logger.error("Evaluation Agent tick failed: %s", type(exc).__name__)
+            finally:
+                try:
+                    await stop_own_session(token)
+                except Exception:
+                    logger.exception("Could not stop the tick session")
+            return
         try:
             await run_due(host.agent_instance.schedule_book, lambda s: post_run_event(s, token))
         except Exception:
             logger.exception("Schedule tick failed")
         try:
             # Stopping the session kills hub workers mid-job, leaving rows stuck in "running".
-            for worker_name in ("_test_worker", "_evaluation_worker"):
+            for worker_name in ("_test_worker",):
                 worker = getattr(host.agent_instance, worker_name, None)
                 if worker is not None:
                     await worker.drain_all()
@@ -74,8 +86,18 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         if kind not in (TICK_TYPE, OP_TYPE):
             return json_response({"error": "unsupported type"}, status=400)
         agent = host.agent_instance
-        if agent is None or getattr(agent, "schedule_book", None) is None:
+        if kind == OP_TYPE and (
+            agent is None or getattr(agent, "schedule_book", None) is None
+        ):
             return json_response({"error": "schedules are not enabled"}, status=409)
+        if kind == TICK_TYPE and agent is None:
+            return json_response({"error": "agent is not initialized"}, status=409)
+        if (
+            kind == TICK_TYPE
+            and getattr(agent, "handle_schedule_tick", None) is None
+            and getattr(agent, "schedule_book", None) is None
+        ):
+            return json_response({"error": "schedule ticks are not enabled"}, status=409)
         if kind == OP_TYPE:
             result, status = await handle_op(agent.schedule_book, body)
             if running["release"] is not None:

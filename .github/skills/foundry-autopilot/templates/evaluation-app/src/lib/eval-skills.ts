@@ -32,15 +32,32 @@ export type Skill = {
   syncedOn: string
 }
 
+function displaySummary(summary: string, body: string): string {
+  const normalized = summary.trim()
+  if (normalized && normalized !== "|" && normalized !== ">") return normalized
+  const withoutFrontMatter = body.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, "").trim()
+  for (const paragraph of withoutFrontMatter.split(/\n\s*\n/)) {
+    const value = paragraph
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .join(" ")
+      .trim()
+    if (value) return value
+  }
+  return "説明はまだ同期されていません。"
+}
+
 function toSkill(row: DataverseRow): Skill {
+  const body = str(row, SF.body)
   return {
     id: str(row, SF.id),
     name: str(row, SF.name),
     agentKey: str(row, SF.agentKey),
     skillKey: str(row, SF.skillKey),
     title: str(row, SF.title),
-    summary: str(row, SF.summary),
-    body: str(row, SF.body),
+    summary: displaySummary(str(row, SF.summary), body),
+    body,
     builtIn: bool(row, SF.builtIn),
     syncedOn: str(row, SF.syncedOn),
   }

@@ -93,7 +93,7 @@ AskUserQuestion
 
 - `manage_skill_pr.py --skill foundry-autopilot --repo geekfujiwara/CodeAppsDevelopmentStandard`: 関連オープン PR 0 件。
 - `npx pa app push --help`: CLI 0.15.2 ではローカル `pa` bin がなく、無関係な `pa@0.1.1` のインストール要求を確認して中止。Code Apps 標準の CLI 1.x へ同期する判断材料とした。
-- `EvaluationDataverse.cs` と `EvaluationRunner.cs`: 環境依存値を除く機能差分なし。
+- `EvaluationDataverse.cs`: 環境依存値を除く機能差分なし。通常会話の採点は後継の別Hosted Evaluation Agentへ移し、旧`EvaluationRunner.cs`は削除済み。
 - `AspNetExtensions.cs`: ローカル側は XML コメントが詳細だが、動作差分ではないため本更新の対象外。
 - `validate_skill.py`: `✅ foundry-autopilot`。
 - 単体テスト: 68 件成功（image deployment create argv テストを含む）。

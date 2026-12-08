@@ -1071,6 +1071,11 @@ def runtime_settings(plan: "ScaffoldPlan", decisions: dict[str, object]) -> dict
         "REACTIONS_ENABLED": "false" if decisions.get("reactionsEnabled") is False else "true",
         "SCHEDULE_ENABLED": "true" if "B11" in plan.blocks else "false",
         "EVAL_AGENT_KEY": plan.agent_name,
+        "EVAL_ANALYSIS_MODEL_DEPLOYMENT": f"{plan.agent_name}-evaluation-judge",
+        "EVAL_ANALYSIS_MODEL_NAME": "gpt-4.1-mini",
+        "EVAL_ANALYSIS_MODEL_VERSION": "2025-04-14",
+        "EVAL_ANALYSIS_MODEL_SKU": "GlobalStandard",
+        "EVAL_ANALYSIS_MODEL_CAPACITY": "10",
         "EXTERNAL_EMAIL_ENABLED": "true" if decisions.get("externalEmailEnabled") is True else "false",
         "IMAGE_GENERATION_ENABLED": "false" if decisions.get("imageGenerationEnabled") is False else "true",
         "DEFAULT_TIMEZONE": "Asia/Tokyo",
@@ -1108,6 +1113,7 @@ if (-not $skillRoot -or -not (Test-Path (Join-Path $skillRoot "scripts"))) {{
 }}
 $provisionScript = Join-Path $skillRoot "scripts/provision_foundry.py"
 $publishScript = Join-Path $skillRoot "scripts/publish_foundry_autopilot.py"
+$evaluationScript = Join-Path $skillRoot "scripts/deploy_evaluation_agent.py"
 $buildScript = Join-Path $skillRoot "scripts/build_autopilot_image.py"
 $scriptsDir = Join-Path $skillRoot "scripts"
 $ReuseExistingFoundry = {reuse_existing_foundry}
@@ -1140,9 +1146,13 @@ $env:AGENT_IMAGE_TAG = $tag
 $env:PYTHONIOENCODING = "utf-8"
 python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed" }}
+python $evaluationScript --check --env $envFile --image-tag $tag
+if ($LASTEXITCODE -ne 0) {{ throw "Evaluation Agent preflight failed" }}
 $mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template", "--recycle-sessions") }} else {{ @("--execute", "--bump-version") }}
 python $publishScript @mode --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "publish failed" }}
+python $evaluationScript --execute --env $envFile --image-tag $tag
+if ($LASTEXITCODE -ne 0) {{ throw "Evaluation Agent deploy failed" }}
 Write-Output "Submitted tag $tag. Verify Type=Agent template in M365 and hiring in Teams before reporting completion."
 '''
 
@@ -1177,6 +1187,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "test_first_stage.py",
         "audit_existing_autopilot.py",
         "application_insights_incidents.py",
+        "deploy_evaluation_agent.py",
+        "setup_evaluation_hub_user_role.py",
     ):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
     (plan.target / "first-stage.local.json").write_text(

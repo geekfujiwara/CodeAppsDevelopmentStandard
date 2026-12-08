@@ -38,8 +38,11 @@ def load(package_dir: Path = PKG_DIR):
     dataverse = types.ModuleType("et_pkg.dataverse")
     dataverse.Dataverse = FakeDataverse
     dataverse.eval_agent_key = lambda: os.getenv("EVAL_AGENT_KEY", "")
+    usage = types.ModuleType("et_pkg.usage")
+    usage.cost_usd = lambda values: 0.00123
     sys.modules["et_pkg"] = package
     sys.modules["et_pkg.dataverse"] = dataverse
+    sys.modules["et_pkg.usage"] = usage
     spec = importlib.util.spec_from_file_location("et_pkg.eval_turns", package_dir / "eval_turns.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -63,6 +66,49 @@ class TurnMirrorTests(unittest.TestCase):
         self.assertEqual(row["p_name"], "turn-2026-09-26T01:02:03+00:00")
         self.assertEqual(row["p_toolcount"], 2)
         self.assertEqual(json.loads(row["p_toolcalls"])[0], {"name": "web_search", "server": "foundry_toolbox"})
+        self.assertIn("p_conversationkey", row)
+        self.assertEqual(row["p_analysisstatus"], 1)
+
+    def test_tool_events_are_written_with_redacted_observation_fields(self) -> None:
+        module = load()
+        with patch.dict(os.environ, {"PUBLISHER_PREFIX": "p", "EVAL_AGENT_KEY": "kai"}):
+            mirror = module.TurnMirror()
+            asyncio.run(mirror.record(
+                query="q",
+                response="a",
+                tool_calls=["mcp-lookup"],
+                tool_success=[True],
+                tool_events=[{
+                    "tool_call_id": "call-1",
+                    "name": "lookup",
+                    "server": "mcp",
+                    "success": True,
+                    "started_on": "2026-12-08T00:00:00+00:00",
+                    "completed_on": "2026-12-08T00:00:01+00:00",
+                    "duration_ms": 1000,
+                    "argument_hash": "abc",
+                    "argument_preview": '{"query":"safe"}',
+                    "attempt": 1,
+                }],
+                actor="User",
+                source="chat",
+                conversation_id="private-conversation-id",
+                session_id="session-1",
+                operation_id="operation-1",
+                usage={"input_tokens": 10, "output_tokens": 5},
+            ))
+
+        self.assertEqual(len(mirror._dataverse.posts), 2)
+        _, event = mirror._dataverse.posts[1]
+        self.assertEqual(event["p_status"], 2)
+        self.assertEqual(event["p_toolcallid"], "call-1")
+        self.assertEqual(event["p_argumentpreview"], '{"query":"safe"}')
+        turn = mirror._dataverse.posts[0][1]
+        self.assertNotEqual(turn["p_conversationid"], "private-conversation-id")
+        self.assertEqual(turn["p_sessionid"], "session-1")
+        self.assertEqual(turn["p_operationid"], "operation-1")
+        self.assertEqual(turn["p_inputtokens"], 10)
+        self.assertEqual(turn["p_costusd"], 0.00123)
 
     def test_sources_match_the_hub_labels(self) -> None:
         module = load()

@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   Loader2,
   PlayCircle,
   RefreshCw,
@@ -23,6 +24,7 @@ import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
 import { formatDateTime } from "@/lib/date-format"
 import { LoadingSkeletonList } from "@/components/loading-skeleton"
+import { APP_INSIGHTS_RESOURCE_ID, APP_INSIGHTS_URL_TEMPLATE, AZURE_TENANT_ID } from "@/config"
 import { EVAL_AGENTS_KEY, listEvalAgents, STATUS_ACTIVE } from "@/lib/eval-agents"
 import { EVAL_RULES_KEY, listEvalRules } from "@/lib/eval-rules"
 import {
@@ -68,6 +70,27 @@ function StatusBadge({ job }: { job: EvalJob }) {
       {icon}
       {job.statusLabel}
     </Badge>
+  )
+}
+
+function appInsightsUrl(job: EvalJob): string {
+  if (!job.operationId) return ""
+  if (APP_INSIGHTS_URL_TEMPLATE) {
+    return APP_INSIGHTS_URL_TEMPLATE.replace("{operationId}", encodeURIComponent(job.operationId))
+  }
+  if (!APP_INSIGHTS_RESOURCE_ID || !AZURE_TENANT_ID) return ""
+  const operationId = job.operationId.replaceAll("'", "''")
+  const query = [
+    "union AppTraces, AppExceptions",
+    `| where OperationId == '${operationId}'`,
+    "| order by TimeGenerated desc",
+  ].join("\n")
+  return (
+    `https://portal.azure.com/#@${encodeURIComponent(AZURE_TENANT_ID)}` +
+    "/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade" +
+    `/resourceId/${encodeURIComponent(APP_INSIGHTS_RESOURCE_ID)}` +
+    "/source/LogsBlade.AnalyticsShareLinkToQuery" +
+    `/query/${encodeURIComponent(query)}/timespan/P7D`
   )
 }
 
@@ -471,6 +494,7 @@ export default function CommandCenter() {
                       <StatusBadge job={job} />
                       <span className="text-sm font-medium">{job.scopeLabel}</span>
                       <Badge variant="outline">{job.agentKeys || "未指定"}</Badge>
+                      <Badge variant="secondary">{job.processor || "processor未設定"}</Badge>
                       <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                         {formatDateTime(job.requestedOn)}
                       </span>
@@ -485,6 +509,29 @@ export default function CommandCenter() {
                     )}
                     {job.message && (
                       <p className="break-words text-xs text-muted-foreground">{job.message}</p>
+                    )}
+                    <div className="grid gap-x-4 gap-y-1 rounded-md bg-muted/30 p-2 text-[11px] sm:grid-cols-2">
+                      <div>attempt: {job.attemptCount ?? 0} / {job.maxAttempts ?? 3}</div>
+                      <div>source: {job.sourceKind || "manual"}</div>
+                      <div className="truncate">version: {job.evaluatorAgentVersion || "—"}</div>
+                      <div className="truncate">model: {job.modelDeployment || "—"}</div>
+                      <div className="col-span-full">heartbeat: {job.heartbeatOn ? formatDateTime(job.heartbeatOn) : "—"}</div>
+                      <div className="col-span-full break-all">operation: {job.operationId || "—"}</div>
+                      <div className="col-span-full break-all">session: {job.foundrySessionId || "—"}</div>
+                    </div>
+                    {job.errorSummary && (
+                      <p className="break-words rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                        {job.errorClass || "error"}: {job.errorSummary}
+                      </p>
+                    )}
+                    {job.nextRetryOn && <p className="text-xs text-muted-foreground">次回再試行: {formatDateTime(job.nextRetryOn)}</p>}
+                    {appInsightsUrl(job) && (
+                      <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                        <a href={appInsightsUrl(job)} target="_blank" rel="noreferrer">
+                          <ExternalLink className="mr-1.5 size-3.5" />
+                          Application Insights
+                        </a>
+                      </Button>
                     )}
                     {job.status === STATUS_PENDING && (
                       <Button

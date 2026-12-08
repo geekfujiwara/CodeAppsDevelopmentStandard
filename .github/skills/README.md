@@ -71,7 +71,7 @@ skill-name/
 | Geek Delivery | `code-apps/samples/geek-delivery/` | 物流・配送管理（配送便・車両・配達トラッキング・縦タイムライン） |
 | Power Pages ポータル | `power-pages/samples/portal/` | Power Pages サイト実体（web-templates / page-templates） |
 | Power Pages テンプレート | `power-pages/templates/` | `corporate-lp`（React 雛形）/ `minimal-code-site`（素の HTML 雛形）/ `access-scope`（部分テンプレート） |
-| Code Apps テンプレート | `code-apps/templates/` | `generic-base`（scaffold 元）/ [sales-crm](code-apps/templates/sales-crm/README.md)（営業支援 CRM。generic-base を継承し、空のディレクトリから生成・デプロイできる）/ [construction-sales-cockpit](code-apps/templates/construction-sales-cockpit/README.md)（建設営業。案件・入札・建設KPI・営業日報・Cowork・保存済みFoundry推奨・CC0 3D）/ [field-service](code-apps/templates/field-service/README.md)（フィールドサービス管理。作業予定・署名付き日報・React Flow・右上の使い方ガイド・デモ予定補充フロー）/ `account-link-admin`（contact ↔ 取引先企業 紐づけ管理画面のアドオン）/ [modular-plant](code-apps/templates/modular-plant/README.md)（JSON 設計・3D 接続・共有改訂・Python 候補生成のアドオン）/ [store-ordering](code-apps/templates/store-ordering/README.md)（店舗発注システム。業務端末風 UI・Dataverse 8 テーブル・合成デモデータ） |
+| Code Apps テンプレート | `code-apps/templates/` | `generic-base`（scaffold 元）/ [sales-crm](code-apps/templates/sales-crm/README.md)（営業支援 CRM。generic-base を継承し、空のディレクトリから生成・デプロイできる）/ [field-service](code-apps/templates/field-service/README.md)（フィールドサービス管理。作業予定・署名付き日報・React Flow・右上の使い方ガイド・デモ予定補充フロー）/ `account-link-admin`（contact ↔ 取引先企業 紐づけ管理画面のアドオン）/ [modular-plant](code-apps/templates/modular-plant/README.md)（JSON 設計・3D 接続・共有改訂・Python 候補生成のアドオン）/ [store-ordering](code-apps/templates/store-ordering/README.md)（店舗発注システム。業務端末風 UI・Dataverse 8 テーブル・合成デモデータ） |
 | Cowork テンプレート | `cowork/templates/` | [sales-crm-plugin](cowork/templates/sales-crm-plugin/README.md)（予定表・メール・チャットからの営業報告 / 目標達成プラン / マネージャーの障害レビュー。sales-crm と同じ Dataverse を共有）/ [store-assist-plugin](cowork/templates/store-assist-plugin/README.md)（店長アシスト: 発注案・承認後の発注登録・本部通達・週次レポート。Render UI のグラフ。store-ordering と同じ Dataverse を共有） |
 
 **サンプルに含まれない SDK 生成物**（手で作らず各テーマで生成させる）:
@@ -172,14 +172,14 @@ triggers:                      # スキル発動条件キーワード（必須�
 | [power-automate](power-automate/SKILL.md) | Power Automate クラウドフローをソリューション対応で作成・デプロイする。 |
 | [cowork](cowork/SKILL.md) | 目的特化型の Copilot Cowork プラグイン（Agent Skills + Dataverse MCP）を開発し、Entra ID SSO を構成して M365 管理センターのエージェント画面から公開・更新する。 |
 | [custom-connector](custom-connector/SKILL.md) | Entra ID で保護された自前の API をカスタム コネクタにし、接続の作成（公開 API の無い部分は観測した非公開 API で plan → 承認 → apply → 読み戻し、または利用者の手動作成を API で確認）・接続参照のバインド・Code Apps へのデータソース追加まで進める。 |
-| [foundry-autopilot](foundry-autopilot/SKILL.md) | Foundry hosted agent を Agent 365 Autopilot として Teams / Microsoft 365 Copilot に公開する。`scaffold_ai_teammate.py` が Autopilot、AI チームメイト評価Hub（Code Apps）、通常会話を採点する Python `EvaluationWorker` を同時生成し、`publish_foundry_autopilot.py` が Foundry Monitor/Evaluations の日次評価も自動構成する。複数 Autopilot は共通 Hub を `agentkey` で安全に共有できる。自己ホスト経路も互換用途として扱い、CI/CD は `alm` スキルに委譲する。 |
+| [foundry-autopilot](foundry-autopilot/SKILL.md) | Foundry hosted agent を Agent 365 Autopilot として Teams / Microsoft 365 Copilot に公開する。`scaffold_ai_teammate.py` が Autopilot、AI チームメイト評価Hub（Code Apps）、通常会話を採点する別Hosted Evaluation Agentを同時生成し、`publish_foundry_autopilot.py` が Foundry Monitor/Evaluations の日次評価も自動構成する。Mol container内に旧評価workerは置かない。複数 Autopilot は共通 Hub を `agentkey` で安全に共有できる。自己ホスト経路も互換用途として扱い、CI/CD は `alm` スキルに委譲する。 |
 
 ### ai — AI / プロンプト
 
 | スキル | 説明 |
 |--------|------|
 | [ai-builder](ai-builder/SKILL.md) | AI Builder の AI プロンプトを作成し、エージェントのツールとして組み込む。 |
-| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、冒頭Mermaid + customer journey中心の短い `spec/SPEC.md` を作る。承認後は `TEST-PLAN.md` / `BUILD-BACKLOG.md` へテスト・可変詳細を分離する。xlsx はセル座標付きで直接抽出する。 |
+| [spec-builder](spec-builder/SKILL.md) | PDF・PowerPoint・Excel・画像等の一次情報から、Power Platform 開発向けの要件定義書（仕様書）一式を作成する。 |
 | [realtime-speech](realtime-speech/SKILL.md) | Code Apps などのブラウザ アプリで、Azure AI Speech のストリーミング文字起こしと録音を実装する。短期トークンは Managed Identity の Function からカスタム コネクタ経由で受け取り、CSP・iframe・メインスレッドの制約に合わせた音声経路と 3 段階の検証を提供する。 |
 
 ## 推奨開発フロー
@@ -191,10 +191,10 @@ Dataverse に移行して Code Apps を開発する。通常は環境・DLP / AC
 
 Phase 1（設計）承認後は、Dataverse 構築と同時に Code Apps・Copilot Studio の開発も並行して着手する。
 VS Code では 3 トラックをサブエージェントに割り当てて並行実行する（同期点・オーケストレーションは
-[standard §8「開発フロー全体図」](standard/references/development-standard.md#8-開発フロー全体図) を参照）。
+[standard §8「開発フロー全体図」](standard/references/power-platform-development-standard.md#8-開発フロー全体図) を参照）。
 
 ```
-0. spec-builder   → 既存資料を根拠付き事実、冒頭Mermaid + customer journeyの短いSPECへ変換。承認後にTEST-PLAN / BUILD-BACKLOGを作る
+0. spec-builder   → 既存資料から要件定義書（仕様書）を作成（必要時）
 1. architecture       → 全体設計・コンポーネント選定
 2. standard           → 共通基盤の確認（.env・認証）
    admin（分岐のみ）   → 明示的なチェック依頼時・障害時だけ。委任権限を確認し最小診断・復旧
