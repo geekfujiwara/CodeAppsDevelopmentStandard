@@ -331,6 +331,17 @@ az account set --subscription <該当テナントの SubscriptionId>
 ✅ 依頼する際は「ブラウザでアカウントを選択してください」等、必要な操作を明確に伝える
 ```
 
+**Power Platform と Azure を同じ業務環境で使うときの target 契約**
+
+- Power Platform 側の `TENANT_ID` を正本とし、Azure subscription は **同じ tenant** から選ぶ。
+- `az account list --all` に複数 candidate がある場合は、subscription 名ではなく `id` を明示する。
+- target tenant が cache に無い場合だけ既定 Edge で `az login --tenant` し、ログイン後の `az account show`
+  で tenant / subscription を読み戻してから write を開始する。
+- cross-tenant は暗黙 fallback ではなく別設計として扱い、対象データ・API・Managed Identity・同意範囲を再承認する。
+
+この契約は azure-infra の `resolve_azure_target.py` に実装される。
+target を変えた後、既に起動している MCP / 長時間プロセスは別の資格情報キャッシュを保持する可能性があるため再起動する。
+
 #### FlowAgent MCP（Node.js プロセス）は Python の auth_helper.py を直接使えない・独自の多層キャッシュを持つ（★ 2026-07 検証済み）
 
 **症状**: `az account set` で対象テナント（テナント A）に切り替え、`az account show` でも

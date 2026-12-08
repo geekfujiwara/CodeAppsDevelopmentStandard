@@ -32,6 +32,15 @@
 
 **対処**: Power Platform CLI のパブリック クライアントで取る。**恒久対策済み** — `create_connection.py` が常にこのクライアントを使う。
 
+同じ 403 でも token exchange の `missing connection ACL` は別問題。
+接続の `createdBy` と現在の Power Platform / API Hub token のユーザー・client を照合する。
+Azure CLI client の API Hub token、PAC client の API Hub token、Python `auth_helper.py` の
+Power Platform token、Player の runtime token を相互に流用しない。
+connected connection を管理者が見えても利用者の ACL があるとは限らない。
+共有 / role 変更で押し通さず、対象 connection owner の本人同意から作り直す。
+**恒久対策済み** — `create_connection.py invoke` は Power Platform と API Hub の両方を
+Power Platform CLI client ID で取得し、owner の connection で `Connected` を確認してから呼ぶ。
+
 ## 5. 同意画面に「MCP サーバーへのアクセス」と出る
 
 **原因**: mcp-server の `configure_entra_api.py` がスコープの表示名を固定していた。

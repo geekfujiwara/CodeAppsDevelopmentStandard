@@ -508,23 +508,35 @@ src/<agent-name>-agent/
 # 1. UAMI + Azure Bot(Teams チャネル) + App Service を作成し .env に書き戻す
 python scripts/provision_selfhost.py --write .env
 
-# 2. ブループリント用シークレットを App Service のアプリ設定へ注入（ファイルには書かない）
+# 2. target tenant / subscription を read-back して Azure CLI を揃える
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\resolve_azure_target.py `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID --authenticate --select
+
+# 3. prebuilt ZIP を plan → apply で配備（timeout / 502 後の自動再送なし）
+Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
+dotnet publish -c Release -o .\publish
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py plan `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID `
+  --resource-group $env:AZURE_RESOURCE_GROUP `
+  --app-name $env:AGENT_WEBAPP_NAME `
+  --zip .\publish.zip --health-path / --health-status 200 `
+  --protected-path /api/messages --protected-method POST --protected-status 401 `
+  --out .mcp\agent-webapp-deploy-plan.json
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py apply `
+  --plan .mcp\agent-webapp-deploy-plan.json --expected-hash <PLAN_HASH>
+
+# 4. ブループリント用シークレットを App Service のアプリ設定へ注入（ファイルには書かない）
 $sec = az ad app credential reset --id $env:A365_AGENT_BLUEPRINT_ID --append `
          --display-name "$env:AGENT_NAME-agent" --years 1 --query password -o tsv
 az webapp config appsettings set -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
   --settings "Connections__ServiceConnection__Settings__ClientSecret=$sec"
 Remove-Variable sec
 
-# 3. デプロイ（発行前に publish フォルダを必ず削除する）
-Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
-dotnet publish -c Release -o .\publish
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
-az webapp deploy -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
-  --src-path .\publish.zip --type zip --track-status false --timeout 600000
-az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
-
-# 4. ブループリントにエンドポイントを登録（Step 4 と同じカレントディレクトリで実行）
+# 5. ブループリントにエンドポイントを登録（Step 4 と同じカレントディレクトリで実行）
 a365 setup blueprint -n <agent-name> --endpoint-only --messaging-endpoint $env:AGENT_MESSAGING_ENDPOINT
 ```
 

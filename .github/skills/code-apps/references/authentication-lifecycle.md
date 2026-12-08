@@ -60,6 +60,12 @@ CLIの保存済みアカウントを照合し、通常は `--non-interactive` �
 CLIのpush正常終了、配信後の接続同意、UI CRUDは別々に記録する。
 CIは対話を禁止し、CI専用認証を構成する。ローカルの対話許可をCIに持ち込まない。
 
+同じ connector でも、接続所有者、connection reference の作成主体、npm `pa`、Power Apps Player の資格情報は
+別々に照合する。`Connected` だけで共有や owner 権限を仮定しない。
+`missing connection ACL` は別 account / client ID の token でその connection を開こうとしている可能性が高い。
+connection の `createdBy` と対象利用者、token の audience / client、Player の data consent を読み、
+一致しなければ connection を作り直すか本人 account へ切り替える。管理者共有や ACL の強制上書きで回避しない。
+
 ## Step 4: 追加認証を通常運用として扱う
 
 アクセストークン・更新トークンの寿命とサインイン頻度はEntraが決定する。
@@ -67,6 +73,10 @@ CIは対話を禁止し、CI専用認証を構成する。ローカルの対話�
 原因を条件付きアクセスと断定せず、再認証不要や無期限キャッシュを保証しない。
 403・429・通信障害・不明なタイムアウトは認証復旧の対象ではない。
 キャッシュを削除せず、実行結果が不明な書き込みは状態を確認するまで再試行しない。
+
+Power Platform と Azure の target tenant を切り替えた後は、アカウントだけでなく
+`AZURE_TENANT_ID` / `AZURE_SUBSCRIPTION_ID` と active Azure account も再照合する。
+別 tenant の subscription へ誤って作成しないよう、azure-infra の `resolve_azure_target.py` を先に通す。
 
 ## 公式仕様の確認
 

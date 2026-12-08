@@ -13,6 +13,10 @@ Power Apps Player / Code App
 
 ## Step 1: 適用範囲を確認する
 
+- **対象 Power Platform tenant と Azure subscription を先に解決する**。
+  同じ業務環境では `TENANT_ID` と Azure subscription の `tenantId` を一致させるのを既定とし、
+  cross-tenant は明示承認した別設計に限定する。具体的な cache-first / default Edge / subscription ID
+  の決め方は [同一テナント Azure target と App Service 配備](azure-target-and-deploy.md)を使う。
 - 既に利用者が閲覧できる入力だけで提案・要約などの単発 JSON 応答を生成する場合に検討する。
   標準の Prompt Agent が対象。Hosted Agent、M365 / Teams 公開、Agent Template / Autopilot は別経路。
 - API の Public 公開と App Service → Foundry の公開エンドポイント送信が組織ポリシー・データ分類で許可されるなら、
@@ -82,6 +86,8 @@ Power Apps Player / Code App
   提案の保存や送信はアプリの確認操作に分離する。
 - 承認済みの IaC / デプロイ ID を再利用し、[App Service の Entra 認証による配備][app-service-deploy]で配備する。
   配備のために SCM の基本認証を有効化しない。配備後に HTTPS 設定、Managed Identity と保護ルートを読み戻す。
+  App Service ZIP は `deploy_app_service_zip.py` の plan → apply → resume を使い、CLI の 502 / timeout 後に
+  同じ ZIP を無条件で再送しない。Node 等は lock file から事前に build 済み artifact を作る。
 
 ## Step 4: 最初から最終設定でコネクタを公開する
 
@@ -120,6 +126,9 @@ Power Apps Player / Code App
   既に正しい参照があれば再作成しない。Dataverse 自体の接続参照とは分ける。
 - 自動化しても本人のサインイン・MFA・同意は代理しない。[統合ブラウザー方針](../../standard/references/browser-automation.md)に従い、
   利用者の Edge プロファイルを確認してから操作する。接続が `Connected` でも Test の成功までは Code Apps へ組み込まない。
+- connection owner、Dataverse connection reference の作成主体、Code Apps の `pa` account、Player の実利用者を
+  それぞれ読み戻す。`missing connection ACL` のときは管理者共有や owner 変更で隠さず、
+  同じ接続所有者・client ID・API Hub token で再計画する。
 
 ## Step 6: 手動作成した参照を検証し Code Apps へ組み込む
 
