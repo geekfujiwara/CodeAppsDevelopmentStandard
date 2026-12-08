@@ -56,6 +56,21 @@
   - 対処: 実際に MFA を完了する。`scripts/ensure_az_mfa.ps1` はトークンの `amr` を判定し、
     MFA 済みならキャッシュ再利用、未 MFA のときのみ claims-challenge で MFA を要求する。
 
+- **Power Platform の対象 tenant と Azure CLI の active tenant が違う**
+  - 症状: `az account show` は成功するが、App Service / Foundry / Entra app が別 tenant の subscription に作成される。
+  - 原因: Azure CLI の cache はプロジェクトの `.env` と自動同期せず、前回の既定 subscription が残っている。
+  - 対処: [Azure target と配備](azure-target-and-deploy.md) の
+    `resolve_azure_target.py --tenant-id <TENANT_ID> --subscription-id <SUBSCRIPTION_ID>` で read-only 確認する。
+    同じ tenant に複数 subscription があれば ID を必須にし、cross-tenant fallback はしない。
+  - target tenant が cache に無い場合だけ `--authenticate` を付ける。Windows は WAM を一時無効化して
+    OS 既定の Edge を開き、終了時に元の CLI 設定を復元する。
+
+- **Azure CLI の browser / webview login が起動しない**
+  - 症状: `Failed to start webview` / `Status_Unexpected`。
+  - 対処: 手作業で config を変更しっぱなしにせず、
+    `resolve_azure_target.py --authenticate` を使う。script が `core.enable_broker_on_windows=false`
+    を一時設定し、default Edge login の後に元の値へ戻す。
+
 ## デプロイ (Functions Flex Consumption)
 
 - **アプリ設定の日本語（JSON の表示名など）が化ける・`az functionapp config appsettings set` が引用符やカンマで壊す**
@@ -91,6 +106,20 @@
   - 大容量 POST が企業プロキシで切られる。**CI(GitHub Actions 等)からデプロイ**する。
     Functions の publish エンドポイントは公開のため runner から到達できる（storage には触れない）。
 
+- **`az webapp deploy` が 502 / timeout / CLI 切断を返す**
+  - 症状: deploy command は失敗したが、Kudu は deployment を受理して後で完了する。
+  - 原因: クライアント応答と App Service の deployment lifecycle が一致しない。
+  - 対処: 同じ ZIP をすぐ再送しない。`deploy_app_service_zip.py` が保存した state と
+    deployment history から直前より新しい deployment ID を探し、`resume` で completion / health を確認する。
+  - 新しい deployment ID が 1 件も無い場合は `ambiguous` として止める。受理の有無を確認できた後だけ、
+    明示的な plan の再作成と hash 承認で再試行する。
+
+- **remote Oryx build で `tsc: not found` / `npm install` が長時間停止する**
+  - 原因: `NODE_ENV=production` などで devDependencies が省かれ、Kudu の remote build が前提と違う。
+  - 対処: build / test / lock file に基づく production dependency 同梱を CI / ローカルで済ませ、
+    prebuilt ZIP を配備する。Oryx を使わない場合は `SCM_DO_BUILD_DURING_DEPLOYMENT=false` /
+    `ENABLE_ORYX_BUILD=false` と read-back する。secret / `.env` を ZIP に含めない。
+
 ## Code Apps × Foundry Agent
 
 | 症状 | 切り分けと対処 |
@@ -99,6 +128,7 @@
 | コネクタから `Connected` は読めるが、直接の実行テストが `Bad authorization header scheme` | コネクタ ランタイムのトークン交換で拒否されている。Broker の JWT 検証や Foundry の RBAC に到達した証拠ではない。PAC トークンや SDK 内部の認証ヘッダーを転用せず、ライセンスと本人接続を整え、生成アクションを実 Player から呼ぶ。 |
 | 接続は `Connected` だが Player はサインイン・同意・ライセンス表示で停止 | 配備成功とは分けて記録する。対象利用者の条件を解消後、合成データで応答まで再検証する。サインイン遷移だけではライセンス拒否と断定しない。 |
 | Broker から Foundry が `401` / `403` | 呼び先が Classic か現行の Responses API かを区別し、App Service の送信 ID、プロジェクト/エージェント、必要なデータプレーン ロールのスコープと反映を確認する。保持する本人トークンの流用、管理者ロール・API キーへの切り替えはしない。 |
+| Broker / connector / Player のうち 1 つだけが `403 missing connection ACL` | 接続所有者本人と、呼出し token の client / owner を照合する。Power Platform connectivity token、Dataverse token、API Hub runtime token、Player の connection consent は別キャッシュ。接続共有や管理者昇格で回避せず、所有者の connection で plan を作り直す。 |
 
 OBO の委任同意 (`AADSTS65001`) と npm CLI の接続一覧欠落/`403` は、
 [カスタム コネクタのトラブルシュート](../../custom-connector/references/troubleshooting.md)で切り分ける。

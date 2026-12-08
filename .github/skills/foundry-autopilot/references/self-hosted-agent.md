@@ -153,19 +153,33 @@ Remove-Variable sec
 ### 5. デプロイする
 
 ```powershell
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\resolve_azure_target.py `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID --authenticate --select
+
 Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
 dotnet publish -c Release -o .\publish
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
-az webapp deploy -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
-  --src-path .\publish.zip --type zip --track-status false --timeout 600000
-az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
+
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py plan `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID `
+  --resource-group $env:AZURE_RESOURCE_GROUP `
+  --app-name $env:AGENT_WEBAPP_NAME `
+  --zip .\publish.zip --health-path / --health-status 200 `
+  --protected-path /api/messages --protected-method POST --protected-status 401 `
+  --out .mcp\agent-webapp-deploy-plan.json
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py apply `
+  --plan .mcp\agent-webapp-deploy-plan.json --expected-hash <PLAN_HASH>
 ```
 
-`--track-status false` は必須（付けないとハングする）。デプロイ後は必ず restart。
+target tenant / subscription の read-back と ZIP SHA-256 plan を先に作る。`az webapp deploy` が
+502 / timeout を返しても同じ ZIP を無条件に再送しない。state の deployment ID を
+`deploy_app_service_zip.py resume` で追い、health と未認証 `/api/messages` の `401` を確かめる。
 既存の `publish` フォルダに重ねて発行すると `MSB3021 ... Access denied` で失敗するのに
 処理は先へ進み、**古い zip をデプロイしてしまう**。発行前の削除を省略しない。
-`az webapp deploy` の 502 は Kudu の一過性エラーで、同じ zip のリトライで通る。
+Kudu の 502 は一過性に見えても、実際には deployment が既に受理済みの場合がある。
 詳細は [agent-brain.md](agent-brain.md) §4。
 
 ### 6. インスタンス SP に同意を付与する（最後の関門）

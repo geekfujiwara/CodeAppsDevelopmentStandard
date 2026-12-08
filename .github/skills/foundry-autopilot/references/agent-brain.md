@@ -185,32 +185,37 @@ List<ChatMessage> messages =
 
 ```powershell
 Set-Location <agent-app-dir>
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\resolve_azure_target.py `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID --authenticate --select
+
 Remove-Item .\publish -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item .\publish.zip -Force -ErrorAction SilentlyContinue
 
 dotnet publish -c Release -o .\publish
-
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD\publish", "$PWD\publish.zip")
 
-for ($i = 1; $i -le 3; $i++) {
-  $r = az webapp deploy -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME `
-        --src-path .\publish.zip --type zip --track-status false --timeout 900000 2>&1
-  if ($r -notmatch "ERROR") { break }
-  Start-Sleep -Seconds 20
-}
-az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py plan `
+  --tenant-id $env:AZURE_TENANT_ID `
+  --subscription-id $env:AZURE_SUBSCRIPTION_ID `
+  --resource-group $env:AZURE_RESOURCE_GROUP `
+  --app-name $env:AGENT_WEBAPP_NAME `
+  --zip .\publish.zip --health-path / --health-status 200 `
+  --protected-path /api/messages --protected-method POST --protected-status 401 `
+  --out .mcp\agent-webapp-deploy-plan.json
+python <STANDARD_REPO>\.github\skills\azure-infra\scripts\deploy_app_service_zip.py apply `
+  --plan .mcp\agent-webapp-deploy-plan.json --expected-hash <PLAN_HASH>
 ```
 
 | 症状 | 原因 | 対処 |
 |---|---|---|
 | `MSB3021 ... publish\publish\*.deps.json ... Access denied` | 既存の `publish` フォルダに重ねて発行した | 発行前に `publish` を削除する。**これを見落とすと古い zip をデプロイしてしまい、変更が反映されていないように見える** |
 | zip が Linux 上で展開できない | `Compress-Archive` のパス区切り | `[System.IO.Compression.ZipFile]::CreateFromDirectory()` を使う |
-| `az webapp deploy` が 502 | Kudu 側の一過性エラー | 同じ zip でリトライすれば通る |
+| `az webapp deploy` が 502 / timeout | Kudu が deployment を受理済みか不明 | deployment history を読み、new ID があれば `resume`。見つからなければ ambiguous で停止し、自動再送しない |
 
 成功判定:
 
-- デプロイ応答 JSON の **`"status": 4`**
+- deployment history の `complete=true` / success status と、スクリプトの **`"status": "ok"`**
 - 再起動後、ROOT が `Microsoft Agents SDK: <AppName>, version ...` を **200** で返す
 - `az webapp log tail` を流したまま Teams で話しかけ、**エコーではなく自然言語**が返る
 
@@ -218,7 +223,7 @@ az webapp restart -g $env:AZURE_RESOURCE_GROUP -n $env:AGENT_WEBAPP_NAME
 
 B1 プランはデプロイ スロット非対応。
 **動作確認できた `publish.zip` とアプリ設定一覧を別フォルダに退避しておき、
-問題が起きたらその zip を再デプロイする**のが唯一の戻し手段。
+問題が起きたらその zip を新しい plan で安全に再デプロイする**のが戻し手段。
 
 ```powershell
 $kg = "..\_known-good-$(Get-Date -Format yyyyMMdd)"

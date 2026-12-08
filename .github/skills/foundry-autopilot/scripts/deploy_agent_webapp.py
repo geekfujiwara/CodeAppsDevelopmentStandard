@@ -23,8 +23,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,7 +34,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REQUIRED_ENV = ("AGENT_NAME", "AZURE_RESOURCE_GROUP")
+REQUIRED_ENV = (
+    "AGENT_NAME",
+    "AZURE_RESOURCE_GROUP",
+    "AZURE_TENANT_ID",
+    "AZURE_SUBSCRIPTION_ID",
+)
+SKILLS_DIR = Path(__file__).resolve().parents[2]
+AZURE_TARGET_SCRIPT = SKILLS_DIR / "azure-infra" / "scripts" / "resolve_azure_target.py"
+APP_SERVICE_DEPLOY_SCRIPT = SKILLS_DIR / "azure-infra" / "scripts" / "deploy_app_service_zip.py"
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -147,7 +157,141 @@ def scrub_appsettings(cwd: Path) -> None:
         print(f"  scrubbed appsettings.json (secrets removed: {removed}, token validation restored: {restored})")
 
 
-def publish_and_deploy(target: Path, resource_group: str, app_name: str) -> None:
+def resolve_azure_target(env: dict[str, str], target: Path) -> None:
+    print("  resolve Azure tenant/subscription")
+    _run(
+        [
+            sys.executable,
+            str(AZURE_TARGET_SCRIPT),
+            "--tenant-id",
+            env["AZURE_TENANT_ID"],
+            "--subscription-id",
+            env["AZURE_SUBSCRIPTION_ID"],
+            "--authenticate",
+            "--select",
+        ],
+        target,
+    )
+
+
+def deploy_prebuilt_zip(
+    target: Path,
+    env: dict[str, str],
+    resource_group: str,
+    app_name: str,
+    zip_path: Path,
+) -> None:
+    state_dir = target / ".mcp"
+    digest_hash = hashlib.sha256()
+    with zip_path.open("rb") as artifact:
+        for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+            digest_hash.update(chunk)
+    digest = digest_hash.hexdigest()
+    plan_path = state_dir / f"agent-webapp-deploy-{digest[:12]}.plan.json"
+    command = [
+        sys.executable,
+        str(APP_SERVICE_DEPLOY_SCRIPT),
+        "plan",
+        "--tenant-id",
+        env["AZURE_TENANT_ID"],
+        "--subscription-id",
+        env["AZURE_SUBSCRIPTION_ID"],
+        "--resource-group",
+        resource_group,
+        "--app-name",
+        app_name,
+        "--zip",
+        str(zip_path),
+        "--health-path",
+        "/",
+        "--health-status",
+        "200",
+        "--protected-path",
+        "/api/messages",
+        "--protected-method",
+        "POST",
+        "--protected-status",
+        "401",
+        "--out",
+        str(plan_path),
+    ]
+    planned = _run(command, target, capture=True)
+    match = re.search(r"^PLAN_HASH=([0-9a-f]{64})\s*$", planned.stdout, re.MULTILINE)
+    if not match:
+        raise SystemExit("App Service deploy plan did not return PLAN_HASH.")
+    _run(
+        [
+            sys.executable,
+            str(APP_SERVICE_DEPLOY_SCRIPT),
+            "apply",
+            "--plan",
+            str(plan_path),
+            "--expected-hash",
+            match.group(1),
+            "--timeout",
+            "900",
+        ],
+        target,
+    )
+
+
+def resume_incomplete_deployment(target: Path) -> bool:
+    state_dir = target / ".mcp"
+    incomplete: list[tuple[Path, dict, dict]] = []
+    for plan_path in sorted(state_dir.glob("agent-webapp-deploy-*.plan.json")):
+        state_path = plan_path.with_suffix(plan_path.suffix + ".state.json")
+        if not state_path.is_file():
+            continue
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise SystemExit(
+                f"Cannot inspect App Service deployment state for {plan_path}; "
+                "no new ZIP was submitted. Repair or explicitly archive the state files."
+            ) from error
+        if state.get("phase") not in {"completed", "failed"}:
+            incomplete.append((plan_path, plan, state))
+    if not incomplete:
+        return False
+    if len(incomplete) != 1:
+        raise SystemExit(
+            "Multiple unfinished App Service deployments exist. Inspect .mcp state files; "
+            "no new ZIP or retry was sent."
+        )
+    plan_path, plan, state = incomplete[0]
+    print(
+        f"  resuming App Service deployment {state.get('deploymentId') or '<awaiting read-back>'}"
+    )
+    _run(
+        [
+            sys.executable,
+            str(APP_SERVICE_DEPLOY_SCRIPT),
+            "resume",
+            "--plan",
+            str(plan_path),
+            "--expected-hash",
+            str(plan["planHash"]),
+            "--timeout",
+            "900",
+        ],
+        target,
+    )
+    return True
+
+
+def publish_and_deploy(
+    target: Path,
+    resource_group: str,
+    app_name: str,
+    env: dict[str, str],
+) -> None:
+    if resume_incomplete_deployment(target):
+        verify_deployed_prompt(target, app_name)
+        print(f"  az webapp restart -> {app_name}")
+        _run(["az", "webapp", "restart", "-g", resource_group, "-n", app_name], target)
+        return
+
     publish_dir = target / "publish"
     if publish_dir.exists():
         shutil.rmtree(publish_dir)
@@ -163,11 +307,8 @@ def publish_and_deploy(target: Path, resource_group: str, app_name: str) -> None
     print(f"  zipping {publish_dir} -> {zip_path}")
     shutil.make_archive(str(publish_dir), "zip", root_dir=str(publish_dir))
 
-    print(f"  az webapp deploy -> {app_name}")
-    _run([
-        "az", "webapp", "deploy", "-g", resource_group, "-n", app_name,
-        "--src-path", str(zip_path), "--type", "zip", "--track-status", "false", "--timeout", "600000",
-    ], target)
+    print(f"  safe App Service plan/apply -> {app_name}")
+    deploy_prebuilt_zip(target, env, resource_group, app_name, zip_path)
     verify_deployed_prompt(target, app_name)
     print(f"  az webapp restart -> {app_name}")
     _run(["az", "webapp", "restart", "-g", resource_group, "-n", app_name], target)
@@ -176,10 +317,9 @@ def publish_and_deploy(target: Path, resource_group: str, app_name: str) -> None
 def verify_deployed_prompt(target: Path, app_name: str) -> None:
     """Reads the deployed system prompt back and compares its size with the local one.
 
-    ``az webapp deploy`` can return a 502 from the deployment endpoint while leaving the previous
-    content in place. The command looks like it worked, the site keeps answering, and the agent
-    quietly runs yesterday's prompt. Kudu accepts the same ARM bearer token the CLI already has,
-    so one read-back turns that into a visible warning.
+    A deployment endpoint can fail after Kudu accepted a ZIP or before it did. The generic deploy
+    helper resolves that outcome from deployment history; this additional read-back catches stale
+    application content without treating ``az webapp deploy`` exit status as sufficient proof.
     """
     local = target / "prompts" / "system.md"
     if not local.is_file():
@@ -201,12 +341,15 @@ def verify_deployed_prompt(target: Path, app_name: str) -> None:
         with urllib.request.urlopen(request, timeout=120) as response:
             deployed = int(json.loads(response.read().decode("utf-8")).get("Output", "0").strip())
     except (urllib.error.URLError, ValueError, KeyError) as error:
-        print(f"  WARNING: could not read the deployed prompt back ({error}); verify manually")
-        return
+        raise SystemExit(
+            "Could not read the deployed prompt back; deployment is not verified. "
+            f"Resolve the read-back error before completion ({error})."
+        ) from error
     if deployed != expected:
         raise SystemExit(
             f"Deployment did not take: prompts/system.md is {deployed} bytes on {app_name} but "
-            f"{expected} bytes locally. Re-run the deploy before restarting."
+            f"{expected} bytes locally. Resume/read back the deployment; create a new approved "
+            "plan only after confirming that the previous upload was not accepted."
         )
     print(f"  read-back OK: prompts/system.md {deployed} bytes")
 
@@ -262,6 +405,7 @@ def main() -> int:
     endpoint = env.get("AGENT_MESSAGING_ENDPOINT") or f"https://{app_name}.azurewebsites.net/api/messages"
 
     print("[1/4] agent identity blueprint")
+    resolve_azure_target(env, target)
     blueprint_id = ensure_blueprint(agent_name, target)
     if env.get("A365_AGENT_BLUEPRINT_ID") != blueprint_id:
         update_env(env_path, {"A365_AGENT_BLUEPRINT_ID": blueprint_id})
@@ -270,7 +414,7 @@ def main() -> int:
     )
 
     print("[2/4] publish + deploy")
-    publish_and_deploy(target, resource_group, app_name)
+    publish_and_deploy(target, resource_group, app_name, env)
 
     print("[3/4] rotate blueprint client secret")
     rotate_and_inject_secret(resource_group, app_name, blueprint_id, agent_name, target)

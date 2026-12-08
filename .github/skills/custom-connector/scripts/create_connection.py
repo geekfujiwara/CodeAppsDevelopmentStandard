@@ -281,7 +281,11 @@ def connector_properties(environment: str, connector: str) -> dict:
 
     res = requests.get(
         f"https://api.powerapps.com/providers/Microsoft.PowerApps/apis/{connector}?api-version=2016-11-01&$filter=environment eq '{environment}'",
-        headers={"Authorization": f"Bearer {get_token('https://service.powerapps.com/.default')}"},
+        headers={
+            "Authorization": (
+                f"Bearer {get_token('https://service.powerapps.com/.default', client_id=PAC_CLIENT_ID)}"
+            )
+        },
         timeout=60,
     )
     if res.status_code >= 400:
@@ -491,7 +495,12 @@ def cmd_invoke(args) -> int:
             res = requests.request(
                 args.method,
                 url,
-                headers={"Authorization": f"Bearer {get_token('https://apihub.azure.com/.default')}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": (
+                        f"Bearer {get_token('https://apihub.azure.com/.default', client_id=PAC_CLIENT_ID)}"
+                    ),
+                    "Content-Type": "application/json",
+                },
                 data=args.body.encode("utf-8") if args.body else None,
                 timeout=120,
             )

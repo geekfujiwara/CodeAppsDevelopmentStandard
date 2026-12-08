@@ -14,7 +14,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPTS = SKILL / "scripts"
@@ -123,6 +123,55 @@ class ConnectionStatusTest(unittest.TestCase):
         before = [self._conn("old", "Connected")]
         after = before + [self._conn("pending", "Error"), self._conn("new", "Connected")]
         self.assertEqual([c["name"] for c in cc.new_connected(before, after)], ["new"])
+
+
+class InvokeTest(unittest.TestCase):
+    def test_connector_lookup_uses_pac_client(self):
+        response = Mock(status_code=200)
+        response.json.return_value = {"properties": {"runtimeUrls": []}}
+        import auth_helper
+        with (
+            patch.object(auth_helper, "get_token", return_value="token") as get_token,
+            patch("requests.get", return_value=response),
+        ):
+            cc.connector_properties(ENV, PLAN["connector"])
+        get_token.assert_called_once_with(
+            "https://service.powerapps.com/.default",
+            client_id=cc.PAC_CLIENT_ID,
+        )
+
+    def test_runtime_uses_pac_client_for_api_hub_token(self):
+        connection = {
+            "name": PLAN["connectionName"],
+            "properties": {"statuses": [{"status": "Connected"}]},
+        }
+        response = Mock(status_code=200, content=b"{}")
+        response.json.return_value = {}
+        args = SimpleNamespace(
+            environment=ENV,
+            connector=PLAN["connector"],
+            connection_name=PLAN["connectionName"],
+            path="/proposals",
+            method="POST",
+            body="{}",
+        )
+        import auth_helper
+        with (
+            patch.object(cc, "list_connections", return_value=[connection]),
+            patch.object(
+                cc,
+                "connector_properties",
+                return_value={"runtimeUrls": ["https://runtime.example.invalid/apis/example"]},
+            ),
+            patch.object(auth_helper, "get_token", return_value="token") as get_token,
+            patch("requests.request", return_value=response),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cc.cmd_invoke(args), 0)
+        get_token.assert_called_once_with(
+            "https://apihub.azure.com/.default",
+            client_id=cc.PAC_CLIENT_ID,
+        )
 
 
 class DeployConnectorTest(unittest.TestCase):

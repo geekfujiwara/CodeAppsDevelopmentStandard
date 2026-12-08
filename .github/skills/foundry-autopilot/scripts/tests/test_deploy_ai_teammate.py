@@ -18,12 +18,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "deploy_ai_teammate.py"
+WEBAPP_SCRIPT_PATH = SCRIPT_PATH.parent / "deploy_agent_webapp.py"
 
 _spec = importlib.util.spec_from_file_location("deploy_ai_teammate", SCRIPT_PATH)
 deploy_ai_teammate = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = deploy_ai_teammate
 assert _spec.loader is not None
 _spec.loader.exec_module(deploy_ai_teammate)
+_webapp_spec = importlib.util.spec_from_file_location("deploy_agent_webapp", WEBAPP_SCRIPT_PATH)
+deploy_agent_webapp = importlib.util.module_from_spec(_webapp_spec)
+assert _webapp_spec.loader is not None
+_webapp_spec.loader.exec_module(deploy_agent_webapp)
 
 FAKE_ENV = {
     "AGENT_NAME": "sample-colleague",
@@ -185,6 +190,13 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn("shell=True", webapp_source)
         self.assertNotIn("shell=(", deploy_source)
         self.assertNotIn("shell=(", webapp_source)
+        self.assertIn("resolve_azure_target.py", webapp_source)
+        self.assertIn('"--authenticate"', webapp_source)
+        self.assertIn("deploy_app_service_zip.py", webapp_source)
+        self.assertNotIn("--track-status", webapp_source)
+        self.assertIn('"resume"', webapp_source)
+        self.assertNotIn("for ($i = 1", webapp_source)
+        self.assertNotIn("WARNING: could not read the deployed prompt back", webapp_source)
 
     def test_redact_output_scrubs_secret_values(self) -> None:
         env = {"A365_CLIENT_SECRET": "sup3rSecretValue123"}
@@ -195,6 +207,22 @@ class RedactionTests(unittest.TestCase):
         env = {"AGENT_NAME": "sample-colleague"}
         text = "agent name is sample-colleague"
         self.assertEqual(text, deploy_ai_teammate.redact_output(text, env))
+
+
+class DeployStateTests(unittest.TestCase):
+    def test_unreadable_resume_state_blocks_new_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            state_dir = target / ".mcp"
+            state_dir.mkdir()
+            (state_dir / "agent-webapp-deploy-deadbeef.plan.json").write_text(
+                json.dumps({"planHash": "approved"}), encoding="utf-8"
+            )
+            (state_dir / "agent-webapp-deploy-deadbeef.plan.json.state.json").write_text(
+                "{", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(SystemExit, "no new ZIP"):
+                deploy_agent_webapp.resume_incomplete_deployment(target)
 
 
 class EvaluationAppEnvGenerationTests(unittest.TestCase):

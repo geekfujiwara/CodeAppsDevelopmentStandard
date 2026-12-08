@@ -42,12 +42,13 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 
 | # | 確認対象 | 構築に必要な条件 |
 |---|---|---|
-| 1 | 対象 subscription、resource group、region | 実装先と作成 / 削除の承認範囲が確定している。予算未確定は停止理由にしない |
-| 2 | リソース作成と RBAC 割り当ての担当者は誰か | リソース作成は対象 scope の `Contributor` 相当、role assignment は `Role Based Access Control Administrator` / `User Access Administrator` / `Owner` の担当者を記録している |
-| 3 | 適用される Azure Policy と Conditional Access は何か | public network、shared key、allowed regions / SKUs、private endpoint、MFA の制約を確認している |
-| 4 | ネットワーク変更の担当者は誰か | VNet、subnet、Private DNS、private endpoint に必要な権限と既存ネットワーク所有者の承認がある |
-| 5 | デプロイ経路とシークレット管理は何か | Managed Identity / workload identity、Key Vault、CI runner のネットワーク到達性を確定している |
-| 6 | 検証とクリーンアップを誰が行うか | security test、cost確認、削除期限、保持対象を記録している |
+| 1 | Azure と Power Platform の tenant 一致 | `TENANT_ID` と Azure subscription の `tenantId` が一致し、同じ tenant 内の subscription を ID で一意に選択した。cross-tenant は別設計として明示承認した場合だけ |
+| 2 | 対象 subscription、resource group、region | 実装先と作成 / 削除の承認範囲が確定している。予算未確定は停止理由にしない |
+| 3 | リソース作成と RBAC 割り当ての担当者は誰か | リソース作成は対象 scope の `Contributor` 相当、role assignment は `Role Based Access Control Administrator` / `User Access Administrator` / `Owner` の担当者を記録している |
+| 4 | 適用される Azure Policy と Conditional Access は何か | public network、shared key、allowed regions / SKUs、private endpoint、MFA の制約を確認している |
+| 5 | ネットワーク変更の担当者は誰か | VNet、subnet、Private DNS、private endpoint に必要な権限と既存ネットワーク所有者の承認がある |
+| 6 | デプロイ経路とシークレット管理は何か | Managed Identity / workload identity、Key Vault、CI runner のネットワーク到達性を確定している |
+| 7 | 検証とクリーンアップは誰が行うか | security test、cost確認、削除期限、保持対象を記録している |
 
 広い `Owner` を既定にせず、リソース作成と role assignment を分離する。
 明示された予算上限・課金禁止、組織の支出制限・ライセンス条件は遵守し、超過する操作だけを止める。
@@ -63,6 +64,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 | Code Apps × Foundry Prompt Agent | API の Public 公開が禁止されていなければ、Entra ID 認証で保護した Public API を既定とする。追加のセキュリティ制御は要件に応じて選択可能 | [references/foundry-agent-code-apps.md](references/foundry-agent-code-apps.md) |
 | MCP Server（Azure Functions） | 社内データを Copilot Studio エージェントへ公開する自前 MCP Server | [mcp-server スキル](../mcp-server/SKILL.md) |
 | 短期トークン発行（トークン ブローカー） | ブラウザから Azure サービスへ直結する（WebSocket 等）ための短期トークンを、Managed Identity で発行してカスタム コネクタ経由で渡す | [references/token-broker.md](references/token-broker.md) |
+| Azure target / App Service 配備 | 同一 tenant の subscription 解決、既定 Edge ログイン、plan→apply→resume、安全な ZIP 配備 | [references/azure-target-and-deploy.md](references/azure-target-and-deploy.md) |
 
 > 新しいリファレンスは `references/<topic>.md` として追加し、この表と参考リンクに1行足す。
 
@@ -96,8 +98,12 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 
 ### Step 2: 事前確認で「Sure」にする
 1. [references/preflight-checklist.md](references/preflight-checklist.md) を上から確認する。
-2. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定する。API の Public 公開が禁止されていなければ、Entra ID 認証・認可で保護した Public API を既定とし、追加のセキュリティ制御は要件に応じて提案する。
-3. **公式仕様は Microsoft Learn MCP**（`microsoft_docs_search` / `microsoft_docs_fetch`）で裏取りし、推測を残さない。
+2. `TENANT_ID` / `AZURE_TENANT_ID` に対する Azure subscription を
+   [target 解決](references/azure-target-and-deploy.md)で一意に決める。`az account list --all` に
+   既存 cache があれば `--select` だけを使い、無い場合だけ `--authenticate` で既定 Edge を開く。
+   別 tenant の active subscription をそのまま使わず、複数 candidate は subscription ID を明示する。
+3. 特に **強制ポリシーの対象リソース型**（ストレージのみか、コンピュートも含むか）を確定する。API の Public 公開が禁止されていなければ、Entra ID 認証・認可で保護した Public API を既定とし、追加のセキュリティ制御は要件に応じて提案する。
+4. **公式仕様は Microsoft Learn MCP**（`microsoft_docs_search` / `microsoft_docs_fetch`）で裏取りし、推測を残さない。
 
 ### Step 3: MFA 認証済みセッションを確保する
 1. 組織が ARM 書込に MFA を要求する場合、`scripts/ensure_az_mfa.ps1` で MFA 済みトークンを確保する。
@@ -110,9 +116,13 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 4. Azure 上のトップレベル Web / SPA が自前で Entra 認証する場合は、[ブラウザ認証標準](references/browser-auth.md)と同梱テンプレートを使う。対話認証は **同一タブの `loginRedirect`** を既定とし、起動時に `initialize` → `handleRedirectPromise` の完了を待ってから保護 API / ルーターを開始する。API スコープの access token とサーバー側認可を維持する。ホスト認証を使う Code Apps、Easy Auth / BFF、埋め込みは同資料の適用範囲に従う。
 
 ### Step 5: アプリをデプロイする
-1. Functions の大容量デプロイは企業ネットワークでリセットされるため、CI からデプロイする（`scripts/deploy_functionapp.yml`）。App Service の中継 API は選定したリファレンスの配備方式に従う。
-2. 非公開ストレージのコンテンツ配信は、ブラウザ直アクセスではなく **API プロキシ（HTTP Range 対応）**を使う（詳細は各リファレンス）。
-3. 自前 MSAL SPA はデプロイ前に `node .github/skills/azure-infra/scripts/check_browser_auth.mjs --project <APP_DIR> --auth-file src/auth.ts --callback-file public/auth-callback.html` を実行する（既存アプリは入口ファイルを指定）。静的チェックの合格と実際のログイン成功は分けて記録する。
+1. Functions の大容量デプロイは企業ネットワークでリセットされるため、CI からデプロイする（`scripts/deploy_functionapp.yml`）。
+   App Service ZIP は build / dependency install を事前に済ませ、[安全な App Service 配備](references/azure-target-and-deploy.md)
+   の `plan → apply → resume` と `deploy_app_service_zip.py` を使う。
+2. `az webapp deploy` の `502` / timeout は状態不明として扱い、同じ ZIP を自動再送しない。
+   deployment history から新しい ID を read-back してそのまま resume し、見つからなければ停止する。
+3. 非公開ストレージのコンテンツ配信は、ブラウザ直アクセスではなく **API プロキシ（HTTP Range 対応）**を使う（詳細は各リファレンス）。
+4. 自前 MSAL SPA はデプロイ前に `node .github/skills/azure-infra/scripts/check_browser_auth.mjs --project <APP_DIR> --auth-file src/auth.ts --callback-file public/auth-callback.html` を実行する（既存アプリは入口ファイルを指定）。静的チェックの合格と実際のログイン成功は分けて記録する。
 
 ### Step 6: 検証する
 1. 未認証で保護エンドポイントが `401` を返す（配信・認証保護の確認）。
@@ -135,5 +145,6 @@ Azure 上で Web サイト/フロントを作る際、UI は**新規に定義せ
 - [Web / SPA のブラウザ認証標準](references/browser-auth.md)
 - [Microsoft Foundry エージェント開発](references/foundry-agent.md)
 - [事前確認チェックリスト](references/preflight-checklist.md)
+- [同一テナント Azure target と App Service 配備](references/azure-target-and-deploy.md)
 - [異常系・トラブルシュート](references/troubleshooting.md)
 - [パラメータ定義（.env.example）](references/.env.example)

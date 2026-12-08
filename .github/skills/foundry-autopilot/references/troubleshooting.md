@@ -387,7 +387,8 @@ $scope = ((@($Scopes | ForEach-Object { "$Resource/$_" })) + 'offline_access') -
 
 - `az bot create` は廃止済み API 版を使う。`az rest --method PUT` + `api-version=2022-09-15` を使う。
 - Teams チャネルの `acceptedTerms=True` は **PUT でのみ**保持される。
-- `az webapp deploy` は `--track-status false` を付ける。デプロイ後は `az webapp restart`。
+- `az webapp deploy` は azure-infra の `deploy_app_service_zip.py plan → apply → resume` で扱う。
+  CLI の 502 / timeout 後に同じ ZIP を loop で再送せず、deployment ID / health / 401 を read-back する。
 - `az rest --url` は `&` を含む URL で壊れる。`--uri` を使い `?` をバッククォートでエスケープする。
 - App Service のリージョン クォータ: eastus2 / japaneast / eastus が 0 だった。westus2 で作成できた。
 
