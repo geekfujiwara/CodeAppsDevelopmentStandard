@@ -25,6 +25,13 @@ from .schedules import (
     OP_TYPE, RUN_EVENT, TICK_TYPE, handle_op, post_run_event, run_due, scheduled_message,
     stop_own_session,
 )
+from .mail_invocations import (
+    CAPABILITY_TYPE,
+    MAIL_TYPES,
+    MailInvocationNotImplemented,
+    capabilities,
+    dispatch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,15 +90,35 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         except Exception:
             body = {}
         kind = body.get("type") if isinstance(body, dict) else None
-        if kind not in (TICK_TYPE, OP_TYPE):
+        if kind not in (TICK_TYPE, OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES):
             return json_response({"error": "unsupported type"}, status=400)
         agent = host.agent_instance
+        if agent is None:
+            return json_response({"error": "agent is not initialized"}, status=409)
+        if kind == CAPABILITY_TYPE:
+            return json_response(
+                capabilities(getattr(agent, "mail_invocation_handler", None))
+            )
+        if kind in MAIL_TYPES:
+            try:
+                result = await dispatch(
+                    getattr(agent, "mail_invocation_handler", None),
+                    kind,
+                    body,
+                )
+            except MailInvocationNotImplemented as error:
+                return json_response({"error": str(error)}, status=501)
+            except (TypeError, ValueError) as error:
+                logger.exception("Mail invocation rejected")
+                return json_response(
+                    {"error": type(error).__name__, "message": str(error)},
+                    status=422,
+                )
+            return json_response(result)
         if kind == OP_TYPE and (
-            agent is None or getattr(agent, "schedule_book", None) is None
+            getattr(agent, "schedule_book", None) is None
         ):
             return json_response({"error": "schedules are not enabled"}, status=409)
-        if kind == TICK_TYPE and agent is None:
-            return json_response({"error": "agent is not initialized"}, status=409)
         if (
             kind == TICK_TYPE
             and getattr(agent, "handle_schedule_tick", None) is None

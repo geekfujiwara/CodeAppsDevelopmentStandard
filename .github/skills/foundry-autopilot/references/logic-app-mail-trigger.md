@@ -1,0 +1,196 @@
+# Logic Apps mail trigger for Foundry-hosted agents
+
+Use this pattern when a mailbox event must invoke a hosted agent without a Teams chat turn.
+
+## Architecture
+
+```text
+Shared mailbox
+  -> Office 365 Outlook connector trigger
+  -> Logic Apps HTTP action (Managed Service Identity)
+  -> Foundry Hosted Agent /invocations
+  -> exact queued outbound operations
+  -> Office 365 Outlook shared-mailbox send action
+  -> Hosted Agent delivery callback
+```
+
+The agent owns classification, extraction, Dataverse registration, master matching, validation,
+human review and outbound reservation. Logic Apps owns mailbox transport only. Do not duplicate the
+mail parser or business policy in Workflow Definition Language.
+
+## Invocation contracts
+
+### Inbound
+
+```json
+{
+  "type": "trade_mail_event",
+  "mail": "<Office 365 Outlook trigger body>"
+}
+```
+
+The agent endpoint must:
+
+1. validate the raw event;
+2. register the message and attachments idempotently by message/hash;
+3. return `ignored` for a message without the configured business key;
+4. classify greeting/acknowledgement/no-request mail as `actionRequired=false`;
+5. process substantive mail with token-free tools that can register lines, validation, human support
+   and reservations;
+6. return exact queued outbound operations.
+
+The hosted-agent scaffold exposes this contract through `mail_invocations.py`. Attach a
+domain-specific handler to `agent.mail_invocation_handler` during initialization:
+
+```python
+class MailHandler:
+    async def handle_trade_mail_event(self, mail: dict) -> dict: ...
+
+    async def handle_trade_mail_delivery(self, delivery: dict) -> dict: ...
+```
+
+Attach the handler during construction, before `initialize()`, so the capability probe can inspect it.
+The handler owns validation and domain tools; the generic scaffold only authenticates and dispatches
+the request. `trade_mail_capabilities` must return `implemented=true`, contract
+`trade-mail-v1`, and both invocation types. The provisioner calls this non-mutating probe before any
+Azure write and refuses to create a workflow when the target is not ready.
+The probe uses a separate random session ID so an operator-authenticated session is never reused by
+the Logic App managed identity. Probe sessions suppress SkillSync, test and evaluation background
+workers and are stopped after the response.
+
+### Outbound
+
+Before the connector send:
+
+```json
+{
+  "type": "trade_mail_delivery",
+  "delivery": {
+    "operation_key": "trade-mail:<sha256>",
+    "outcome": "started",
+    "detail": "Exact operation claimed by Logic Apps"
+  }
+}
+```
+
+After a connector success:
+
+```json
+{
+  "type": "trade_mail_delivery",
+  "delivery": {
+    "operation_key": "trade-mail:<sha256>",
+    "outcome": "accepted",
+    "detail": "Shared-mailbox connector returned success"
+  }
+}
+```
+
+After a connector failure or timeout:
+
+```json
+{
+  "type": "trade_mail_delivery",
+  "delivery": {
+    "operation_key": "trade-mail:<sha256>",
+    "outcome": "failed",
+    "detail": "Outcome unknown; do not retry"
+  }
+}
+```
+
+The `started` callback changes queued to unknown/in progress before mail leaves. A connector failure,
+timeout or lost callback therefore cannot be retried by replaying the inbound event.
+
+## Outlook connection
+
+Use one Office 365 Outlook API connection and verify:
+
+- the connection status is `Connected`;
+- the connection owner has Full Access to the Shared Mailbox;
+- the mailbox is a real `SharedMailbox`, not an Office 365 group;
+- `folderId` is a real connector-resolved Inbox ID when the display name `Inbox` does not resolve;
+- permission replication is complete;
+- SendAs, FullAccess and connector consent are revalidated after a new grant.
+
+Mailbox permission propagation can take time. A trigger history with `ErrorFolderNotFound`,
+`Default folder Inbox not found`, or `Default folder Root not found` means transport access is not
+ready. Do not call the agent repeatedly and do not interpret the run as a business failure.
+
+## Safety
+
+- Logic Apps is a transport boundary, not an approval boundary.
+- Set the Outlook send action retry policy to `none`; a 504 can follow a successful send.
+- Set the stop variable directly from the Outlook send `Failed` / `TimedOut` branches, before and
+  independently of the delivery callback. Use sequential concurrency so later sends observe it
+  even when the callback itself fails.
+- Set the same stop variable when `Claim_exact_operation` fails or times out. A callback with an
+  unknown result must not allow the next queued send to proceed.
+- Send exactly the recipient, subject and body restored from the persisted operation.
+- Do not put bearer tokens, UPNs, mailbox addresses or tenant IDs in the workflow source.
+- Resolve all values from `.env` before deployment and keep the real values local.
+- Keep the Logic App system-assigned identity on the Foundry project scope with the least role that can
+  invoke the agent.
+- Set `MAIL_TRIGGER_ENABLED=true` before publishing a mail-only hosted agent. This enables the
+  Foundry `invocations` protocol independently of scheduled tasks.
+
+## Deployment
+
+The script uses the repository-wide `standard/scripts/auth_helper.py` cache for both ARM
+(`https://management.azure.com/.default`) and Foundry (`https://ai.azure.com/.default`). It does not
+spawn `az login` or select a separate active Azure CLI account.
+
+```powershell
+python scripts/provision_mail_trigger.py --env .env
+# Approve the hash only after reading the complete target and send plan.
+python scripts/provision_mail_trigger.py --env .env `
+  --expected-hash <PLAN_HASH> --execute `
+  --receipt .local/mail-trigger-prepare.json
+# The first execute creates the workflow Disabled and verifies RBAC read-back.
+python scripts/provision_mail_trigger.py --env .env `
+  --expected-hash <PLAN_HASH> --enable `
+  --receipt .local/mail-trigger-prepare.json `
+  --expected-receipt-hash <RECEIPT_HASH>
+```
+
+Read back:
+
+1. API connection `overallStatus=Connected`;
+2. prepare phase leaves the Logic App `state=Disabled`;
+3. prepare and enable both delete the approved production session while Disabled, so a replacement
+   managed identity cannot inherit an old caller-owned session during the approval gap;
+4. the prepare receipt binds the Disabled ARM ETag, exact managed identity and role assignment;
+5. enable phase rejects any drift and uses `If-Match` before changing to `state=Enabled`;
+6. trigger history status is `Skipped (Accepted)` when no new mail exists;
+7. a new test mail creates a workflow run;
+8. the agent request is an `invocations` call, not a Teams activity;
+9. the operation moves queued -> unknown/claimed -> executed, never queued -> queued retry;
+10. a failed or timed-out send stops later queued messages.
+
+The provisioner registers and waits for the `Microsoft.Logic` resource provider before its first
+workflow write. The provider is included in the approved plan hash.
+
+The approval hash covers the workflow definition, Logic App name, subscription, resource group,
+location, Outlook API connection, Foundry project scope, allowed invoker roles and agent endpoint.
+A change to any cloud target invalidates the hash. Keep the prepare receipt local: its separately
+approved receipt hash binds the exact system-assigned principal and role assignment to the enable
+phase. If Azure reports that the grant already exists, the prepare phase resolves and records the
+actual assignment resource ID before it can issue a receipt.
+On every agent republish, the publisher validates the new `trade-mail-v1` contract and recycles
+only capability-probe sessions. After a full M365 publish has restored access boundaries, it
+provisions a probe session on the new version and verifies
+`trade-mail-v1`. A missing route or domain handler fails the publish. The production mail session is
+never deleted by the publisher because it may be processing a real request. Cut it over only with
+`provision_mail_trigger.py`: the workflow is disabled, active runs are drained, then the production
+session is cleared before re-enable. Capability-probe sessions are ephemeral and safe to recycle;
+normal chat sessions remain untouched unless `--recycle-sessions` is explicitly used.
+
+## Environment
+
+```env
+MAIL_TRIGGER_CONNECTION_ID=/subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.Web/connections/<name>
+MAIL_TRIGGER_MAILBOX_ADDRESS=<shared-mailbox-upn>
+MAIL_TRIGGER_FOLDER_ID=Inbox
+MAIL_TRIGGER_REPLY_TO=<intake-address>
+MAIL_TRIGGER_LOGIC_APP_NAME=<name>
+```

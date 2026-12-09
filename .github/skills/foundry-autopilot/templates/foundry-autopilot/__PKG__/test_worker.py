@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 
 from .dataverse import Dataverse, eval_agent_key, odata_literal
 
@@ -29,6 +30,7 @@ DEFAULT_POLL_SECONDS = 15
 MAX_BATCH = 5
 # A self-stopping session (the B11 tick) waits at most this long for queued cases.
 DRAIN_DEADLINE_SECONDS = 600
+STALE_CLAIM_MINUTES = 60
 
 JUDGE_PROMPT = """次の評価基準で、AI チームメイトの応答を 0〜5 で採点してください。
 
@@ -98,9 +100,13 @@ class TestWorker:
         self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         await self._dataverse.close()
 
     async def _loop(self) -> None:
@@ -119,66 +125,209 @@ class TestWorker:
             return 0
         done, deadline = 0, time.monotonic() + deadline_seconds
         while time.monotonic() < deadline:
-            count = await self.drain_once()
-            if not count:
+            count, candidates = await self._drain_once_detail()
+            if not candidates:
                 break
             done += count
+            if not count:
+                await asyncio.sleep(0.05)
         return done
 
     async def drain_once(self) -> int:
+        count, _ = await self._drain_once_detail()
+        return count
+
+    async def _drain_once_detail(self) -> tuple[int, bool]:
         async with self._lock:
             return await self._drain_batch()
 
-    async def _drain_batch(self) -> int:
+    async def _drain_batch(self) -> tuple[int, bool]:
+        await self._recover_stale_claims()
         prefix, entity_set = self._prefix, f"{self._prefix}_evaltestresults"
         query = (
-            f"{entity_set}?$select={prefix}_evaltestresultid,{prefix}_prompt,{prefix}_runname"
+            f"{entity_set}?$select={prefix}_evaltestresultid,{prefix}_prompt,"
+            f"{prefix}_runname,{prefix}_claimtoken"
             f"&$filter={prefix}_agentkey eq '{odata_literal(self._agent_key)}'"
             f" and {prefix}_status eq {STATUS_WAITING}"
             f"&$orderby=createdon asc&$top={MAX_BATCH}"
         )
         rows = (await self._dataverse.get(query)).get("value", [])
+        claimed = 0
         for row in rows:
-            await self._run_case(entity_set, row)
-        return len(rows)
+            if await self._run_case(entity_set, row):
+                claimed += 1
+        return claimed, bool(rows)
 
-    async def _run_case(self, entity_set: str, row: dict) -> None:
+    async def _recover_stale_claims(self) -> None:
+        prefix = self._prefix
+        entity_set = f"{prefix}_evaltestresults"
+        stale_before = (
+            datetime.now(timezone.utc) - timedelta(minutes=STALE_CLAIM_MINUTES)
+        ).isoformat().replace("+00:00", "Z")
+        query = (
+            f"{entity_set}?$select={prefix}_evaltestresultid,{prefix}_startedon"
+            f"&$filter={prefix}_agentkey eq '{odata_literal(self._agent_key)}'"
+            f" and {prefix}_status eq {STATUS_RUNNING}"
+            f" and {prefix}_startedon lt {stale_before}&$top={MAX_BATCH}"
+        )
+        rows = (await self._dataverse.get(query)).get("value", [])
+        for row in rows:
+            await self._dataverse.try_patch(
+                entity_set,
+                row[f"{prefix}_evaltestresultid"],
+                {
+                    f"{prefix}_status": STATUS_WAITING,
+                    f"{prefix}_startedon": None,
+                    f"{prefix}_claimtoken": None,
+                    f"{prefix}_error": "停止したワーカーの評価を再キューしました",
+                },
+                etag=row.get("@odata.etag"),
+            )
+
+    async def _requeue_claimed_case(
+        self,
+        entity_set: str,
+        row_id: str,
+        claim_token: str,
+    ) -> None:
+        prefix = self._prefix
+        row = await self._dataverse.get(
+            f"{entity_set}({row_id})?$select={prefix}_status,"
+            f"{prefix}_claimtoken"
+        )
+        if (
+            row.get(f"{prefix}_status") != STATUS_RUNNING
+            or row.get(f"{prefix}_claimtoken") != claim_token
+        ):
+            return
+        reclaimed = await self._dataverse.try_patch(
+            entity_set,
+            row_id,
+            {
+                f"{prefix}_status": STATUS_WAITING,
+                f"{prefix}_startedon": None,
+                f"{prefix}_claimtoken": None,
+                f"{prefix}_error": "ワーカー停止時に評価を再キューしました",
+            },
+            etag=row.get("@odata.etag"),
+        )
+        if not reclaimed:
+            logger.warning(
+                "Evaluation case %s changed before cancellation requeue",
+                row_id,
+            )
+
+    async def _update_owned_case(
+        self,
+        entity_set: str,
+        row_id: str,
+        claim_token: str,
+        update: dict,
+    ) -> bool:
+        prefix = self._prefix
+        row = await self._dataverse.get(
+            f"{entity_set}({row_id})?$select={prefix}_status,"
+            f"{prefix}_claimtoken"
+        )
+        if (
+            row.get(f"{prefix}_status") != STATUS_RUNNING
+            or row.get(f"{prefix}_claimtoken") != claim_token
+        ):
+            return False
+        return await self._dataverse.try_patch(
+            entity_set,
+            row_id,
+            {**update, f"{prefix}_claimtoken": None},
+            etag=row.get("@odata.etag"),
+        )
+
+    async def _run_case(self, entity_set: str, row: dict) -> bool:
         prefix = self._prefix
         row_id = row[f"{prefix}_evaltestresultid"]
         prompt = row.get(f"{prefix}_prompt") or ""
         run_name = row.get(f"{prefix}_runname") or "regression"
         started = time.monotonic()
-
-        await self._dataverse.patch(
-            entity_set,
-            row_id,
-            {
-                f"{prefix}_status": STATUS_RUNNING,
-                f"{prefix}_startedon": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        claim_token = uuid.uuid4().hex
         try:
-            answer, tool_calls = await self._run_turn(
-                conversation_id=f"eval:{run_name}:{row_id}", message=prompt
+            claimed = await self._dataverse.try_patch(
+                entity_set,
+                row_id,
+                {
+                    f"{prefix}_status": STATUS_RUNNING,
+                    f"{prefix}_startedon": datetime.now(
+                        timezone.utc
+                    ).isoformat(),
+                    f"{prefix}_claimtoken": claim_token,
+                },
+                etag=row.get("@odata.etag"),
             )
-            score, rubric = await self._score(prompt, answer or "", tool_calls)
-            note = "委任トークンなしで実行（利用者の権限が要るツールは未検証）"
-            update = {
-                f"{prefix}_status": STATUS_DONE,
-                f"{prefix}_response": (answer or "")[:1_000_000],
-                f"{prefix}_toolcalls": ", ".join(tool_calls)[:1_000_000],
-                f"{prefix}_autosummary": f"{rubric}\n\n{note}" if rubric else note,
-            }
-            if score is not None:
-                update[f"{prefix}_autoscore"] = score
-        except Exception as exc:  # noqa: BLE001 - a failed case is data, not a crash
-            logger.exception("Evaluation case %s failed", row_id)
-            update = {f"{prefix}_status": STATUS_FAILED, f"{prefix}_error": str(exc)[:4000]}
+            if not claimed:
+                return False
+            try:
+                answer, tool_calls = await self._run_turn(
+                    conversation_id=f"eval:{run_name}:{row_id}",
+                    message=prompt,
+                )
+                score, rubric = await self._score(
+                    prompt, answer or "", tool_calls
+                )
+                note = "委任トークンなしで実行（利用者の権限が要るツールは未検証）"
+                update = {
+                    f"{prefix}_status": STATUS_DONE,
+                    f"{prefix}_response": (answer or "")[:1_000_000],
+                    f"{prefix}_toolcalls": ", ".join(tool_calls)[:1_000_000],
+                    f"{prefix}_autosummary": (
+                        f"{rubric}\n\n{note}" if rubric else note
+                    ),
+                }
+                if score is not None:
+                    update[f"{prefix}_autoscore"] = score
+            except Exception as exc:  # noqa: BLE001 - a failed case is data, not a crash
+                logger.exception("Evaluation case %s failed", row_id)
+                update = {
+                    f"{prefix}_status": STATUS_FAILED,
+                    f"{prefix}_error": str(exc)[:4000],
+                }
 
-        update[f"{prefix}_durationms"] = int((time.monotonic() - started) * 1000)
-        update[f"{prefix}_completedon"] = datetime.now(timezone.utc).isoformat()
-        await self._dataverse.patch(entity_set, row_id, update)
-        logger.info("Evaluation case %s finished (%s)", row_id, update[f"{prefix}_status"])
+            update[f"{prefix}_durationms"] = int(
+                (time.monotonic() - started) * 1000
+            )
+            update[f"{prefix}_completedon"] = datetime.now(
+                timezone.utc
+            ).isoformat()
+            completed = await self._update_owned_case(
+                entity_set,
+                row_id,
+                claim_token,
+                update,
+            )
+            if completed:
+                logger.info(
+                    "Evaluation case %s finished (%s)",
+                    row_id,
+                    update[f"{prefix}_status"],
+                )
+            else:
+                logger.warning(
+                    "Evaluation case %s lost its claim before completion",
+                    row_id,
+                )
+            return completed
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(
+                    self._requeue_claimed_case(
+                        entity_set,
+                        row_id,
+                        claim_token,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - cancellation must still propagate
+                logger.exception(
+                    "Evaluation case %s could not be requeued on cancellation",
+                    row_id,
+                )
+            raise
 
     async def _score(self, prompt: str, answer: str, tool_calls=()) -> tuple[float | None, str]:
         """Score with the rules the hub has enabled, the same yardstick as mirrored conversations."""

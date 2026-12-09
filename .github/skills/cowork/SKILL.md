@@ -50,6 +50,7 @@ Dataverse への接続は **Microsoft 標準の Microsoft Dataverse プラグイ
 3. データ分析: 集計、比較、優先付け、傾向の分析
 4. Render UI: KPI カード、バブルチャート、傾向グラフ、表
 5. HTML report: 保存・印刷・共有用の script-free report
+6. データ保守: master / lookup / validation rule / human supportの候補提示、承認後write、read-back
 
 SPEC preview / ユーザーの明示的な `OK` 前に plugin package、connector、write tool、公開を作成しない。
 承認後はカード・表・グラフ・HTML が同じ計算結果を使うことを [visual output standard](references/visual-output.md) で検証する。
@@ -82,6 +83,7 @@ KPI / バブル / 傾向が不要なら SPEC に `N/A` と理由を記録し、s
 | [必要な権限の案内](references/permissions.md) | 作る・同意する・登録する・公開する・使う人ごとの最小の権限と、利用者の Dataverse ロールの作り方（scaffold 直後に担当者と確認） |
 | [異常系・トラブルシュート](references/troubleshooting.md) | 実際に踏んだ失敗と恒久対策 |
 | [結果の見せ方（Render UI のグラフ・表・HTML レポート）](references/visual-output.md) | 提案するスキル・数字を扱うスキルの出力の標準。差し込む共通ルール [display-rules.md](references/display-rules.md)・ひな形 [report-template.html](references/report-template.html) |
+| [Dataverse master 保守パターン](references/master-maintenance-pattern.md) | account / email alias / product / validation / human supportをmetadata契約・承認表・write read-backで保守する |
 
 ## パッケージ構成（業務 Skills。remote connector はフォールバックのみ）
 
@@ -139,6 +141,7 @@ OAuth 作成・クライアント登録・接続診断・専用クライアン�
 | [scripts/check_oauth_signins.py](scripts/check_oauth_signins.py) | Entra のサインイン ログから、Cowork がこの OAuth アプリでトークンを取得できたかを集計し、テナント側か Cowork 側かを判定（Step 9 で接続済みなのにツールが使えないとき。読み取りのみ） |
 | [scripts/build_agent_package.ps1](scripts/build_agent_package.ps1) | `.env` の `COWORK_OAUTH_REGISTRATION_ID`（引用符付きでも可）を manifest.json のプレースホルダーに注入し、必須ファイルとコネクタ ID（汎用 ID・重複の禁止）を検証して .zip を生成（Step 7） |
 | [scripts/check_visual_output.py](scripts/check_visual_output.py) | スキルの結果の見せ方が省かれない書き方かを確かめる（提案するスキルに Render UI のグラフの手順があるか・「このスキルのグラフ」・同梱の report_builder.py・「返す前の確認」・ひな形の図とレポートの行・ほかのスキルへの参照・条件付きの書き方・同梱 HTML のスクリプト）。`--compose` で書き途中の SKILL.md をビルドと同じ差し込みで検査。`build_agent_package.ps1` からも呼ばれる。読み取りのみ |
+| [scripts/validate_skill_frontmatter.py](scripts/validate_skill_frontmatter.py) | Cowork配布SKILL.mdの許可トップレベルfield、必須name/description、フォルダ名一致をsourceとZIP stagingの両方で検証する | 7 |
 | [scripts/report_builder.py](scripts/report_builder.py) | 1 つの計算結果（`results.json`）から、Render UI に写すグラフ（単位ごと）・文字のグラフと表・HTML レポートを作り、3 つの数字の一致・取得不足・単位・単位数・内部識別子を検査する。`build_agent_package.ps1` が include のあるスキルの `scripts/` に同梱する |
 | [scripts/check_connector_ids.py](scripts/check_connector_ids.py) | コネクタ ID が汎用的でないか、手元のほかのプラグイン（`--scan` / `COWORK_PLUGIN_SCAN_DIRS`）と重ならないかを確かめる（Step 6。`build_agent_package.ps1` からも呼ばれる。読み取りのみ） |
 | [scripts/manage_agent_package_graph.py](scripts/manage_agent_package_graph.py) | Graph v1.0 で組織アプリを一覧し、Graph で管理している app package を更新（Step 8 代替） |
@@ -220,6 +223,10 @@ OAuth 作成・クライアント登録・接続診断・専用クライアン�
 
 `skills/<skill-name>/SKILL.md` を作成。**フォルダ名と frontmatter `name` を完全一致**させ、
 `name` は kebab-case（小文字英数とハイフン、連続/先頭/末尾ハイフン禁止）。
+
+配布用 frontmatter の許可フィールドは `name` / `description` / `license` / `metadata` /
+`compatibility` のみ。開発用の `category` / `triggers` をトップレベルに含めない。
+トリガー語は `description` に記載し、ZIP 化前にソースと展開後の YAML を検証する。
 
 ```yaml
 ---

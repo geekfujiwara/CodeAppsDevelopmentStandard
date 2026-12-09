@@ -143,6 +143,8 @@ python -u .github/skills/dataverse/scripts/scan_environment.py --tables account,
 **レポートをもとにユーザーに提示し、再利用 vs 新規を合意する:**
 - **ユーザー**: カスタムユーザーテーブルを作らない。`systemuser` Lookup ＋ `ownerid`/`createdby`/`modifiedby` システム列を使う。
 - **顧客**: 標準 `account`（企業）/ `contact`（個人）を再利用。顧客参照は **customer 型 Lookup**（account/contact ポリモーフィック）。
+- **仕入先 / 買い手をメールから解決**: 標準 `account` を取引先として再利用し、email・人物 alias・roleだけを
+  小さな alias テーブルで保持する。alias emailをalternate keyにし、曖昧・inactiveはLookupを設定しない。
 - **製品**: 標準 `product` / `pricelevel` / `uom` を再利用。製品マスタを新規作成しない。
 - **既存カスタムテーブル**: Field Service 等が作成済みのテーブルは再利用候補として検討。
 - **新規作成**: 既存に存在しない「要件固有の概念」だけに絞る。

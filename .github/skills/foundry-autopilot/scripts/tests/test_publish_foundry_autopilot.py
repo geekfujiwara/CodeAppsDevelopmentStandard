@@ -105,6 +105,131 @@ class ActivityProtocolVersionTests(unittest.TestCase):
 
         self.assertEqual(protocols[0], {"protocol": "activity_protocol", "version": "2.0.0"})
 
+    def test_mail_only_deployment_publishes_invocations(self) -> None:
+        env = {
+            **BASE_ENV,
+            "MAIL_TRIGGER_ENABLED": "true",
+            "SCHEDULE_ENABLED": "false",
+        }
+        with patch.dict(publish.os.environ, env, clear=True):
+            version = publish.build_version_body()
+            endpoint = publish.agent_endpoint(with_auth_scheme=True)
+
+        protocols = version["definition"]["container_protocol_versions"]
+        self.assertIn({"protocol": "invocations", "version": "v1"}, protocols)
+        self.assertIn("invocations", endpoint["protocols"])
+        self.assertIn("invocations", endpoint["protocol_configuration"])
+        self.assertTrue(
+            any(
+                scheme.get("type") == "Entra"
+                for scheme in endpoint["authorization_schemes"]
+            )
+        )
+
+    def test_explicit_mail_disable_does_not_infer_from_connection(self) -> None:
+        env = {
+            **BASE_ENV,
+            "MAIL_TRIGGER_ENABLED": "false",
+            "MAIL_TRIGGER_CONNECTION_ID": "connection-id",
+        }
+        with patch.dict(publish.os.environ, env, clear=True):
+            protocols = publish.container_protocols()
+        self.assertNotIn(
+            {"protocol": "invocations", "version": "v1"},
+            protocols,
+        )
+
+    def test_republish_preserves_production_mail_session_when_disabled(
+        self,
+    ) -> None:
+        sessions = [
+            {
+                "agent_session_id": "logic-app-mail-trigger",
+                "status": "active",
+                "version_indicator": {"agent_version": "1"},
+            },
+            {
+                "agent_session_id": "chat-session",
+                "status": "active",
+                "version_indicator": {"agent_version": "1"},
+            },
+            {
+                "agent_session_id": "mail-capability-probe-old",
+                "status": "active",
+                "version_indicator": {"agent_version": "1"},
+            },
+        ]
+        with (
+            patch.dict(
+                publish.os.environ,
+                {**BASE_ENV, "MAIL_TRIGGER_ENABLED": "false"},
+                clear=True,
+            ),
+            patch.object(publish, "list_sessions", return_value=sessions),
+            patch.object(publish, "foundry_request") as request,
+        ):
+            publish.recycle_stale_sessions(
+                "https://example.com",
+                "teammate",
+                "2",
+                delete=False,
+            )
+        deleted = [
+            call.args[1]
+            for call in request.call_args_list
+            if call.args[0] == "DELETE"
+        ]
+        self.assertEqual(len(deleted), 1)
+        self.assertFalse(any("logic-app-mail-trigger" in value for value in deleted))
+        self.assertTrue(any("mail-capability-probe-old" in value for value in deleted))
+        self.assertFalse(any("chat-session" in value for value in deleted))
+
+    def test_disabled_mail_does_not_probe_removed_invocations_route(self) -> None:
+        with (
+            patch.dict(
+                publish.os.environ,
+                {**BASE_ENV, "MAIL_TRIGGER_ENABLED": "false"},
+                clear=True,
+            ),
+            patch.object(publish, "probe_mail_invocation_contract") as probe,
+            patch.object(publish, "recycle_stale_sessions") as recycle,
+        ):
+            self.assertTrue(
+                publish.validate_mail_and_recycle_sessions(
+                    "https://example.com",
+                    "teammate",
+                    "2",
+                    delete=False,
+                )
+            )
+        probe.assert_not_called()
+        recycle.assert_called_once_with(
+            "https://example.com",
+            "teammate",
+            "2",
+            delete=False,
+        )
+
+    def test_recycle_all_never_deletes_production_mail_session(self) -> None:
+        sessions = [
+            {
+                "agent_session_id": "logic-app-mail-trigger",
+                "status": "active",
+                "version_indicator": {"agent_version": "1"},
+            }
+        ]
+        with (
+            patch.object(publish, "list_sessions", return_value=sessions),
+            patch.object(publish, "foundry_request") as request,
+        ):
+            publish.recycle_stale_sessions(
+                "https://example.com",
+                "teammate",
+                "2",
+                delete=True,
+            )
+        request.assert_not_called()
+
 
 class AutopilotPublishBodyTests(unittest.TestCase):
     """A publish without the agent user template lands as an ordinary agent (troubleshooting #91)."""
@@ -215,6 +340,34 @@ class FoundryRequestTests(unittest.TestCase):
                     publish.foundry_request("GET", "https://example.com/agents/teammate/versions")
         self.assertEqual(caught.exception.status_code, 403)
 
+    def test_mail_probe_uses_and_stops_an_isolated_session(self) -> None:
+        invocation = Mock(ok=True, status_code=200, text="")
+        invocation.json.return_value = {
+            "contract": publish.MAIL_INVOCATION_CONTRACT,
+            "implemented": True,
+            "types": list(publish.MAIL_INVOCATION_TYPES),
+        }
+        cleanup = Mock(ok=True, status_code=204, text="")
+        auth = Mock()
+        auth.get_token.return_value = "token"
+        with (
+            patch.object(publish, "authentication", return_value=auth),
+            patch.object(
+                publish.requests,
+                "post",
+                side_effect=[invocation, cleanup],
+            ) as post,
+        ):
+            publish.probe_mail_invocation_contract(
+                "https://example.services.ai.azure.com/api/projects/project",
+                "teammate",
+            )
+        self.assertIn(
+            "agent_session_id=mail-capability-probe-",
+            post.call_args_list[0].args[0],
+        )
+        self.assertIn(":stop?api-version=v1", post.call_args_list[1].args[0])
+
 
 class AutopilotDeploymentFlowTests(unittest.TestCase):
     BLUEPRINT = AutopilotPublishBodyTests.BLUEPRINT
@@ -302,6 +455,34 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         publish.assert_autopilot_version_body(version_call.args[2])
         publish.assert_autopilot_body(publish_call.args[2], self.BLUEPRINT)
         self.assertIn("/microsoft365/publish?", publish_call.args[1])
+
+    def test_mail_probe_failure_preserves_old_session(self) -> None:
+        stale = {
+            "agent_session_id": publish.MAIL_PRODUCTION_SESSION,
+            "status": "active",
+            "version_indicator": {"agent_version": "1"},
+        }
+        with (
+            patch.dict(
+                publish.os.environ,
+                {"MAIL_TRIGGER_ENABLED": "true"},
+            ),
+            patch.object(publish, "ensure_invocations"),
+            patch.object(
+                publish,
+                "list_sessions",
+                return_value=[stale],
+            ),
+            patch.object(
+                publish,
+                "probe_mail_invocation_contract",
+                side_effect=publish.PreflightError("handler unavailable"),
+            ),
+            patch.object(publish, "recycle_stale_sessions") as recycle,
+        ):
+            self.assertEqual(self.run_main("--execute"), 1)
+        recycle.assert_not_called()
+        self.assertEqual(len(self.writes()), 2)
 
     def test_tampered_version_is_blocked_before_writes(self) -> None:
         with patch.object(publish, "build_version_body", return_value={"digital_worker_type": "ordinary"}):
@@ -492,6 +673,22 @@ class PreflightLicenseTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(publish.PreflightError, "EVAL_JUDGE_DEPLOYMENT"):
                 publish.preflight("Kai")
+
+    def test_preflight_refuses_missing_claimtoken_schema(self) -> None:
+        env = {
+            **BASE_ENV,
+            "DATAVERSE_URL": "https://example.crm.dynamics.com",
+            "PUBLISHER_PREFIX": "sample",
+        }
+        result = Mock(returncode=3, stdout="missing columns", stderr="")
+        with (
+            patch.dict(publish.os.environ, env, clear=True),
+            patch.object(publish.subprocess, "run", return_value=result) as run,
+            self.assertRaisesRegex(publish.PreflightError, "claimtoken"),
+        ):
+            publish.assert_evaluation_queue_schema(Path("test.env"))
+        self.assertIn("--check", run.call_args.args[0])
+        self.assertIn("setup_evaluation_dataverse.py", run.call_args.args[0][1])
 
     """A missing deployment must stop the publish, not surface as a refusal in Teams."""
 

@@ -15,6 +15,7 @@
     "file_delivery.py",
     "image_tools.py",
     "incoming_files.py",
+    "mail_invocations.py",
     "mail_writes.py",
     "main.py",
     "model_provider.py",

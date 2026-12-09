@@ -2,6 +2,13 @@
 node_modules/
 package-lock.json
 
+# Customer-sensitive local workspace
+/spec/
+/private-dev/
+*.xlsx
+*.xlsm
+*.xls
+
 # Copilot memories (session/user notes)
 memories/
 

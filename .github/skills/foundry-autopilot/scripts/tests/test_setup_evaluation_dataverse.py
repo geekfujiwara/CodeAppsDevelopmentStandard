@@ -171,7 +171,7 @@ class BuildTablesTests(unittest.TestCase):
         suffixes = {c["logical"].removeprefix("acme_") for c in result["columns"]}
         for required in (
             "runname", "agentkey", "prompt", "status", "response", "toolcalls",
-            "durationms", "autoscore", "error",
+            "durationms", "startedon", "claimtoken", "autoscore", "error",
         ):
             self.assertIn(required, suffixes)
 

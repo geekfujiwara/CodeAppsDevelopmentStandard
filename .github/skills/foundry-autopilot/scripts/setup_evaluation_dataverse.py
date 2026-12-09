@@ -503,6 +503,7 @@ def build_tables(prefix: str) -> list[dict]:
                 {"logical": f"{prefix}_toolcalls", "display": "Tool Calls", "type": "Memo", "maxLength": 1_048_576},
                 {"logical": f"{prefix}_durationms", "display": "Duration Ms", "type": "Integer", "minValue": 0, "maxValue": 2_000_000_000},
                 {"logical": f"{prefix}_startedon", "display": "Started On", "type": "DateTime"},
+                {"logical": f"{prefix}_claimtoken", "display": "Claim Token", "type": "String", "maxLength": 64},
                 {"logical": f"{prefix}_completedon", "display": "Completed On", "type": "DateTime"},
                 {"logical": f"{prefix}_error", "display": "Error", "type": "Memo", "maxLength": 4000},
                 {"logical": f"{prefix}_turnname", "display": "Turn Name", "type": "String", "maxLength": 200},
