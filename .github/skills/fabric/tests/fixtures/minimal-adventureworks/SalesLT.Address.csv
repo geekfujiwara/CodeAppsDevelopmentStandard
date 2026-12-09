@@ -1,0 +1,3 @@
+AddressID,AddressLine1,AddressLine2,City,StateProvince,CountryRegion,PostalCode,ModifiedDate
+10,123 Main Street,,Seattle,Washington,United States,98101,2014-01-01T00:00:00Z
+20,456 Market Street,,Redmond,Washington,United States,98052,2014-01-01T00:00:00Z

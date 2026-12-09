@@ -43,6 +43,27 @@ class ManageComputeTest(unittest.TestCase):
         self.assertEqual(out["state"], "Paused")
         self.assertIn("rg-contoso-fabric", session.calls[0]["url"])
 
+    def test_f0_pause_requires_explicit_approval(self):
+        session = FakeSession()
+        session.add(
+            "GET",
+            r"capacities/contosofabric\?",
+            FakeResponse(200, {"sku": {"name": "F0"}, "properties": {"state": "Active"}}),
+        )
+        with self.assertRaisesRegex(RuntimeError, "--approve-f0-pause"):
+            fabric("stop", api("arm", session), sleep=no_sleep)
+        approved = FakeSession()
+        approved.add(
+            "GET",
+            r"capacities/contosofabric\?",
+            FakeResponse(200, {"sku": {"name": "F0"}, "properties": {"state": "Active"}}),
+            FakeResponse(200, {"sku": {"name": "F0"}, "properties": {"state": "Paused"}}),
+        )
+        approved.add("POST", r"/suspend\?", FakeResponse(202, {}))
+        out = fabric("stop", api("arm", approved), sleep=no_sleep, approve_f0_pause=True)
+        self.assertTrue(out["changed"])
+        self.assertEqual(out["state"], "Paused")
+
 
 if __name__ == "__main__":
     unittest.main()

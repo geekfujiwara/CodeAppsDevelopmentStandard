@@ -134,7 +134,8 @@ triggers:                      # スキル発動条件キーワード（必須�
 | スキル | 説明 |
 |--------|------|
 | [dataverse](dataverse/SKILL.md) | Dataverse のテーブル設計・構築・デモデータ投入・権限設定を一括で実施する。 |
-| [data-platform](data-platform/SKILL.md) | architecture で選定した Microsoft Fabric / Azure Databricks / Foundry IQ を、事前確認 → hash 承認 → デプロイ → セマンティック層 → runtime 検証 → 計算停止まで API で構築し、MCP 接続情報を Cowork / Copilot Studio / Foundry へ渡す。基盤選定の判定スクリプトも所有する。 |
+| [data-platform](data-platform/SKILL.md) | architecture で選定した Microsoft Fabric / Azure Databricks / Foundry IQ の共通選定・capacity / workspace・plan / apply / verify・runtime 引き渡しを API で行う。Fabric 固有の item / ERP 実装は [fabric](fabric/SKILL.md) へ委譲する。 |
+| [fabric](fabric/SKILL.md) | AdventureWorksLT を日本風 ERP データへ再現可能に変換し、Fabric SQL Database・共有 semantic model・Ontology・Power BI・Copilot Cowork の読み取り専用デモを F0 On-demand Billing で構築する。 |
 | [data-migration](data-migration/SKILL.md) | CSV / JSON を Dataverse / Databricks / Fabric Lakehouse へ移行する。プロファイル → マッピング契約 → 検証と hash 承認 → 冪等な投入 → 件数・キー・列値の照合を行う。 |
 
 ### ui — UI / フロントエンド
@@ -171,7 +172,7 @@ triggers:                      # スキル発動条件キーワード（必須�
 | [copilot-studio-v2](copilot-studio-v2/SKILL.md) | Copilot Studio の新アーキテクチャ（cliagent）エージェントを Dataverse API だけで UI 操作なし完全自動構築する。フラット Python スキル添付まで対応。MCP サーバー等のツール追加は Copilot Studio UI での手動作業。 |
 | [agent-flows](agent-flows/SKILL.md) | Copilot Studio 新 UI の Agent flows / Workflows を API で別名作成・公開・実行する。手動 Start + inline Agent、接続参照、承認付き dry-run と出力検証を扱う。既存 v2 bot 呼び出しは別途検証する。 |
 | [power-automate](power-automate/SKILL.md) | Power Automate クラウドフローをソリューション対応で作成・デプロイする。 |
-| [cowork](cowork/SKILL.md) | 目的特化型の Copilot Cowork プラグイン（Agent Skills + Dataverse MCP）を開発し、Entra ID SSO を構成して M365 管理センターのエージェント画面から公開・更新する。 |
+| [cowork](cowork/SKILL.md) | Fabric IQ では Power BI report を標準経路にし、Dataverse は標準プラグインで業務 read/write を扱う。独自 Agent Skills とカスタム MCP は要件に合わせて M365 管理センターから公開する。 |
 | [custom-connector](custom-connector/SKILL.md) | Entra ID で保護された自前の API をカスタム コネクタにし、接続の作成（公開 API の無い部分は観測した非公開 API で plan → 承認 → apply → 読み戻し、または利用者の手動作成を API で確認）・接続参照のバインド・Code Apps へのデータソース追加まで進める。 |
 | [foundry-autopilot](foundry-autopilot/SKILL.md) | Foundry hosted agent を Agent 365 Autopilot として Teams / Microsoft 365 Copilot に公開する。`scaffold_ai_teammate.py` が Autopilot、AI チームメイト評価Hub（Code Apps）、通常会話を採点する別Hosted Evaluation Agentを同時生成し、`publish_foundry_autopilot.py` が Foundry Monitor/Evaluations の日次評価も自動構成する。Mol container内に旧評価workerは置かない。複数 Autopilot は共通 Hub を `agentkey` で安全に共有できる。自己ホスト経路も互換用途として扱い、CI/CD は `alm` スキルに委譲する。 |
 

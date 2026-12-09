@@ -47,10 +47,12 @@ class VerifyPlatformTest(unittest.TestCase):
 
     def test_empty_ontology_is_blocked(self):  # DP-U-026
         session = FakeSession().add("POST", r"ontologyEndpoint", rpc({"protocolVersion": "2025-06-18"}), FakeResponse(202, text=""),
-                                    rpc({"tools": [{"name": "list_ontology_entity_types"}, {"name": "search_ontology"}]}, id_=2),
+                                    rpc({"tools": [{"name": "list_ontology_entities"}, {"name": "ask_ontology"}]}, id_=2),
                                     rpc({"content": [{"type": "text", "text": "[]"}]}, id_=3))
         out = check_mcp("fabric-mcp", api("fabric", session), "https://api.fabric.microsoft.com/v1/mcp/x/ontologyEndpoint",
-                        question="q", must_contain=["FZ-101"], tool_name="search_ontology", list_tool="list_ontology_entity_types")
+                        question="q", must_contain=["FZ-101"],
+                        tool_name=["ask_ontology", "search_ontology"],
+                        list_tool=["list_ontology_entities", "list_ontology_entity_types"])
         self.assertEqual(out[-1]["status"], "blocked")
         self.assertIn("未バインド", out[-1]["detail"])
 

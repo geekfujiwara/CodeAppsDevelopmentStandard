@@ -1,0 +1,4 @@
+ProductCategoryID,ParentProductCategoryID,Name,ModifiedDate
+1,,Bikes,2014-01-01T00:00:00Z
+2,1,Mountain Bikes,2014-01-01T00:00:00Z
+3,1,Road Bikes,2014-01-01T00:00:00Z

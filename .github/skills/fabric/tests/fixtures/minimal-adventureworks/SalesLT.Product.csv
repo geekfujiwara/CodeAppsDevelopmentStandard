@@ -1,0 +1,3 @@
+ProductID,Name,ProductNumber,Color,StandardCost,ListPrice,Size,Weight,ProductCategoryID,ProductModelID,SellStartDate,SellEndDate,DiscontinuedDate,ModifiedDate
+100,Mountain-100 Black 38,BK-M82B-38,Black,800.00,2000.00,38,9.5,2,1,2013-01-01T00:00:00Z,,,2014-01-01T00:00:00Z
+200,Road-100 Red 54,BK-R50R-54,Red,600.00,1500.00,54,8.2,3,2,2013-01-01T00:00:00Z,,,2014-01-01T00:00:00Z

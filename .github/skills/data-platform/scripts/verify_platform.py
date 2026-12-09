@@ -105,8 +105,14 @@ def text_arguments(tool: dict, question: str) -> dict | None:
     return None
 
 
+def _tool_names(value: str | list[str] | None) -> list[str]:
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
 def check_mcp(name: str, api: Api, endpoint: str, *, question: str, must_contain: list[str],
-              tool_name: str | None, list_tool: str | None = None) -> list[dict]:
+              tool_name: str | list[str] | None, list_tool: str | list[str] | None = None) -> list[dict]:
     client = McpClient(api, endpoint)
     init = client.initialize()
     status, detail = mcp_outcome(init)
@@ -119,17 +125,21 @@ def check_mcp(name: str, api: Api, endpoint: str, *, question: str, must_contain
     out.append(result(f"{name}:tools/list", status, detail, tools=[tool.get("name") for tool in tools]))
     if status != "verified":
         return out
-    if list_tool and any(tool.get("name") == list_tool for tool in tools):
-        body = client.call_tool(list_tool, {})
+    list_candidates = _tool_names(list_tool)
+    list_name = next((candidate for candidate in list_candidates if any(tool.get("name") == candidate for tool in tools)), None)
+    if list_name:
+        body = client.call_tool(list_name, {})
         status, detail = mcp_outcome(body)
         if status == "verified" and not mcp_text(body["result"]).strip(" []{}\n"):
             status, detail = "blocked", "entity type が 0 件（Ontology が未バインド。Fabric UI で entity / binding を構成）"
-        out.append(result(f"{name}:{list_tool}", status, detail))
+        out.append(result(f"{name}:{list_name}", status, detail))
         if status != "verified":
             return out
-    tool = next((tool for tool in tools if tool.get("name") == tool_name), None) if tool_name else (tools[0] if tools else None)
+    tool_candidates = _tool_names(tool_name)
+    tool = next((tool for candidate in tool_candidates for tool in tools if tool.get("name") == candidate), None) \
+        if tool_candidates else (tools[0] if tools else None)
     if not tool:
-        out.append(result(f"{name}:tools/call", "failed", f"tool '{tool_name}' がありません"))
+        out.append(result(f"{name}:tools/call", "failed", f"tool '{'/'.join(tool_candidates)}' がありません"))
         return out
     arguments = text_arguments(tool, question)
     if arguments is None:
@@ -238,7 +248,7 @@ def mcp_endpoints(spec: dict) -> dict:
     if env("FABRIC_WORKSPACE_ID") and env("FABRIC_ONTOLOGY_ID"):
         endpoints["fabric-ontology"] = {
             "endpoint": f"https://api.fabric.microsoft.com/v1/mcp/dataPlane/workspaces/{env('FABRIC_WORKSPACE_ID')}/items/{env('FABRIC_ONTOLOGY_ID')}/ontologyEndpoint",
-            "tokenKind": "fabric", "clientSkills": ["cowork", "copilot-studio", "foundry-autopilot"]}
+            "tokenKind": "fabric", "clientSkills": ["copilot-studio", "foundry-autopilot"]}
     if env("SEARCH_SERVICE_NAME") and spec.get("foundry"):
         endpoints["foundry-iq"] = {
             "endpoint": f"https://{env('SEARCH_SERVICE_NAME')}.search.windows.net/knowledgebases/{spec['foundry']['knowledgeBase']['name']}/mcp?api-version={SEARCH_KB_API}",
@@ -261,8 +271,15 @@ def run(checks: list[str], spec: dict, expected: dict, factory=Api) -> tuple[lis
             elif check == "databricks-genie-mcp":
                 out += check_genie_mcp(factory("databricks"), endpoints["databricks-genie"]["endpoint"], expected)
             elif check == "fabric-mcp":
-                out += check_mcp(check, factory("fabric"), endpoints["fabric-ontology"]["endpoint"], question=question,
-                                 must_contain=tokens[1:2], tool_name="search_ontology", list_tool="list_ontology_entity_types")
+                out += check_mcp(
+                    check,
+                    factory("fabric"),
+                    endpoints["fabric-ontology"]["endpoint"],
+                    question=question,
+                    must_contain=tokens[1:2],
+                    tool_name=["ask_ontology", "search_ontology"],
+                    list_tool=["list_ontology_entities", "list_ontology_entity_types"],
+                )
             elif check == "foundry-kb":
                 out += check_foundry_kb(factory("search", f"https://{env('SEARCH_SERVICE_NAME', required=True)}.search.windows.net"),
                                         spec, expected)

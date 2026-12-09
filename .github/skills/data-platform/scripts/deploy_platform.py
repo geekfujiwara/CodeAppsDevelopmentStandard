@@ -239,8 +239,10 @@ def ensure_fabric_items(fabric: Api, step: dict) -> dict:
         workspace = fabric.json("POST", "/v1/workspaces", json_body={"displayName": step["workspaceName"], "capacityId": capacity["id"]})
         created.append("workspace")
     elif workspace.get("capacityId") != capacity["id"]:
-        fabric.request("POST", f"/v1/workspaces/{workspace['id']}/assignToCapacity",
-                       json_body={"capacityId": capacity["id"]}, expected=(200, 202))
+        raise SystemExit(
+            f"既存 workspace '{step['workspaceName']}' は別 capacity に割り当て済みです。"
+            "共有容量の無断再割当てを避けるため停止しました。"
+        )
     items = {}
     for item_type, name, path in (("Lakehouse", step["lakehouseName"], "lakehouses"), ("Ontology", step["ontologyName"], "items")):
         existing = _find(fabric.json("GET", f"/v1/workspaces/{workspace['id']}/items?type={item_type}").get("value", []), name)

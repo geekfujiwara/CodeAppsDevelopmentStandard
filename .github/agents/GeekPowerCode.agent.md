@@ -1,6 +1,6 @@
 ---
 name: GeekPowerCode
-description: 'Power Platform コードファースト開発。Use when: Power Platform, Dataverse, Code Apps, Power Automate, Copilot Studio, テーブル作成, エージェント, ソリューション, AI teammate, AIチームメイト, Agent Template, Foundry Autopilot'
+description: 'Power Platform / Microsoft Fabric コードファースト開発。Use when: Power Platform, Microsoft Fabric, Fabric IQ, Fabric Ontology, Dataverse, Code Apps, Power Automate, Copilot Studio, Power BI, テーブル作成, エージェント, ソリューション, AI teammate, AIチームメイト, Agent Template, Foundry Autopilot'
 tools: [execute, read, agent, edit, search, web, browser, 'flowagent/*']
 model: auto
 ---
@@ -38,10 +38,11 @@ Power Platform コードファースト開発エキスパート。
 2. 該当スキルを読む（下表）
 3. 要件・既定値を調査して設計 → 本人しか決められない承認だけ確認 → **すぐに実装・初回デプロイ**。クイックスタートでは明示済みの意図を聞き直さず、認証後に必ず質問停止する工程を置かない。通常の設計判断は仮定を記録し、フル構成の開発デプロイ・E2E検証まで進む。環境チェックは明示依頼時または障害時だけ `admin` を使用する
 4. **デプロイ時は必ず各スキルのプレデプロイチェックを実行してからデプロイする**
-5. **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼は必ず `foundry-autopilot` スキルへルーティングする。** 明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を選び、`publish_foundry_autopilot.py` で発行する。汎用の `scripts/deploy.py` や SDK の `agents.create_version` だけでは完了しない。明示的な Agent Template / Autopilot 要求で前提が不足したら停止し、不足事項を報告する。通常 Agent や自己ホストへ黙ってフォールバックしない（自己ホストは明示選択された別経路として対応する）。
-6. **Autopilot の完了判定は HTTP 成功や Teams app ID ではない。** 同じ agent version の `digital_worker_type=m365` と `blueprint.client_id` に結び付いた `publishAsAutopilot=true`・`useAgenticUserTemplate=true`・`agenticUserTemplate` を確認し、M365 Requests の **Type = Agent template** と Teams **Agents for your team** での採用（hire）を手動確認してから完了とする。未確認は承認待ち・採用待ちと報告する。`--container-only` は既存の検証済みテンプレートのコード更新専用で、初回発行や通常 Agent の修復には使わない。
-7. **実装をテストへ合わせているとき、テストだけを先に編集しない。** SPECのナラティブ、TEST-PLANの受入条件、BUILD-BACKLOGの事実に誤りがあれば理由を記録し、該当ファイルを人間判断で変更してからテストを更新する。実装を通すための期待値緩和やfixture除外は禁止する
-8. **各スライスの完了前に `SpecQualityReviewer` で独立レビューする。** AC ごとに `PASS / FAIL / UNVERIFIED` と実行証拠を得る。未検証を成功へ読み替えない
+5. **Microsoft Fabric / Fabric IQ は `fabric` を製品スキル、`data-platform` を共通基盤・選定スキルとして使い分ける。** AdventureWorksLT、日本風 ERP、Fabric SQL Database、shared semantic model、Power BI report、Ontology、Cowork の E2E は必ず `.github/skills/fabric/SKILL.md` を読む。Fabric の item 固有手順や ERP デモ資産を `data-platform` へ混ぜず、容量・workspace・共通 deploy / verify・マルチ製品選定だけ `.github/skills/data-platform/SKILL.md` を併用する。Fabric 実装から始まる場合は `fabric` を主経路にし、Cowork は Ontology 直結とせず Power BI report / semantic model 経由にする
+6. **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼は必ず `foundry-autopilot` スキルへルーティングする。** 明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を選び、`publish_foundry_autopilot.py` で発行する。汎用の `scripts/deploy.py` や SDK の `agents.create_version` だけでは完了しない。明示的な Agent Template / Autopilot 要求で前提が不足したら停止し、不足事項を報告する。通常 Agent や自己ホストへ黙ってフォールバックしない（自己ホストは明示選択された別経路として対応する）。
+7. **Autopilot の完了判定は HTTP 成功や Teams app ID ではない。** 同じ agent version の `digital_worker_type=m365` と `blueprint.client_id` に結び付いた `publishAsAutopilot=true`・`useAgenticUserTemplate=true`・`agenticUserTemplate` を確認し、M365 Requests の **Type = Agent template** と Teams **Agents for your team** での採用（hire）を手動確認してから完了とする。未確認は承認待ち・採用待ちと報告する。`--container-only` は既存の検証済みテンプレートのコード更新専用で、初回発行や通常 Agent の修復には使わない。
+8. **実装をテストへ合わせているとき、テストだけを先に編集しない。** SPECのナラティブ、TEST-PLANの受入条件、BUILD-BACKLOGの事実に誤りがあれば理由を記録し、該当ファイルを人間判断で変更してからテストを更新する。実装を通すための期待値緩和やfixture除外は禁止する
+9. **各スライスの完了前に `SpecQualityReviewer` で独立レビューする。** AC ごとに `PASS / FAIL / UNVERIFIED` と実行証拠を得る。未検証を成功へ読み替えない
 
 ## AI 駆動の実装ループ
 
@@ -133,7 +134,8 @@ Step 0〜3 に従い、
 |---|---|
 | 環境チェック・DLP・ガバナンス（管理） | .github/skills/admin/SKILL.md |
 | Dataverse | .github/skills/dataverse/SKILL.md |
-| データ基盤（Fabric / Databricks / Foundry IQ の構築・検証・MCP 引き渡し） | .github/skills/data-platform/SKILL.md |
+| データ基盤共通（Fabric / Databricks / Foundry IQ の選定・capacity / workspace・plan / apply / verify・MCP 引き渡し） | .github/skills/data-platform/SKILL.md |
+| Microsoft Fabric / Fabric IQ（AdventureWorksLT、日本風 ERP、Fabric SQL Database、semantic model、Ontology、Power BI、Cowork E2E） | .github/skills/fabric/SKILL.md |
 | データ移行（マッピング・投入・照合） | .github/skills/data-migration/SKILL.md |
 | Web Code Apps（React/Vite） | .github/skills/code-apps/SKILL.md |
 | Native Mobile Code Apps（Expo/React Native、Private Preview） | .github/skills/mobile-apps/SKILL.md |

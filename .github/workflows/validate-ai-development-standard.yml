@@ -8,6 +8,8 @@ on:
       - ".github/skills/spec-builder/**"
       - ".github/skills/architecture/**"
       - ".github/skills/cowork/**"
+      - ".github/skills/data-platform/**"
+      - ".github/skills/fabric/**"
       - ".github/skills/standard/**"
       - ".github/skills/README.md"
       - ".github/workflows/validate-ai-development-standard.yml"
@@ -19,6 +21,8 @@ on:
       - ".github/skills/spec-builder/**"
       - ".github/skills/architecture/**"
       - ".github/skills/cowork/**"
+      - ".github/skills/data-platform/**"
+      - ".github/skills/fabric/**"
       - ".github/skills/standard/**"
       - ".github/workflows/validate-ai-development-standard.yml"
   workflow_dispatch:
@@ -37,6 +41,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install declared standard dependencies
         run: |
           python -m pip install -r .github/skills/spec-builder/scripts/requirements.txt
@@ -46,6 +53,8 @@ jobs:
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/spec-builder
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/architecture
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/cowork
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/data-platform
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/fabric
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/standard
       - name: Test spec-builder
         run: python -B -m unittest discover -s .github/skills/spec-builder/tests -p "test_*.py" -v
@@ -53,3 +62,11 @@ jobs:
         run: |
           python -B .github/skills/standard/tests/test_ai_driven_contract.py
           python -B .github/skills/standard/tests/test_quickstart_contract.py
+      - name: Test Fabric IQ ERP demo
+        run: |
+          node --check .github/skills/fabric/scripts/load_adventureworkslt.js
+          python -B -m unittest discover -s .github/skills/fabric/tests -p "test_*.py" -v
+      - name: Test Fabric and Cowork platform skills
+        run: |
+          python -B -m unittest discover -s .github/skills/data-platform/tests -p "test_*.py" -v
+          python -B -m unittest discover -s .github/skills/cowork/tests -p "test_*.py" -v
