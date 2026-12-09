@@ -155,5 +155,6 @@ Step 0〜3 に従い、
 | Azure リファレンスアーキテクチャ（セキュア構成） | .github/skills/azure-infra/SKILL.md |
 | MCP Server 開発（Azure Functions / Copilot Studio 連携） | .github/skills/mcp-server/SKILL.md |
 | リアルタイム音声文字起こし・録音（Azure AI Speech / Code Apps） | .github/skills/realtime-speech/SKILL.md |
+| 多人数同時接続ライブクイズ（Azure Functions / SignalR / Private Storage / Scaffold） | .github/skills/live-quiz/SKILL.md |
 | カスタム コネクタ（自前 API の OAuth コネクタ作成・接続作成・Code Apps 連携） | .github/skills/custom-connector/SKILL.md |
 | SharePoint（Graph API・AAD アプリ登録不要） | .github/skills/sharepoint/SKILL.md |

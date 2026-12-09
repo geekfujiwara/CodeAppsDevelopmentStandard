@@ -1,0 +1,7 @@
+{
+  "name": "live-quiz-functions",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.cjs",
+  "engines": { "node": "24.x" }
+}

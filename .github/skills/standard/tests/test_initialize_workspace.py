@@ -22,6 +22,7 @@ class InitializeWorkspaceTests(unittest.TestCase):
         self.write_source(".github/skills/standard/scripts/auth_helper.py", "shared authentication")
         self.write_source(".github/skills/standard/references/gitignore-template", ".env\n.venv/\n")
         self.write_source(".github/prompts/quickstart.prompt.md", "continue")
+        self.write_source(".github/prompts/live-quiz.prompt.md", "live quiz")
 
     def write_source(self, relative, content):
         path = self.source / relative
@@ -40,6 +41,7 @@ class InitializeWorkspaceTests(unittest.TestCase):
             ".github/agents/example.agent.md",
             ".github/skills/standard/scripts/auth_helper.py",
             ".github/prompts/quickstart.prompt.md",
+            ".github/prompts/live-quiz.prompt.md",
         ):
             self.assertTrue((self.target / relative).is_file())
         self.assertIn(".env", (self.target / ".gitignore").read_text())

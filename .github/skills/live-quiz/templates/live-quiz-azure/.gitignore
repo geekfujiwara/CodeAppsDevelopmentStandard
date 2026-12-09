@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+local.settings.json
+.env
+.env.*
+!.env.example
+auth_helper.json
+msal_token_cache.*
+*.zip
+.live-quiz-local/

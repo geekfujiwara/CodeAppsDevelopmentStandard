@@ -1,0 +1,78 @@
+name: Validate live quiz scaffold
+
+on:
+  pull_request:
+    paths:
+      - ".github/skills/live-quiz/**"
+      - ".github/skills/standard/scripts/initialize_workspace.py"
+      - ".github/skills/standard/tests/test_initialize_workspace.py"
+      - ".github/prompts/live-quiz.prompt.md"
+      - ".github/agents/GeekPowerCode.agent.md"
+      - ".github/skills/README.md"
+      - ".github/workflows/validate-live-quiz.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/skills/live-quiz/**"
+      - ".github/prompts/live-quiz.prompt.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Validate skill contract and public boundary
+        run: |
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/live-quiz
+          python -B .github/skills/live-quiz/scripts/validate_public_boundary.py .github/skills/live-quiz
+          python -B -m unittest discover -s .github/skills/live-quiz/tests -p "test_*.py" -v
+      - name: Scaffold a validation project
+        run: |
+          mkdir -p .ci/live-quiz
+          {
+            echo "APP_DISPLAY_NAME=Example Live Quiz"
+            echo "APP_SHORT_NAME=Example Quiz"
+            echo "APP_SHORT_NAME_UPPER=EXAMPLE QUIZ"
+            echo "APP_SLUG=example-live-quiz"
+            echo "APP_NPM_NAME=example-live-quiz"
+            echo "APP_NPM_SCOPE=@example-live-quiz"
+            echo "EVENT_LABEL=LIVE QUIZ"
+            echo "QUESTION_COUNT=10"
+            echo "QUIZ_THEME=Cloud fundamentals"
+            echo "AZURE_ACCOUNT=operator@example.com"
+            echo "AZURE_TENANT_ID=00000000-0000-0000-0000-000000000000"
+            echo "AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000"
+            echo "AZURE_RESOURCE_GROUP=rg-example-live-quiz"
+            echo "AZURE_LOCATION=japaneast"
+            echo "RESOURCE_PREFIX=example-live-quiz"
+            echo "PRIMARY_ADMIN_UPN=operator@example.com"
+            echo "ACCESS_TENANT_DOMAIN_MAP=00000000-0000-0000-0000-000000000000=example.com"
+            echo "ALWAYS_READY_INSTANCES=0"
+            echo "EXPECTED_PARTICIPANTS=300"
+          } > .ci/live-quiz/answers.env
+          python -B .github/skills/update-skills/scripts/scaffold_from_template.py \
+            --template .github/skills/live-quiz/templates/live-quiz-azure \
+            --target .ci/live-quiz/app \
+            --env .ci/live-quiz/answers.env \
+            --write-env .ci/live-quiz/app/.env
+      - name: Build and test the generated app
+        working-directory: .ci/live-quiz/app
+        run: |
+          python -B ../../../.github/skills/live-quiz/scripts/validate_public_boundary.py . --generated
+          npm install --no-audit --no-fund
+          npm run build
+          npm test
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+          LIVE_QUIZ_LOAD_USERS=75 npm run test:load
