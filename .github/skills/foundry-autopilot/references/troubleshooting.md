@@ -2974,3 +2974,33 @@ Feedback等の既知signatureだけをauto-merge候補にし、diff path・file/
 PR本文はsignatureのauto-merge候補可否ではなく、実際のvalidation結果・失敗理由・変更量と
 repair agentの設定有無を表示する。診断記録だけなら`diagnostic:`タイトル・draft・`Refs`参照とし、
 修復済みとは表現せず、Issueの自動closeやauto-mergeもしない。
+
+## 136. Logic Apps mail trigger が未承認対象・旧session・不明送信で壊れる
+
+**症状**:
+
+- plan hash は同じなのに別 Logic App / Foundry project へ書き込める。
+- agent が `trade_mail_event` / `trade_mail_delivery` を実装していない。
+- RBAC 伝播前、旧version、前Logic App identityのsessionでmailを処理する。
+- Outlook send / claim callback の失敗後に後続mailが送られる。
+- `SharedMailboxOnNewEmailV2` がFolderNotFoundになる。
+
+**恒久対策済み**:
+
+- `provision_mail_trigger.py` は subscription / resource group / Logic App 名 / location /
+  Outlook connection / Foundry project scope / allowed role / provider / agent endpoint /
+  definition を1つのplan hashへ入れる。
+- `trade_mail_capabilities` は一度限りのsessionで `trade-mail-v1` と2 invocation typeを確認し、
+  probe sessionはbackground workerなしでstopする。
+- first writeはDisabled。`Microsoft.Logic`登録、RBAC・principal・role assignmentのread-back後に
+  prepare receiptを出し、receipt hash + workflow ETagを使う別`--enable`だけが有効化する。
+- prepareとenableはworkflowをDisabled化し、active runのdrain後に本番mail sessionを削除する。
+  publisherはactive sessionを途中で切らず、新version contractをprobeして本番sessionは保持する。
+- Outlook triggerはconnector契約どおり`folderId`を使い、attachment filterでメールを除外しない。
+- sendとclaimのfailure/timeoutはdelivery callbackに依存せずstop変数を設定し、後続sendを止める。
+- `TestWorker`のqueue claimはETag + `claimtoken`で所有者をfenceし、cancel/stale回収を
+  conditional updateにする。publish前に`setup_evaluation_dataverse.py --check`相当で
+  schemaを確認し、未移行ならcontainer publishを止める。
+
+詳細は [logic-app-mail-trigger.md](logic-app-mail-trigger.md) と
+`mail_invocations.py` / `provision_mail_trigger.py` を参照する。

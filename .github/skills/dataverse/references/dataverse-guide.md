@@ -335,11 +335,32 @@ try {
 { "{prefix}_customerid_contact@odata.bind": "/contacts({contact-id})" }
 ```
 
+### メール送信元を取引先 account へ解決する
+
+メール本文から会社名を推測して `account` を確定しない。次の2層を使う。
+
+1. 標準 `account` に会社名・代表メールを持たせる。
+2. 業務要件固有の alias table に、正規化したemail、人物alias、buyer/supplier role、
+   `account` Lookup、有効flagを持たせる。email/alias keyをalternate keyにする。
+
+```text
+trade case  --customerid--> account
+            --supplierid--> account
+trade party alias --accountid--> account
+```
+
+メール受信時は `aliaskey = trim + lower(email)` で完全一致し、company display nameは
+`account.name` を正として読む。alias snapshotは検索補助に使うが、account更新後も
+snapshotを優先しない。曖昧、重複、inactiveのaliasではLookupを設定せず人サポートへ回す。
+
 ### 再利用するか新規にするかの判断軸
 
 - 標準/既存テーブルの**列が要件をおおむね満たす** → 再利用（不足列はカスタム列として追加）。
 - 既存テーブルと**概念が重複**する → 新規作成しない（二重管理になる）。
 - 既存にない**要件固有の概念** → 新規作成。
+- `product` など標準テーブルがその環境で本当に提供されていない／有効化されていない場合だけ、
+  環境メタデータの実測根拠を設計書へ残したうえで要件固有のproduct tableを作る。
+  標準productと同じ概念のカスタムtableを並列で運用しない。
 
 ---
 

@@ -38,6 +38,7 @@ from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
 from .conversation_assets import ConversationAssets
 from .incoming_files import IncomingFiles, describe as describe_files
+from .mail_invocations import is_capability_probe_session
 from .outbound_formatting import normalize_teams_markdown
 from .skill_activation import activate_requested
 from .usage import build_usage_tool, record_turn
@@ -268,6 +269,10 @@ class TeammateAgent(AgentInterface):
         self._test_worker = None
         self.schedule_book = None
         self.schedule_client = None
+        self.mail_invocation_handler = None
+        self._capability_probe = is_capability_probe_session(
+            os.getenv("FOUNDRY_AGENT_SESSION_ID")
+        )
 
         logger.info(
             "Teammate ready (deployment=%s, mcp_servers=%d, toolbox=%s, skills=%d)",
@@ -307,6 +312,11 @@ class TeammateAgent(AgentInterface):
         return servers
 
     async def initialize(self) -> None:
+        if self._capability_probe:
+            logger.info(
+                "Mail capability probe: background workers are disabled"
+            )
+            return
         self._brain = CopilotBrain(
             project_endpoint=self._project_endpoint,
             model=self._deployment,

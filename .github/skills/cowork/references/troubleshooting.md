@@ -2,6 +2,15 @@
 
 正常系は [../SKILL.md](../SKILL.md) を参照。ここでは実際に遭遇したエラーと対処を記録する。
 
+## InvalidAgentSkill: unexpected frontmatter fields
+
+Cowork 配布用 `SKILL.md` のトップレベルで許可されるのは `name`、`description`、
+`license`、`metadata`、`compatibility` のみ。開発用スキルの規約にある `category` /
+`triggers` をコピーするとアップロード検証で拒否される。トリガー語は `description` に書き、
+分類情報が必要なら `metadata` 配下に置く。本文は変更せず、ZIP を再ビルドして再検証する。
+恒久対策として業務パッケージのビルドスクリプトで YAML を読み、
+`validate_skill_frontmatter` によりソースと展開後の両方を毎回検証する。
+
 ## 標準 Dataverse プラグインの切り分けとフォールバック
 
 | 症状 | 対応 |

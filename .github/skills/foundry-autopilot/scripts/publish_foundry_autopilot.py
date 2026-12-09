@@ -113,6 +113,10 @@ FOUNDRY_MONITORING_ROLES = (
     "Log Analytics Reader",
     "Privileged Monitoring Data Reader",
 )
+MAIL_INVOCATION_CONTRACT = "trade-mail-v1"
+MAIL_INVOCATION_TYPES = {"trade_mail_event", "trade_mail_delivery"}
+MAIL_CAPABILITY_SESSION_PREFIX = "mail-capability-probe-"
+MAIL_PRODUCTION_SESSION = "logic-app-mail-trigger"
 
 AGENT_DISPLAY_NAME_MAX = 32
 POLL_INTERVAL_SECONDS = 10
@@ -381,7 +385,33 @@ def assert_image_deployment_exists() -> None:
     )
 
 
-def preflight(display_name: str) -> list[dict]:
+def assert_evaluation_queue_schema(env_path: Path | None) -> None:
+    if not (
+        (os.environ.get("DATAVERSE_URL") or "").strip()
+        and (os.environ.get("PUBLISHER_PREFIX") or "").strip()
+    ):
+        return
+    script = Path(__file__).resolve().parent / "setup_evaluation_dataverse.py"
+    command = [sys.executable, str(script), "--check"]
+    if env_path is not None:
+        command.extend(["--env", str(env_path)])
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip()[-1200:]
+        raise PreflightError(
+            "評価Hubのclaimtoken schemaが未準備です。"
+            "setup_evaluation_dataverse.py を --check なしで実行してから"
+            f"再配備してください。\n{detail}"
+        )
+
+
+def preflight(display_name: str, env_path: Path | None = None) -> list[dict]:
     print("== 事前チェック ==")
     # AZURE_AI_ACCOUNT / AZURE_AI_PROJECT are needed only after the version exists,
     # so leaving them out fails halfway through and leaves an ungranted version behind.
@@ -406,6 +436,7 @@ def preflight(display_name: str) -> list[dict]:
     print(f"  OK 要求する resource app: {len(scopes)} 件")
     assert_primary_and_judge_deployments_exist()
     assert_image_deployment_exists()
+    assert_evaluation_queue_schema(env_path)
     return scopes
 
 
@@ -424,11 +455,22 @@ def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
 
 
+def mail_invocations_enabled() -> bool:
+    explicit = (os.environ.get("MAIL_TRIGGER_ENABLED") or "").strip().lower()
+    if explicit:
+        return explicit == "true"
+    return bool((os.environ.get("MAIL_TRIGGER_CONNECTION_ID") or "").strip())
+
+
+def invocations_enabled() -> bool:
+    return schedules_enabled() or mail_invocations_enabled()
+
+
 def container_protocols() -> list[dict]:
     version = (os.environ.get("ACTIVITY_PROTOCOL_VERSION") or "").strip() or "v1"
     protocols = [{"protocol": "activity_protocol", "version": version}]
-    # The schedule timer (B11) reaches the container through the Invocations route.
-    if schedules_enabled():
+    # Logic Apps schedule and mailbox triggers both use the Invocations route.
+    if invocations_enabled():
         protocols.append({"protocol": "invocations", "version": "v1"})
     return protocols
 
@@ -468,7 +510,8 @@ def build_version_body() -> dict:
         "COPILOT_MODEL_PROVIDER", "COPILOT_MODEL_ENDPOINT",
         "USAGE_WORKSPACE_ID", "USAGE_ALL_VISIBLE", "USAGE_ADMIN_IDS",
         "USAGE_PRICE_INPUT_PER_1M", "USAGE_PRICE_OUTPUT_PER_1M", "USAGE_PRICE_CACHED_PER_1M",
-        "SCHEDULE_ENABLED", "EMAIL_CHANNEL_ENABLED", "REACTIONS_ENABLED",
+        "SCHEDULE_ENABLED", "MAIL_TRIGGER_ENABLED", "EMAIL_CHANNEL_ENABLED",
+        "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
     ):
@@ -522,10 +565,10 @@ def agent_endpoint(with_auth_scheme: bool = False) -> dict:
     protocols = ["activity"]
     config: dict = {"activity": {"enable_m365_public_endpoint": True}}
     schemes = [{"type": "BotServiceRbac"}]
-    if schedules_enabled():
+    if invocations_enabled():
         protocols.append("invocations")
         config["invocations"] = {}
-        # The Logic App timer calls Invocations with its managed identity, not through Bot Service.
+        # Logic Apps calls Invocations with its managed identity, not through Bot Service.
         schemes.append({"type": "Entra"})
     endpoint: dict = {"protocols": protocols, "protocol_configuration": config}
     if with_auth_scheme:
@@ -534,7 +577,7 @@ def agent_endpoint(with_auth_scheme: bool = False) -> dict:
 
 
 def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishing: bool) -> None:
-    """Expose Invocations for the schedule timer (B11) on an agent that was published without it.
+    """Expose Invocations for Logic Apps on an agent that was published without it.
 
     The PATCH replaces protocol_configuration wholesale, and access_boundaries cannot be patched
     back, so it only runs right before a publish, which puts the boundaries back and keeps
@@ -722,6 +765,58 @@ def list_sessions(base: str, agent_name: str) -> list[dict]:
             return sessions
 
 
+def probe_mail_invocation_contract(base: str, agent_name: str) -> None:
+    token = authentication().get_token(FOUNDRY_SCOPE)
+    probe_session = f"{MAIL_CAPABILITY_SESSION_PREFIX}{uuid.uuid4()}"
+    endpoint = (
+        f"{base}/agents/{agent_name}/endpoint/protocols/invocations"
+        f"?api-version=v1&agent_session_id={probe_session}"
+    )
+    try:
+        response = requests.post(
+            endpoint,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"type": "trade_mail_capabilities"},
+            timeout=60,
+        )
+    finally:
+        cleanup = requests.post(
+            (
+                f"{base}/agents/{agent_name}/endpoint/sessions/"
+                f"{probe_session}:stop?api-version=v1"
+            ),
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=60,
+        )
+        if not cleanup.ok and cleanup.status_code != 404:
+            raise PreflightError(
+                "Mail capability probe session を停止できませんでした: "
+                f"{cleanup.status_code} {cleanup.text[:600]}"
+            )
+    if not response.ok:
+        raise PreflightError(
+            "新しい version の mail Invocations を確認できませんでした: "
+            f"{response.status_code} {response.text[:1200]}"
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise PreflightError(
+            "Mail capability probe が JSON を返しませんでした。"
+        ) from exc
+    if (
+        payload.get("contract") != MAIL_INVOCATION_CONTRACT
+        or payload.get("implemented") is not True
+        or not MAIL_INVOCATION_TYPES.issubset(
+            set(payload.get("types") or [])
+        )
+    ):
+        raise PreflightError(
+            "新しい version が mail invocation contract を実装していません: "
+            f"{json.dumps(payload, ensure_ascii=False)}"
+        )
+
+
 def recycle_stale_sessions(base: str, agent_name: str, version: str, *, delete: bool) -> None:
     """Sessions are bound to the version they were created on, so existing chats keep old code."""
     url = f"{base}/agents/{agent_name}/endpoint/sessions"
@@ -734,16 +829,60 @@ def recycle_stale_sessions(base: str, agent_name: str, version: str, *, delete: 
     for session in stale:
         pinned = (session.get("version_indicator") or {}).get("agent_version")
         session_id = session["agent_session_id"]
-        if delete:
+        production_mail_session = session_id == MAIL_PRODUCTION_SESSION
+        probe_session = session_id.startswith(
+            MAIL_CAPABILITY_SESSION_PREFIX
+        )
+        if production_mail_session:
+            print(
+                f"  保持 {session_id[:12]}…（version {pinned}）。"
+                "Logic App をDisabled化してrun drain後、"
+                "provision_mail_trigger.py で計画切替してください。"
+            )
+        elif delete or probe_session:
             foundry_request("DELETE", f"{url}/{session_id}?api-version=v1")
             print(f"  削除 {session_id[:12]}…（version {pinned}）")
         else:
             print(f"  残存 {session_id[:12]}…（version {pinned}）")
-    if stale and not delete:
+    if any(
+        not (
+            session["agent_session_id"] == MAIL_PRODUCTION_SESSION
+            or session["agent_session_id"].startswith(
+                MAIL_CAPABILITY_SESSION_PREFIX
+            )
+        )
+        for session in stale
+    ) and not delete:
         print(
             "  ! このままだと既存のチャットは古いコードで動き続けます。"
             "--recycle-sessions で削除してください（troubleshooting.md #83）。"
         )
+
+
+def validate_mail_and_recycle_sessions(
+    base: str,
+    agent_name: str,
+    version: str,
+    *,
+    delete: bool,
+) -> bool:
+    if mail_invocations_enabled():
+        try:
+            probe_mail_invocation_contract(base, agent_name)
+        except (PreflightError, requests.RequestException) as exc:
+            print(
+                "新しい version のmail contract検証に失敗しました。"
+                f"既存mail sessionを保持します: {exc}",
+                file=sys.stderr,
+            )
+            return False
+    recycle_stale_sessions(
+        base,
+        agent_name,
+        version,
+        delete=delete,
+    )
+    return True
 
 
 def wait_until_active(base: str, agent_name: str, version: str, api_version: str) -> dict:
@@ -1053,7 +1192,7 @@ def main() -> int:
 
     try:
         display_name = require("AGENT_DISPLAY_NAME")
-        scopes = preflight(display_name)
+        scopes = preflight(display_name, env_path)
         version_body = build_version_body()
         assert_autopilot_version_body(version_body)
         app_version = os.environ.get("TEAMS_APP_VERSION", "1.0.0")
@@ -1145,6 +1284,13 @@ def main() -> int:
     if any(scheme.get("type") == "BotServiceRbac" for scheme in schemes):
         print("  OK 既に設定済みなので PATCH をスキップします")
     else:
+        if args.container_only:
+            print(
+                "  NG container-only の前提となる BotServiceRbac がありません。"
+                "access_boundaries を復元できる通常 publish を先に実行してください。",
+                file=sys.stderr,
+            )
+            return 1
         foundry_request(
             "PATCH",
             f"{base}/agents/{agent_name}?api-version={api_version}",
@@ -1152,13 +1298,19 @@ def main() -> int:
         )
         print("  OK")
 
-    if schedules_enabled():
-        print("\n== 定期実行の受け口（Invocations）を確認します ==")
+    if invocations_enabled():
+        print("\n== Logic Apps の受け口（Invocations）を確認します ==")
         ensure_invocations(base, agent_name, api_version, publishing=not args.container_only)
 
     if args.container_only:
+        if not validate_mail_and_recycle_sessions(
+            base,
+            agent_name,
+            version,
+            delete=args.recycle_sessions,
+        ):
+            return 1
         print("\n--container-only なので M365 への再発行は行いません。")
-        recycle_stale_sessions(base, agent_name, version, delete=args.recycle_sessions)
         return 0
 
     print("\n== Autopilot として M365 に発行します ==")
@@ -1180,6 +1332,13 @@ def main() -> int:
             "teamsAppId": published["teamsAppId"], "titleId": published["titleId"],
         }, indent=2) + "\n", encoding="utf-8",
     )
+    if not validate_mail_and_recycle_sessions(
+        base,
+        agent_name,
+        version,
+        delete=args.recycle_sessions,
+    ):
+        return 1
 
     print(
         "\n公開要求を送信しました。Agent template としての利用開始は未確認です。次の確認を必須とします:\n"
@@ -1197,6 +1356,11 @@ def main() -> int:
     print("  Type=Agent template と採用可能であることを確認するまで、デプロイ完了とは報告しないでください。")
     if schedules_enabled():
         print("  定期実行: python scripts/provision_schedule_trigger.py --execute でタイマー（Logic App）を作成")
+    if mail_invocations_enabled():
+        print(
+            "  メール受信: python scripts/provision_mail_trigger.py で plan → prepare "
+            "→ enable の順にLogic Appを作成"
+        )
     return 0
 
 

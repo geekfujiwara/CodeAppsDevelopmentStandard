@@ -97,9 +97,10 @@ class Dataverse:
     async def try_patch(
         self, entity_set: str, row_id: str, record: dict[str, Any], *, etag: str | None
     ) -> bool:
+        if not etag:
+            raise ValueError("A Dataverse ETag is required for conditional updates.")
         headers = await self._headers()
-        if etag:
-            headers["If-Match"] = etag
+        headers["If-Match"] = etag
         client = await self._http()
         response = await client.patch(
             f"/{entity_set}({row_id})", headers=headers, json=record

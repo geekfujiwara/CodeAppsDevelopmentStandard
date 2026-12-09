@@ -153,6 +153,15 @@ $skills = Get-ChildItem $skillsDir -Directory
 foreach ($s in $skills) {
     if (-not (Test-Path (Join-Path $s.FullName "SKILL.md"))) { Write-Error "SKILL.md が見つかりません: $($s.Name)" }
 }
+$pythonForValidation = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pythonForValidation) { $pythonForValidation = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $pythonForValidation) {
+    Write-Error "Python が見つからないため Cowork SKILL.md frontmatter を検証できません。"
+}
+& $pythonForValidation.Source (Join-Path $PSScriptRoot 'validate_skill_frontmatter.py') --skills $skillsDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Cowork 配布用 SKILL.md frontmatter に問題があります（上の ERROR を参照）。"
+}
 
 # --- zip 生成（manifest.built.json を manifest.json 名でルートに入れる）---
 $dist = Join-Path $root "dist"
@@ -196,6 +205,11 @@ foreach ($md in Get-ChildItem $stagedSkills -Recurse -Filter 'SKILL.md') {
     New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
     Copy-Item $builderPath (Join-Path $scriptsDir 'report_builder.py') -Force
     Copy-Item $templatePath (Join-Path $scriptsDir 'report-template.html') -Force
+}
+& $pythonForValidation.Source (Join-Path $PSScriptRoot 'validate_skill_frontmatter.py') --skills $stagedSkills
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Error "展開後の Cowork SKILL.md frontmatter に問題があります（上の ERROR を参照）。"
 }
 
 # 結果の見せ方（チャットのグラフ・HTML レポート）が省かれない書き方か。差し込んだ後の本文で確かめる（troubleshooting.md #52・#53）
