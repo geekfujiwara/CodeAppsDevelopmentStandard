@@ -109,7 +109,7 @@ API キー・PAT は使わない。Search は `aadOrApiKey` を有効化し、�
 
 ## 8. 既知の制約
 
-- Fabric IQ Ontology の定義 API は新規 item に対して `{}` を返し、entity / binding の公開オーサリング API は未提供（2026-09 時点）。
+- Generation 2 Fabric Ontology は TMDL item definition で table / entity / relationship / binding を公開 REST から create、read-back、update できる。旧 experience の item definition とは世代を分ける。
 - Fabric Ontology knowledge source は `minimal` reasoning を受け付けない。`low` 以上を使う。
 - Foundry IQ の `minimal` retrieve は `intents`、`low` 以上は `messages` を入力にする。
 - Databricks metric view はディメンション経由の多段 join で列解決に失敗することがある。join 済み view を source にする。

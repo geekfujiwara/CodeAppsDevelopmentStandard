@@ -42,7 +42,7 @@
 | 基盤 | MCP | 公開先スキル |
 |---|---|---|
 | Dataverse | Dataverse MCP（環境の `allowedmcpclients`） | cowork / copilot-studio-v2 |
-| Fabric IQ Ontology | Ontology MCP エンドポイント | cowork / copilot-studio / foundry-autopilot |
+| Fabric IQ Ontology | Ontology MCP エンドポイント | copilot-studio / foundry-autopilot。Cowork は Power BI report + semantic model 経路 |
 | Databricks | managed MCP（Genie Agent / Databricks SQL） | copilot-studio / foundry-autopilot |
 | Foundry IQ | knowledge base MCP（`knowledge_base_retrieve`） | copilot-studio / foundry-autopilot |
 | 上記以外（基幹 DB・ファイル） | 自前 MCP Server | [mcp-server スキル](../../mcp-server/SKILL.md) |

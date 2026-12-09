@@ -86,6 +86,27 @@ class DeployPlatformTest(unittest.TestCase):
         self.assertEqual(out["created"], [])
         self.assertFalse([call for call in session.calls if call["method"] == "POST"])
 
+    def test_existing_workspace_on_other_capacity_is_not_reassigned(self):
+        session = FakeSession()
+        session.add(
+            "GET",
+            r"/v1/capacities$",
+            FakeResponse(200, {"value": [{"id": "cap-id", "displayName": "contosodatafabric"}]}),
+        )
+        session.add(
+            "GET",
+            r"/v1/workspaces$",
+            FakeResponse(
+                200,
+                {"value": [{"id": "ws", "displayName": "contoso-data-workspace", "capacityId": "other-cap"}]},
+            ),
+        )
+        step = {"capacityName": "contosodatafabric", "workspaceName": "contoso-data-workspace",
+                "lakehouseName": "contoso_data_lakehouse", "ontologyName": "contoso_data_ontology"}
+        with self.assertRaisesRegex(SystemExit, "別 capacity"):
+            ensure_fabric_items(api("fabric", session), step)
+        self.assertFalse([call for call in session.calls if call["method"] == "POST"])
+
     def test_warehouse_created_once(self):
         session = FakeSession()
         session.add("GET", r"/sql/warehouses$", FakeResponse(200, {"warehouses": []}))

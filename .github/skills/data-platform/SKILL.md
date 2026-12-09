@@ -1,6 +1,6 @@
 ---
 name: data-platform
-description: "architecture で選定したデータ基盤（Microsoft Fabric / Azure Databricks / Foundry IQ）を、事前確認 → plan と hash 承認 → デプロイ → セマンティック層 → runtime 検証 → 計算停止まで API で構築し、MCP 接続情報を Cowork / Copilot Studio / Foundry へ引き渡す。Dataverse は dataverse スキル、データ投入は data-migration スキルへ委譲する。"
+description: "architecture で選定したデータ基盤（Microsoft Fabric / Azure Databricks / Foundry IQ）を、事前確認 → plan と hash 承認 → デプロイ → セマンティック層 → runtime 検証 → 計算停止まで構築し、MCP は Copilot Studio / Foundry へ、Cowork は Power BI report 経由へ引き渡す。既存 F0 On-demand Billing 容量を再利用し、Fabric Ontology を Power BI semantic model から生成または TMDL で構成できる。Dataverse は dataverse スキル、データ投入は data-migration スキルへ委譲する。"
 category: data
 triggers:
   - "データ基盤を構築"
@@ -33,7 +33,7 @@ Foundry IQ はデータストアではなく、文書やオントロジーを根
 | 変更は hash 承認 | `plan` → `planHash` を提示 → `apply --approve-hash`。削除はスキルに含めない |
 | 実測で判定 | HTTP 200・リソース存在・MCP の initialize だけで成功にしない。業務の正解まで確認する |
 | キーレス | Entra トークン（standard の `auth_helper`）とロールで認可する。API キー・PAT を使わない |
-| コストを止める | 検証後は必ず `manage_compute.py stop` を実行し、常時課金されるリソースを報告する |
+| 課金対象を制御する | 新規の専用容量なら検証後に停止し、既存・共有 F0 は勝手に pause せず従量カテゴリと spend limit を確認する |
 
 ## サブリファレンス
 
@@ -42,6 +42,7 @@ Foundry IQ はデータストアではなく、文書やオントロジーを根
 | [設計](references/design.md) | 責務分担、契約、状態分類、安全モデル、認証スコープ |
 | [テスト計画](references/test-plan.md) | Unit / Contract / Live / E2E の ID と合格基準 |
 | [Microsoft Fabric](references/fabric.md) | capacity・workspace・Lakehouse・Ontology item・Ontology MCP |
+| [Fabric IQ ERP デモ](../fabric-iq-erp-demo/SKILL.md) | AdventureWorksLT の日本風変換、Power BI semantic model、Ontology、Copilot Cowork の読み取り専用デモ |
 | [Azure Databricks](references/databricks.md) | workspace・SQL warehouse・metric view・Genie・managed MCP |
 | [Foundry IQ](references/foundry-iq.md) | Search・knowledge source・knowledge base・retrieve / MCP |
 | [Dataverse への委譲](references/dataverse.md) | system of record が Dataverse の場合の担当範囲 |
@@ -76,7 +77,7 @@ python $dp/recommend_platform.py --requirements spec/data-requirements.json --ou
 | # | 確認事項 | 合格条件 |
 |---|---|---|
 | 1 | subscription・region・名前 prefix | `.env` の `AZURE_SUBSCRIPTION_ID` / `DP_LOCATION` / `DP_NAME_PREFIX` が確定 |
-| 2 | 課金の承認 | Fabric capacity・Databricks warehouse・AI Search・モデルの概算と停止方法に合意 |
+| 2 | 課金の承認 | 既存 F0 / paid capacity・Databricks warehouse・AI Search・モデルの概算と停止方法に合意 |
 | 3 | 権限 | 対象 subscription の Contributor + User Access Administrator 相当、Fabric capacity 管理者 UPN |
 | 4 | テナント設定 | Fabric IQ Ontology（preview）が有効、Databricks の serverless SQL が利用可能 |
 | 5 | データ分類 | 投入データに個人情報・機密情報が含まれるか、公開先（Copilot Studio / Cowork / Foundry）の利用者範囲 |
@@ -121,8 +122,13 @@ python $dp/configure_semantics.py apply --plan .data-platform/plan-databricks-ge
 python $dp/configure_semantics.py plan --target foundry-kb --spec spec/semantics.json --with-fabric-ontology
 ```
 
-Fabric IQ Ontology の entity / relationship / binding は公開オーサリング API が無いため、
-[ブラウザ自動化方針](../standard/references/browser-automation.md)に従い、Edge プロファイルを確認してから統合ブラウザで構成する（手順は [fabric.md](references/fabric.md)）。
+Generation 2 Ontology は公開 item definition（TMDL）で `.platform`、table、entity、relationship、binding を
+Git / REST の `create`、`getDefinition`、`updateDefinition` から管理できる。
+定義の生成・適用・read-back は [Fabric IQ ERP demo](../fabric-iq-erp-demo/SKILL.md) の builder を参照する。
+旧 Ontology experience または `Generate Ontology` の対話的補正だけは
+[ブラウザ自動化方針](../standard/references/browser-automation.md)に従い、Edge プロファイルを確認して UI で構成する（手順は [fabric.md](references/fabric.md)）。
+既存 semantic model が一つの正である場合は `Generate Ontology` も候補だが、entity key・relationship binding・metric を生成後に必ずレビューする。
+Cowork へ渡す場合は Ontology を直接接続先とせず、同じ semantic model を使う Power BI report を入口にする。
 
 ### Step 7: runtime を検証する
 
@@ -141,7 +147,7 @@ python $dp/verify_platform.py --check all --spec spec/semantics.json --emit-mcp 
 | 公開先 | スキル |
 |---|---|
 | Copilot Studio | [copilot-studio](../copilot-studio/SKILL.md) / [copilot-studio-v2](../copilot-studio-v2/SKILL.md) |
-| Cowork | [cowork](../cowork/SKILL.md) |
+| Cowork（Power BI report 経由） | [cowork](../cowork/SKILL.md) |
 | Foundry Agent / Teams | [foundry-autopilot](../foundry-autopilot/SKILL.md) |
 
 公開後は、公開先の実利用者 ID で [テスト計画 §6](references/test-plan.md#6-e2e-テストmcp-クライアント) を実行する。
@@ -153,3 +159,6 @@ python $dp/manage_compute.py stop --target all
 ```
 
 Fabric `Paused`、warehouse `STOPPED` を確認し、停止できない課金（AI Search の時間課金、Databricks managed RG の NAT Gateway・Public IP、モデルのトークン従量）を利用者に報告する。
+ただし既存・共有 F0 capacity は pause により他 workspace も止める。所有者の専用容量ではない場合は停止せず、
+作成 item を閉じ、On-demand Billing category の consumption / spend limit / storage charge を報告する。
+専用 F0 の所有者が停止を明示承認した場合だけ `--approve-f0-pause` を付ける。

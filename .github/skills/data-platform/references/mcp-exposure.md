@@ -29,7 +29,7 @@
 | 公開先 | 手順 | 注意 |
 |---|---|---|
 | Copilot Studio | [copilot-studio](../../copilot-studio/SKILL.md) / [copilot-studio-v2 の MCP](../../copilot-studio-v2/references/mcp-servers.md) | カスタムコネクタの OAuth audience を上表に合わせる。DLP / ACP を admin スキルで確認 |
-| Cowork | [cowork のカスタム MCP コネクタ](../../cowork/references/custom-mcp-connector.md) | Scope を対象 audience の `/.default` にする |
+| Cowork | Fabric は [Fabric IQ Power BI report](../../cowork/references/fabric-iq.md)、Dataverse 外の MCP は [custom MCP connector](../../cowork/references/custom-mcp-connector.md) | Cowork の Fabric IQ plugin は Ontology MCP を直接 ground しない。Power BI report + semantic model を入口にする |
 | Foundry Agent | [foundry-autopilot](../../foundry-autopilot/SKILL.md) | Foundry IQ は project connection 経由で接続できる |
 
 ## 検証の原則

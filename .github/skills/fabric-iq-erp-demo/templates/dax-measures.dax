@@ -1,0 +1,31 @@
+売上高 JPY :=
+SUM ( FactSalesOrderLine[LineTotalJPY] )
+
+受注額 JPY :=
+SUM ( FactSalesOrder[TotalDueJPY] )
+
+受注件数 :=
+DISTINCTCOUNT ( FactSalesOrder[SalesOrderKey] )
+
+顧客数 :=
+DISTINCTCOUNT ( DimCustomer[CustomerKey] )
+
+平均受注額 JPY :=
+DIVIDE ( [受注額 JPY], [受注件数] )
+
+受注数量 :=
+SUM ( FactSalesOrderLine[OrderQuantity] )
+
+平均販売単価 JPY :=
+DIVIDE ( [売上高 JPY], [受注数量] )
+
+粗利概算 JPY :=
+SUMX (
+    FactSalesOrderLine,
+    FactSalesOrderLine[LineTotalJPY]
+        - FactSalesOrderLine[OrderQuantity]
+            * RELATED ( DimProduct[StandardCostJPY] )
+)
+
+デモ値注記 :=
+"固定デモ換算 1 USD = 150 JPY。実会計・税務・為替では使用不可。"

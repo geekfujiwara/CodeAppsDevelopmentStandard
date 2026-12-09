@@ -5,6 +5,7 @@ package-lock.json
 # Customer-sensitive local workspace
 /spec/
 /private-dev/
+.local/
 *.xlsx
 *.xlsm
 *.xls

@@ -1,6 +1,6 @@
 ---
 name: cowork
-description: "Copilot Cowork で Microsoft 標準の Dataverse プラグインを第一候補に使い、業務の Agent Skills を開発・配布する。標準経路で要件を満たせない場合は、既存のカスタム MCP コネクタ（Entra OAuth・M365 アプリパッケージ）をフォールバックとして利用する。"
+description: "Copilot Cowork で用途に応じて Fabric IQ の Power BI report 経路または Microsoft 標準 Dataverse プラグインを選び、業務 Agent Skills を開発・配布する。標準経路で要件を満たせない場合だけ既存カスタム MCP コネクタ（Entra OAuth・M365 アプリパッケージ）をフォールバックにする。"
 category: automation
 triggers:
   - "Cowork"
@@ -15,6 +15,8 @@ triggers:
   - "Dataverse MCP コネクタ"
   - "Microsoft Dataverse プラグイン"
   - "Dataverse Cowork"
+  - "Fabric IQ Cowork"
+  - "Power BI report Cowork"
   - "自前 MCP を Cowork で使いたい"
   - "Cowork に MCP Server を追加"
   - "remoteMcpServer"
@@ -30,16 +32,23 @@ triggers:
   - "Cowork スキル"
 ---
 
-# Cowork 開発（標準 Dataverse プラグイン優先）
+# Cowork 開発（分析は Fabric IQ、業務 write は Dataverse を標準経路にする）
 
-Dataverse への接続は **Microsoft 標準の Microsoft Dataverse プラグイン（プレビュー）を第一候補**にする。
+Fabric / Power BI の分析は **Fabric IQ plugin**、Dataverse の業務 read / write は
+**Microsoft 標準の Microsoft Dataverse プラグイン（プレビュー）**を第一候補にする。
+Fabric IQ plugin は Cowork に既定インストール済みで、Power BI report と背後の semantic model を grounding する。
 管理者が対象者へインストールし、利用者本人が環境 URL を指定して接続する。
 開発者は業務固有の **Agent Skills** に集中し、標準経路では接続を再実装しない。
 
 | 経路 | 接続と配布 | 手順 |
 |---|---|---|
-| **標準（既定）** | Microsoft Dataverse プラグイン + 必要なら業務スキルのみのパッケージ。独自の `agentConnectors`・Entra OAuth アプリ・シークレット・OAuth registration・`allowedmcpclients` 追加登録は不要 | [標準プラグインの利用と業務スキルの配布](references/standard-dataverse-plugin.md) |
+| **Fabric analysis** | Fabric IQ plugin + Power BI report。Attach / URL / report 名で接続し、結果をメール・文書・会議へ渡す | [Fabric IQ in Cowork](references/fabric-iq.md) |
+| **Dataverse read / write** | Microsoft Dataverse プラグイン + 必要なら業務スキルのみのパッケージ。独自の `agentConnectors`・Entra OAuth アプリ・シークレット・OAuth registration・`allowedmcpclients` 追加登録は不要 | [標準プラグインの利用と業務スキルの配布](references/standard-dataverse-plugin.md) |
 | **フォールバック** | 標準経路で満たせない要件について、承認された既存カスタム MCP 接続を利用。独自コネクタを含む M365 アプリパッケージを配布 | 本文 Step 3〜10。自前サーバーの場合は [custom-mcp-connector.md](references/custom-mcp-connector.md) も参照 |
+
+> 2026-12 時点の重要な境界: Cowork は Power BI report と背後の semantic model を直接利用できるが、
+> Ontology、Lakehouse、Eventhouse、SQL Database item、Power BI dashboard、paginated report を直接 grounding しない。
+> Ontology と Cowork を同じデモで使う場合は共有 semantic model を作り、Cowork の入口を Power BI report にする。
 
 ## `spec/SPEC.md` 承認後にスキルを作る
 
@@ -67,14 +76,15 @@ KPI / バブル / 傾向が不要なら SPEC に `N/A` と理由を記録し、s
 > Cowork から扱う場合は [自前 MCP Server をコネクタにする](references/custom-mcp-connector.md) を併せて読む
 > （差分は Step 3 の権限・Step 4 の可否・Step 5 の Scope・Step 6 の URL の 4 点だけ）。
 
-> 前提: 利用テナントが [Frontier プレビュー](https://adoption.microsoft.com/en-us/copilot/frontier-program/) に参加していること。
-> **会社環境で Cowork の利用が許可されている場合のみ**このスキルを使用してください。利用可否が不明な場合は管理者に確認してください。
+> 前提: 会社環境で Cowork の利用が許可され、Fabric IQ なら Microsoft 365 Copilot と使用量課金、カスタム業務 plugin なら必要な Frontier 対象があること。
+> 利用可否が不明な場合は管理者に確認してください。Fabric IQ plugin 自体が GA でも、Cowork の契約・地域・DLP 制約は別途確認する。
 > 異常系・トラブルシュートは [references/troubleshooting.md](references/troubleshooting.md) を参照。
 
 ## サブリファレンス
 
 | リファレンス | 内容 |
 |---|---|
+| [Fabric IQ in Cowork](references/fabric-iq.md) | Fabric / Power BI の標準接続、Attach / URL / report 名、制約、権限、引用なしの確認ゲート |
 | [標準 Dataverse プラグイン](references/standard-dataverse-plugin.md) | 管理者のインストール → 本人の環境接続 → 実行確認。業務スキルのみの配布と既存テンプレートの扱い |
 | [自前 MCP Server をコネクタにする](references/custom-mcp-connector.md) | Dataverse 外のデータ（基幹 DB / ファイルサーバー / 業務 API）を Cowork から扱う場合の差分手順 |
 | [営業支援 CRM プラグイン テンプレート](templates/sales-crm-plugin/README.md) | 予定表・メール・チャットからの活動登録 / 目標達成プラン / マネージャーの障害レビュー。Code Apps の `templates/sales-crm` と同じ Dataverse を共有し、scaffold で生成する |
@@ -102,7 +112,7 @@ KPI / バブル / 傾向が不要なら SPEC に `N/A` と理由を記録し、s
 
 実際の開発・接続時は、[standard の共通契約](../standard/SKILL.md#共通の事前確認契約会話の最初に-1-回だけ)に加え、
 既存設定・依頼内容で確定できる項目を先に埋める。不足する本人の判断だけ AskUserQuestion で確認する。
-**標準経路は下表の 1・2・6 と、標準プラグインを配布する管理者を確認する。3〜5 はカスタム接続・独自パッケージの公開時だけ必要。**
+**Fabric IQ は 1・2・6 を report / semantic model に置き換える。Dataverse 標準経路は下表の 1・2・6 と、標準プラグインを配布する管理者を確認する。3〜5 はカスタム接続・独自パッケージの公開時だけ必要。**
 
 | # | 質問 | 合格条件 |
 |---|---|---|

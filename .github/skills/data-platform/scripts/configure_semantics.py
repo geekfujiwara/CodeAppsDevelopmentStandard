@@ -4,7 +4,9 @@
     python configure_semantics.py plan  --target databricks-genie|foundry-kb --spec FILE [--with-fabric-ontology] [--out FILE]
     python configure_semantics.py apply --plan FILE --approve-hash HASH
 
-Fabric IQ Ontology の entity / relationship / binding は公開オーサリング API が無いため対象外（UI で構成し verify で確認）。
+このスクリプトは Databricks / Foundry semantic layer を対象にする。
+Generation 2 Fabric Ontology は item definition TMDL の create / getDefinition / updateDefinition で
+code-first authoring できるため、fabric-iq-erp-demo の builder または対象スキルへ委譲する。
 """
 from __future__ import annotations
 
