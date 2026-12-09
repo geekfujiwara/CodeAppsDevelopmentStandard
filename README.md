@@ -72,6 +72,7 @@ When proceeding with implementation, select **GeekPowerCode** in Copilot. If you
 - After design and approval, proceed directly to implementation and prioritize the initial Code Apps deployment. Check environments or DLP only when explicitly requested or when troubleshooting an issue.
 - Unless direct connection or continued use is explicitly requested, treat SharePoint URLs as migration sources, move the data to Dataverse, and build Code Apps.
 - The relevant skill installs dependencies only when Code Apps is selected.
+- To scaffold and deploy a many-user live quiz on Azure, use [live-quiz](.github/skills/live-quiz/SKILL.md) or select `/Live Quiz`.
 - Check `.gitignore` to ensure `.env`, credentials, and generated files are not committed.
 - To start from existing specifications, use [spec-builder](.github/skills/spec-builder/SKILL.md).
 - For the document depth, TDD loop, human-approval boundary, and reviewer contract, use the [AI-driven development standard](.github/skills/standard/references/ai-driven-development.md).
@@ -198,6 +199,7 @@ OK後にTEST-PLAN.mdとBUILD-BACKLOG.mdを作り、受入ID・fixture・テス�
 - 設計・承認後はすぐに実装し、Code Appsの初回デプロイを優先します。環境・DLPチェックは明示依頼時または障害時だけ行います。
 - SharePoint URLは、直接接続・継続利用の明示がなければ移行元として扱い、Dataverseに移行してCode Appsを開発します。
 - Code Appsが選定された場合だけ、そのスキルが依存関係を配置・インストールします。
+- 多人数同時接続のAzureライブクイズは [live-quiz](.github/skills/live-quiz/SKILL.md) または `/Live Quiz` から生成・検証・展開します。
 - `.env`・認証情報・生成物をコミットしないよう、`.gitignore`を確認してください。
 - 既存の仕様書から始める場合は [spec-builder](.github/skills/spec-builder/SKILL.md) を利用します。
 - 文書の深さ、テスト先行、最小縦切り、人手承認境界、独立レビューの契約は [AI駆動開発標準](.github/skills/standard/references/ai-driven-development.md) を参照します。

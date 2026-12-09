@@ -1,0 +1,118 @@
+{
+  "description": "Many-user live quiz on Azure with SignalR, private storage, team battle, and browser-first caching.",
+  "variables": [
+    "APP_DISPLAY_NAME",
+    "APP_SHORT_NAME",
+    "APP_SLUG",
+    "EVENT_LABEL",
+    "QUESTION_COUNT",
+    "QUIZ_THEME",
+    "AZURE_ACCOUNT",
+    "AZURE_TENANT_ID",
+    "AZURE_SUBSCRIPTION_ID",
+    "AZURE_RESOURCE_GROUP",
+    "AZURE_LOCATION",
+    "RESOURCE_PREFIX",
+    "PRIMARY_ADMIN_UPN",
+    "ACCESS_TENANT_DOMAIN_MAP"
+  ],
+  "optionalVariables": [
+    "DIAGNOSTIC_WORKSPACE_RESOURCE_ID",
+    "ALWAYS_READY_INSTANCES",
+    "EXPECTED_PARTICIPANTS"
+  ],
+  "derivedVariables": [
+    "APP_SHORT_NAME_UPPER",
+    "APP_NPM_NAME",
+    "APP_NPM_SCOPE"
+  ],
+  "envOnly": [
+    "QUIZ_THEME",
+    "AZURE_ACCOUNT",
+    "AZURE_TENANT_ID",
+    "AZURE_SUBSCRIPTION_ID",
+    "AZURE_RESOURCE_GROUP",
+    "AZURE_LOCATION",
+    "RESOURCE_PREFIX",
+    "PRIMARY_ADMIN_UPN",
+    "ACCESS_TENANT_DOMAIN_MAP",
+    "DIAGNOSTIC_WORKSPACE_RESOURCE_ID",
+    "ALWAYS_READY_INSTANCES",
+    "EXPECTED_PARTICIPANTS"
+  ],
+  "questions": [
+    {
+      "variable": "QUIZ_THEME",
+      "question": "What topic or learning goal should the quiz cover?"
+    },
+    {
+      "variable": "APP_DISPLAY_NAME",
+      "question": "What display name should participants see?"
+    },
+    {
+      "variable": "APP_SHORT_NAME",
+      "question": "What short brand name should appear in the header?"
+    },
+    {
+      "variable": "APP_SLUG",
+      "question": "What lowercase slug should identify this app?"
+    },
+    {
+      "variable": "EVENT_LABEL",
+      "question": "What short event label should appear on participant and presentation screens?",
+      "default": "LIVE QUIZ"
+    },
+    {
+      "variable": "QUESTION_COUNT",
+      "question": "How many scored questions should the generated sample bank contain?",
+      "default": "10"
+    },
+    {
+      "variable": "AZURE_ACCOUNT",
+      "question": "Which signed-in Azure account will perform the deployment?",
+      "detect": "az account show --query user.name"
+    },
+    {
+      "variable": "AZURE_TENANT_ID",
+      "question": "Which Azure tenant should own the deployment?",
+      "detect": "az account show --query tenantId"
+    },
+    {
+      "variable": "AZURE_SUBSCRIPTION_ID",
+      "question": "Which subscription should contain the quiz resources?",
+      "detect": "az account list --all --query \"[].{name:name,id:id,state:state,tenantId:tenantId}\""
+    },
+    {
+      "variable": "AZURE_LOCATION",
+      "question": "Which Azure region should host the deployment?",
+      "default": "japaneast"
+    },
+    {
+      "variable": "AZURE_RESOURCE_GROUP",
+      "question": "Which new or approved resource group should be used?",
+      "default": "rg-live-quiz-dev"
+    },
+    {
+      "variable": "RESOURCE_PREFIX",
+      "question": "What short lowercase resource prefix should be used?",
+      "sameAs": "APP_SLUG"
+    },
+    {
+      "variable": "PRIMARY_ADMIN_UPN",
+      "question": "Which UPN will be the primary quiz administrator?"
+    },
+    {
+      "variable": "ACCESS_TENANT_DOMAIN_MAP",
+      "question": "Which home-tenant/domain pairs may sign in? Use tenant-guid=domain.example,tenant-guid=domain.example."
+    }
+  ],
+  "nextSteps": [
+    "npm install",
+    "npm run build",
+    "npm test",
+    "npm run test:e2e",
+    "npm run test:load",
+    ".\\scripts\\auth_helper.ps1 Login -Account <approved-upn> -Tenant <tenant-id> -Subscription <subscription-id>",
+    ".\\scripts\\deploy.ps1 -Confirm:$false"
+  ]
+}

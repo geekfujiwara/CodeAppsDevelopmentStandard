@@ -1,0 +1,23 @@
+{
+  "name": "${APP_NPM_NAME}",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": ["apps/api", "apps/web"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "npm run typecheck && npm run build --workspaces",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:load": "node --import tsx tests/load/concurrency.ts",
+    "test:e2e": "playwright test",
+    "dev": "npm run dev -w apps/web",
+    "start:local": "node --import tsx apps/api/src/local.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^22.18.6",
+    "esbuild": "^0.25.10",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

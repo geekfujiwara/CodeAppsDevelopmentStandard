@@ -46,9 +46,12 @@ def install_workspace(source: Path, target: Path, *, apply: bool = False) -> dic
                 if path.name.startswith(".env") and not path.name.endswith(".example"):
                     continue
                 files.append(path.relative_to(source))
-    prompt = Path(".github/prompts/quickstart.prompt.md")
-    if require_safe_destination(source, prompt).is_file():
-        files.append(prompt)
+    for prompt in (
+        Path(".github/prompts/quickstart.prompt.md"),
+        Path(".github/prompts/live-quiz.prompt.md"),
+    ):
+        if require_safe_destination(source, prompt).is_file():
+            files.append(prompt)
 
     report: dict[str, list[str]] = {"copied": [], "unchanged": [], "conflicts": []}
     pending = []
