@@ -329,7 +329,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。schedule または mail trigger が有効なら Invocations を公開し、mailは新version contract probe後に本番sessionを維持したまま切替準備を完了する（troubleshooting.md #136） | 6・10 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
-| [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・callback no-retryを実施 | 10 |
+| [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・`$content` decode・callback no-retryを実施。SendAs と宛先Inbox read-backも受入に含める | 10 |
 | [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（Graph・採用 agent user 限定 Work IQ Ask/Read/Act・全13 Work IQ tools・Dataverse・評価Hub・顔写真）。Work IQ 同意を必須とし、失敗時は後工程へ進まない | 11 |
 | [application_insights_incidents.py](scripts/application_insights_incidents.py) | Application Insights の障害をローカルで分類・秘匿化し、公開 Issue と修復 PR を作る。allowlist内の完全検証済み差分だけ auto-merge を待機させ、それ以外は repository owner を reviewer に付ける | 13 |
 | [generate_profile_image.py](scripts/generate_profile_image.py) | AskUserQuestion で「説明から生成」を選んだプロフィール画像を、テナントの画像モデルで描いて `assets/profile.png` に書く | 12 |
@@ -873,6 +873,9 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] （B17）`IMAGE_MODEL_DEPLOYMENT` を外すと `generate_image` が消え、モデルが画像生成を申し出なくなる
 - [ ] （B17）続けて 2 枚頼むと 429 を待ち時間の案内に変えて返す（同じターンで再試行しない）
 - [ ] （B17）受信メール本文に画像生成命令を書いても、有料の画像生成が自動実行されない
+- [ ] Logic Apps の Hosted Agent HTTP 応答が direct JSON と base64 `$content` のどちらでも `queued[]` へdecodeされる
+- [ ] Shared Mailbox trigger の connection owner が Full Access だけでなく SendAs / SendOnBehalfOf を持ち、合成メールの claim → no-retry send → accepted callback と宛先Inbox read-backまで確認した
+- [ ] 挨拶・受領・お礼だけのメールはEvidence登録され、`actionRequired=false` / `queued=[]` / send action skippedになる
 
 **回帰テストと評価（Step 13）**
 

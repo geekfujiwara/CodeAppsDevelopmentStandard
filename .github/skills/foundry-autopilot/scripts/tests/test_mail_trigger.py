@@ -138,6 +138,23 @@ class ApprovalPlanTests(unittest.TestCase):
             delivery["Record_unknown_delivery"]["runAfter"],
             {"Send_shared_mail": ["Failed", "TimedOut"]},
         )
+        self.assertEqual(
+            definition["properties"]["definition"]["actions"][
+                "For_each_queued_mail"
+            ]["foreach"],
+            provision.hosted_agent_queue_expression("Invoke_hosted_agent"),
+        )
+        provision.require_mail_trigger_contract(definition)
+
+    def test_workflow_rejects_unwrapped_hosted_agent_queue_access(self):
+        with patch.dict(os.environ, ENV, clear=True):
+            definition = self.definition()
+        actions = definition["properties"]["definition"]["actions"]
+        actions["For_each_queued_mail"]["foreach"] = (
+            "@body('Invoke_hosted_agent')?['queued']"
+        )
+        with self.assertRaisesRegex(RuntimeError, r"base64 \$content"):
+            provision.require_mail_trigger_contract(definition)
 
     @patch.dict(os.environ, ENV, clear=True)
     def test_probe_uses_a_different_session_from_production(self):

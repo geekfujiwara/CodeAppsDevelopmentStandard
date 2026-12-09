@@ -3004,3 +3004,33 @@ repair agentの設定有無を表示する。診断記録だけなら`diagnostic
 
 詳細は [logic-app-mail-trigger.md](logic-app-mail-trigger.md) と
 `mail_invocations.py` / `provision_mail_trigger.py` を参照する。
+
+## 137. Logic Apps が Hosted Agent JSON の `queued` を `null` と評価する
+
+**症状**: `Invoke_hosted_agent` は 200 で成功しているのに `For_each` が
+`ExpressionEvaluationFailed` になり、claim / send / accepted callbackへ進まない。
+エラーは `@body('Invoke_hosted_agent')?['queued']` の結果が `Null` という内容になる。
+
+**原因**: Logic Apps の HTTP action が Foundry `invocations` 応答を、`application/json` の
+宣言にかかわらず `$content` base64 JSON として返すことがある。直接 `body()?['queued']`
+だけを前提にすると、wrapper内の配列を見つけられない。
+
+送信段階で `ErrorSendAsDenied` が出る場合は別の事象である。Shared Mailboxの
+Full Access はtriggerの受信権限であり、Office 365 connectorからの送信には connection owner の
+SendAs / SendOnBehalfOf が別途必要になる。
+
+**恒久対策済み**:
+
+- `provision_mail_trigger.py::hosted_agent_queue_expression()` が direct JSON と
+  `$content` wrapperの両方を同じ `queued[]` 契約へdecodeする。
+- `require_mail_trigger_contract()` をplan作成前に毎回実行し、direct `queued` 参照へ戻った
+  definition、`hasAttachments=false`、connector retry再導入を即停止する。
+- `test_mail_trigger.py` がwrapper対応式をhash対象definitionへ固定し、直参照へ変更した定義を
+  failさせる。
+- E2EはAgentのtool callだけでなく、claim、connector send、accepted callback、
+  宛先Inbox read-back、operationの`executed`までを確認する。
+- `acknowledgement_only` はEvidence登録だけを成功とし、`queued=[]` とsend action skippedを
+  負の受入条件にする。
+- domain tool が line から商品・取引先などのLookupをbindする場合、参照先masterへ
+  `Read + AppendTo` を付与する。masterを読み取り専用に保つための`Read`だけではassociation
+  作成時に Dataverse が403となる。

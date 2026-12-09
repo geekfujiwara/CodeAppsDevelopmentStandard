@@ -102,16 +102,42 @@ After a connector failure or timeout:
 The `started` callback changes queued to unknown/in progress before mail leaves. A connector failure,
 timeout or lost callback therefore cannot be retried by replaying the inbound event.
 
+### Hosted Agent response shape
+
+An HTTP action does not always expose the Hosted Agent response as a direct JSON object. Logic Apps
+can return `{"$content":"<base64-json>"}` even when the endpoint says `application/json`. In that
+shape, `@body('Invoke_hosted_agent')?['queued']` evaluates to `null`, so `For_each` fails before the
+claim action runs.
+
+The provisioner emits one expression for both response shapes:
+
+```text
+@if(
+  contains(body('Invoke_hosted_agent'), '$content'),
+  json(base64ToString(body('Invoke_hosted_agent')?['$content']))?['queued'],
+  body('Invoke_hosted_agent')?['queued']
+)
+```
+
+`require_mail_trigger_contract()` checks this expression before it is included in the approved plan
+hash, so a future direct-reference regression is rejected even on a dry run.
+
 ## Outlook connection
 
 Use one Office 365 Outlook API connection and verify:
 
 - the connection status is `Connected`;
 - the connection owner has Full Access to the Shared Mailbox;
+- the connection owner also has `SendAs` (or connector-supported `SendOnBehalfOf`) on that mailbox;
 - the mailbox is a real `SharedMailbox`, not an Office 365 group;
 - `folderId` is a real connector-resolved Inbox ID when the display name `Inbox` does not resolve;
 - permission replication is complete;
 - SendAs, FullAccess and connector consent are revalidated after a new grant.
+
+`FullAccess` proves the read/trigger side only. It does not prove that the send action can submit on
+behalf of the mailbox. A `Connected` API connection and a successful trigger are therefore not the
+send acceptance test. Require one read-back in the intended recipient Inbox for a synthetic event
+that contains the configured business key before enabling production.
 
 Mailbox permission propagation can take time. A trigger history with `ErrorFolderNotFound`,
 `Default folder Inbox not found`, or `Default folder Root not found` means transport access is not
@@ -127,6 +153,10 @@ ready. Do not call the agent repeatedly and do not interpret the run as a busine
 - Set the same stop variable when `Claim_exact_operation` fails or times out. A callback with an
   unknown result must not allow the next queued send to proceed.
 - Send exactly the recipient, subject and body restored from the persisted operation.
+- Greeting, acknowledgement and thank-you-only mail must be registered as evidence with
+  `actionRequired=false` and `queued=[]`; assert that the send action is skipped.
+- If a domain tool writes a line and binds a master lookup, give the lookup target `Read` plus
+  `AppendTo`. Read alone is insufficient for the association even when the master is read-only.
 - Do not put bearer tokens, UPNs, mailbox addresses or tenant IDs in the workflow source.
 - Resolve all values from `.env` before deployment and keep the real values local.
 - Keep the Logic App system-assigned identity on the Foundry project scope with the least role that can
@@ -164,8 +194,12 @@ Read back:
 6. trigger history status is `Skipped (Accepted)` when no new mail exists;
 7. a new test mail creates a workflow run;
 8. the agent request is an `invocations` call, not a Teams activity;
-9. the operation moves queued -> unknown/claimed -> executed, never queued -> queued retry;
-10. a failed or timed-out send stops later queued messages.
+9. both direct JSON and `$content`-wrapped responses decode to the same `queued[]`;
+10. claim, no-retry send and accepted callback all succeed;
+11. every intended recipient reads the exact subject/body back from Inbox;
+12. the operation moves queued -> unknown/claimed -> executed, never queued -> queued retry;
+13. a failed or timed-out send stops later queued messages;
+14. a greeting-only message is registered with no queued operation and no outbound reply.
 
 The provisioner registers and waits for the `Microsoft.Logic` resource provider before its first
 workflow write. The provider is included in the approved plan hash.

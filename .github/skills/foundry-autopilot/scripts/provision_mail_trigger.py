@@ -97,6 +97,47 @@ def agent_url(session_id: str = PRODUCTION_SESSION_ID) -> str:
     )
 
 
+def hosted_agent_queue_expression(action_name: str) -> str:
+    body = f"body('{action_name}')"
+    return (
+        f"@if(contains({body}, '$content'), "
+        f"json(base64ToString({body}?['$content']))?['queued'], "
+        f"{body}?['queued'])"
+    )
+
+
+def require_mail_trigger_contract(definition: dict) -> None:
+    workflow = (definition.get("properties") or {}).get("definition") or {}
+    triggers = workflow.get("triggers") or {}
+    actions = workflow.get("actions") or {}
+    outlook = triggers.get("When_shared_mailbox_email_arrives") or {}
+    queries = (outlook.get("inputs") or {}).get("queries") or {}
+    if "hasAttachments" in queries:
+        raise RuntimeError(
+            "The Outlook trigger must not exclude attachments with "
+            "hasAttachments=false."
+        )
+    queued = actions.get("For_each_queued_mail") or {}
+    if queued.get("foreach") != hosted_agent_queue_expression(
+        "Invoke_hosted_agent"
+    ):
+        raise RuntimeError(
+            "The Hosted Agent queue response must support both direct JSON "
+            "and base64 $content wrappers."
+        )
+    delivery = (
+        (queued.get("actions") or {}).get("Process_when_safe") or {}
+    ).get("actions") or {}
+    send = delivery.get("Send_shared_mail") or {}
+    if (
+        (send.get("inputs") or {}).get("retryPolicy") or {}
+    ).get("type") != "none":
+        raise RuntimeError(
+            "Shared-mailbox sends must disable connector retries because "
+            "delivery may already have succeeded on timeout."
+        )
+
+
 def callback_action(endpoint: str, outcome: str, detail: str) -> dict:
     return {
         "type": "Http",
@@ -305,7 +346,9 @@ def workflow_definition(
                             "Invoke_hosted_agent": ["Succeeded"],
                         },
                         "foreach": (
-                            "@body('Invoke_hosted_agent')?['queued']"
+                            hosted_agent_queue_expression(
+                                "Invoke_hosted_agent"
+                            )
                         ),
                         "runtimeConfiguration": {
                             "concurrency": {"repetitions": 1},
@@ -358,6 +401,7 @@ def canonical_plan(value: dict) -> tuple[str, str]:
 
 def deployment_plan(name: str, definition: dict) -> dict:
     """Return the complete cloud target covered by the approval hash."""
+    require_mail_trigger_contract(definition)
     return {
         "contract": MAIL_INVOCATION_CONTRACT,
         "invocationTypes": list(MAIL_INVOCATION_TYPES),
