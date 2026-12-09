@@ -42,7 +42,7 @@ Foundry IQ はデータストアではなく、文書やオントロジーを根
 | [設計](references/design.md) | 責務分担、契約、状態分類、安全モデル、認証スコープ |
 | [テスト計画](references/test-plan.md) | Unit / Contract / Live / E2E の ID と合格基準 |
 | [Microsoft Fabric](references/fabric.md) | capacity・workspace・Lakehouse・Ontology item・Ontology MCP |
-| [Fabric IQ ERP デモ](../fabric-iq-erp-demo/SKILL.md) | AdventureWorksLT の日本風変換、Power BI semantic model、Ontology、Copilot Cowork の読み取り専用デモ |
+| [Fabric IQ ERP デモ](../fabric/SKILL.md) | AdventureWorksLT の日本風変換、Power BI semantic model、Ontology、Copilot Cowork の読み取り専用デモ |
 | [Azure Databricks](references/databricks.md) | workspace・SQL warehouse・metric view・Genie・managed MCP |
 | [Foundry IQ](references/foundry-iq.md) | Search・knowledge source・knowledge base・retrieve / MCP |
 | [Dataverse への委譲](references/dataverse.md) | system of record が Dataverse の場合の担当範囲 |
@@ -124,7 +124,7 @@ python $dp/configure_semantics.py plan --target foundry-kb --spec spec/semantics
 
 Generation 2 Ontology は公開 item definition（TMDL）で `.platform`、table、entity、relationship、binding を
 Git / REST の `create`、`getDefinition`、`updateDefinition` から管理できる。
-定義の生成・適用・read-back は [Fabric IQ ERP demo](../fabric-iq-erp-demo/SKILL.md) の builder を参照する。
+定義の生成・適用・read-back は [Fabric IQ ERP demo](../fabric/SKILL.md) の builder を参照する。
 旧 Ontology experience または `Generate Ontology` の対話的補正だけは
 [ブラウザ自動化方針](../standard/references/browser-automation.md)に従い、Edge プロファイルを確認して UI で構成する（手順は [fabric.md](references/fabric.md)）。
 既存 semantic model が一つの正である場合は `Generate Ontology` も候補だが、entity key・relationship binding・metric を生成後に必ずレビューする。

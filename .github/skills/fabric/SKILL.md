@@ -1,5 +1,5 @@
 ---
-name: fabric-iq-erp-demo
+name: fabric
 description: "AdventureWorksLT を Fabric SQL Database に保存し、決定的な日本風 ERP データへ変換して、共有セマンティックモデル、Ontology、Power BI、Copilot Cowork の読み取り専用デモを構築・検証・反復する。F0 On-demand Billing では既存容量を再利用し、Cowork は Power BI レポート経由で接続する。"
 category: data
 triggers:
@@ -83,12 +83,12 @@ $env:NODE_PATH = (Resolve-Path .local/fabric-sql-client/node_modules).Path
 $env:FABRIC_SQL_ACCESS_TOKEN = az account get-access-token --resource https://database.windows.net --query accessToken -o tsv
 $env:FABRIC_SQL_SERVER = "<server-fqdn>"
 $env:FABRIC_SQL_DATABASE = "<database-name>"
-node .github/skills/fabric-iq-erp-demo/scripts/load_adventureworkslt.js `
+node .github/skills/fabric/scripts/load_adventureworkslt.js `
   --source-dir .local/adventureworkslt-source `
   --apply-demo-jp `
   --apply-demo-gold
 
-node .github/skills/fabric-iq-erp-demo/scripts/load_adventureworkslt.js `
+node .github/skills/fabric/scripts/load_adventureworkslt.js `
   --source-dir .local/adventureworkslt-source `
   --repair-source-text
 ```
@@ -96,7 +96,7 @@ node .github/skills/fabric-iq-erp-demo/scripts/load_adventureworkslt.js `
 CSV export を扱う場合は、先にローカル変換して照合できる。
 
 ```powershell
-python .github/skills/fabric-iq-erp-demo/scripts/build_demo_data.py `
+python .github/skills/fabric/scripts/build_demo_data.py `
   --source-dir .local/adventureworks-export `
   --out .local/adventureworks-jp `
   --fx-rate 150 `

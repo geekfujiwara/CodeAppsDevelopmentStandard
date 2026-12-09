@@ -11,7 +11,7 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 class SkillContractTests(unittest.TestCase):
     def test_frontmatter_and_workflow_contract(self) -> None:
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        self.assertRegex(text, r"(?m)^name: fabric-iq-erp-demo$")
+        self.assertRegex(text, r"(?m)^name: fabric$")
         self.assertRegex(text, r"(?m)^description:")
         self.assertRegex(text, r"(?m)^category:")
         self.assertRegex(text, r"(?m)^triggers:")

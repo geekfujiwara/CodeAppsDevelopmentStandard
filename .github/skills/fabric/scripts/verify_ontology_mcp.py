@@ -141,7 +141,7 @@ class Client:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "fabric-iq-erp-demo", "version": "1.0.0"},
+                "clientInfo": {"name": "fabric", "version": "1.0.0"},
             },
         )
         if "error" not in body:

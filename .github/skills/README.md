@@ -134,7 +134,7 @@ triggers:                      # スキル発動条件キーワード（必須�
 |--------|------|
 | [dataverse](dataverse/SKILL.md) | Dataverse のテーブル設計・構築・デモデータ投入・権限設定を一括で実施する。 |
 | [data-platform](data-platform/SKILL.md) | architecture で選定した Microsoft Fabric / Azure Databricks / Foundry IQ を、事前確認 → hash 承認 → デプロイ → セマンティック層 → runtime 検証 → 計算停止まで API で構築し、MCP 接続情報を Cowork / Copilot Studio / Foundry へ渡す。基盤選定の判定スクリプトも所有する。 |
-| [fabric-iq-erp-demo](fabric-iq-erp-demo/SKILL.md) | AdventureWorksLT を日本風 ERP データへ再現可能に変換し、Fabric SQL Database・共有 semantic model・Ontology・Power BI・Copilot Cowork の読み取り専用デモを F0 On-demand Billing で構築する。 |
+| [fabric](fabric/SKILL.md) | AdventureWorksLT を日本風 ERP データへ再現可能に変換し、Fabric SQL Database・共有 semantic model・Ontology・Power BI・Copilot Cowork の読み取り専用デモを F0 On-demand Billing で構築する。 |
 | [data-migration](data-migration/SKILL.md) | CSV / JSON を Dataverse / Databricks / Fabric Lakehouse へ移行する。プロファイル → マッピング契約 → 検証と hash 承認 → 冪等な投入 → 件数・キー・列値の照合を行う。 |
 
 ### ui — UI / フロントエンド

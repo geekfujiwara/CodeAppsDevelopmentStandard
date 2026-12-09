@@ -9,7 +9,7 @@ on:
       - ".github/skills/architecture/**"
       - ".github/skills/cowork/**"
       - ".github/skills/data-platform/**"
-      - ".github/skills/fabric-iq-erp-demo/**"
+      - ".github/skills/fabric/**"
       - ".github/skills/standard/**"
       - ".github/skills/README.md"
       - ".github/workflows/validate-ai-development-standard.yml"
@@ -22,7 +22,7 @@ on:
       - ".github/skills/architecture/**"
       - ".github/skills/cowork/**"
       - ".github/skills/data-platform/**"
-      - ".github/skills/fabric-iq-erp-demo/**"
+      - ".github/skills/fabric/**"
       - ".github/skills/standard/**"
       - ".github/workflows/validate-ai-development-standard.yml"
   workflow_dispatch:
@@ -54,7 +54,7 @@ jobs:
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/architecture
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/cowork
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/data-platform
-          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/fabric-iq-erp-demo
+          python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/fabric
           python -B .github/skills/update-skills/scripts/validate_skill.py .github/skills/standard
       - name: Test spec-builder
         run: python -B -m unittest discover -s .github/skills/spec-builder/tests -p "test_*.py" -v
@@ -64,8 +64,8 @@ jobs:
           python -B .github/skills/standard/tests/test_quickstart_contract.py
       - name: Test Fabric IQ ERP demo
         run: |
-          node --check .github/skills/fabric-iq-erp-demo/scripts/load_adventureworkslt.js
-          python -B -m unittest discover -s .github/skills/fabric-iq-erp-demo/tests -p "test_*.py" -v
+          node --check .github/skills/fabric/scripts/load_adventureworkslt.js
+          python -B -m unittest discover -s .github/skills/fabric/tests -p "test_*.py" -v
       - name: Test Fabric and Cowork platform skills
         run: |
           python -B -m unittest discover -s .github/skills/data-platform/tests -p "test_*.py" -v

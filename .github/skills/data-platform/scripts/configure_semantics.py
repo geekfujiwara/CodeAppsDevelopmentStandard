@@ -6,7 +6,7 @@
 
 このスクリプトは Databricks / Foundry semantic layer を対象にする。
 Generation 2 Fabric Ontology は item definition TMDL の create / getDefinition / updateDefinition で
-code-first authoring できるため、fabric-iq-erp-demo の builder または対象スキルへ委譲する。
+code-first authoring できるため、fabric の builder または対象スキルへ委譲する。
 """
 from __future__ import annotations
 

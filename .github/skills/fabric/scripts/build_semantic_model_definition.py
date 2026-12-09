@@ -121,6 +121,7 @@ MEASURES = {
 
 
 def stable_guid(name: str) -> str:
+    # Keep this namespace stable across skill renames so deployed lineage tags do not change.
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://fabric-iq-erp-demo/{name}"))
 
 

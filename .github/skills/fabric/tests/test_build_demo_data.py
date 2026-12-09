@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[4]
-SKILL_DIR = ROOT / ".github" / "skills" / "fabric-iq-erp-demo"
+SKILL_DIR = ROOT / ".github" / "skills" / "fabric"
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 FIXTURE_DIR = SKILL_DIR / "tests" / "fixtures" / "minimal-adventureworks"
 sys.path.insert(0, str(SCRIPTS_DIR))
