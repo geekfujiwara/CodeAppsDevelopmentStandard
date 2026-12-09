@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 SKILL_DIR = ROOT / ".github" / "skills" / "fabric-iq-erp-demo"
 SCRIPTS_DIR = SKILL_DIR / "scripts"
-FIXTURE_DIR = ROOT / "spec" / "eval" / "cases" / "minimal-adventureworks"
+FIXTURE_DIR = SKILL_DIR / "tests" / "fixtures" / "minimal-adventureworks"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from build_demo_data import InputValidationError, build_demo_data  # noqa: E402
