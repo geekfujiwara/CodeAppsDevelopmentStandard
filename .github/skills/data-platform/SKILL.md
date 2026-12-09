@@ -1,14 +1,11 @@
 ---
 name: data-platform
-description: "architecture で選定したデータ基盤（Microsoft Fabric / Azure Databricks / Foundry IQ）を、事前確認 → plan と hash 承認 → デプロイ → セマンティック層 → runtime 検証 → 計算停止まで構築し、MCP は Copilot Studio / Foundry へ、Cowork は Power BI report 経由へ引き渡す。既存 F0 On-demand Billing 容量を再利用し、Fabric Ontology を Power BI semantic model から生成または TMDL で構成できる。Dataverse は dataverse スキル、データ投入は data-migration スキルへ委譲する。"
+description: "architecture で選定したデータ基盤（Microsoft Fabric / Azure Databricks / Foundry IQ）の選定・事前確認・共通 plan / deploy / verify・runtime 引き渡し・計算停止を担当する。Fabric 固有の SQL Database・semantic model・Power BI・Ontology・Cowork E2E は fabric スキルへ、Dataverse は dataverse スキル、データ投入は data-migration スキルへ委譲する。"
 category: data
 triggers:
   - "データ基盤を構築"
-  - "Fabric を構築"
   - "Fabric capacity"
-  - "Fabric IQ"
-  - "Fabric Ontology"
-  - "オントロジー"
+  - "Fabric workspace"
   - "Lakehouse"
   - "Databricks を構築"
   - "Databricks Genie"
@@ -25,6 +22,10 @@ triggers:
 
 architecture の §6.6 で決めたデータ基盤を、**すべて API で**構築・検証する。
 Foundry IQ はデータストアではなく、文書やオントロジーを根拠付きでエージェントに渡す knowledge layer として扱う。
+
+`data-platform` は複数データ基盤に共通する選定・容量・workspace・plan / apply・runtime 検証を担当する。
+Microsoft Fabric の item 固有実装（AdventureWorksLT、Fabric SQL Database、semantic model、Power BI report、Ontology、
+Cowork の E2E）は製品スキル [fabric](../fabric/SKILL.md) へ委譲し、`data-platform` へ重複実装しない。
 
 | 原則 | 内容 |
 |---|---|

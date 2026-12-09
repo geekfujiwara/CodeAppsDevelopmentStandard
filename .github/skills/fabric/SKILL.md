@@ -3,11 +3,17 @@ name: fabric
 description: "AdventureWorksLT を Fabric SQL Database に保存し、決定的な日本風 ERP データへ変換して、共有セマンティックモデル、Ontology、Power BI、Copilot Cowork の読み取り専用デモを構築・検証・反復する。F0 On-demand Billing では既存容量を再利用し、Cowork は Power BI レポート経由で接続する。"
 category: data
 triggers:
+  - "Microsoft Fabric"
+  - "Fabric"
   - "Fabric IQ ERP"
+  - "Fabric IQ"
+  - "Fabric SQL Database"
   - "Fabric Ontology"
   - "AdventureWorks"
+  - "AdventureWorksLT"
   - "日本風 ERP デモ"
   - "Cowork から Fabric"
+  - "Power BI"
   - "Power BI と Ontology"
   - "セマンティックモデルから Ontology"
 ---

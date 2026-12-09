@@ -56,6 +56,26 @@ class AiDrivenDevelopmentContractTests(unittest.TestCase):
         self.assertIn("コード・SPEC・テストを編集せず", text)
         self.assertIn("PASS / FAIL / UNVERIFIED", text)
 
+    def test_custom_agents_route_fabric_work_to_fabric_skill(self):
+        implementer = (ROOT / ".github/agents/GeekPowerCode.agent.md").read_text(
+            encoding="utf-8"
+        )
+        reviewer = (ROOT / ".github/agents/SpecQualityReviewer.agent.md").read_text(
+            encoding="utf-8"
+        )
+        for text in (implementer, reviewer):
+            self.assertIn(".github/skills/fabric/SKILL.md", text)
+        implementer_frontmatter = implementer.split("---", 2)[1]
+        self.assertIn("Microsoft Fabric", implementer_frontmatter)
+        self.assertIn("Fabric IQ", implementer_frontmatter)
+        self.assertIn(".github/skills/data-platform/SKILL.md", implementer)
+        self.assertIn("Power BI report / semantic model", implementer)
+        self.assertIn("製品スキル", implementer)
+        self.assertIn("data-platform` へ混ぜず", implementer)
+        self.assertIn("definition read-back", reviewer)
+        self.assertIn("erp_gold", reviewer)
+        self.assertIn("Microsoft Fabric / Fabric IQ 検証", reviewer.split("---", 2)[1])
+
     def test_spec_builder_templates_share_the_acceptance_schema(self):
         skill = (SPEC_BUILDER / "SKILL.md").read_text(encoding="utf-8")
         for requirement in (
