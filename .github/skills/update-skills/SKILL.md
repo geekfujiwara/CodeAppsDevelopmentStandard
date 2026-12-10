@@ -39,7 +39,7 @@ triggers:
 | 原則 | 内容 |
 |---|---|
 | 役割分離 | `SKILL.md` = **正常系**のみ。参考情報・**異常系**は `references/`、利用スクリプトは `scripts/` |
-| 汎用化 | テナント・組織・テーマに依存しない。パラメータは `references/.env.example` に定義し、**実値は `.env`** から読む |
+| 汎用化 | テナント・組織・テーマに依存しない。Skill共通値は `references/.env.example`、テンプレート固有値は `templates/<name>/references/.env.example` に定義し、**実値は `.env`** から読む |
 | 秘匿化 | 会社名・個別プロジェクト名・実 GUID・URL・メール・シークレットを排除（→ Step 4 のスキャン） |
 | シンプル | 本文は短く。冗長な説明は `references/` に逃がす。手順の番号は**整数の Step** で統一 |
 | 自動化優先 | 公式仕様は **Microsoft Learn MCP** で検証、ブラウザ操作は **VS Code 統合ブラウザ**で自動化（→ Step 5） |
@@ -53,7 +53,9 @@ triggers:
 
 ## スキル同梱スクリプト（再利用）
 
-`scripts/` は汎用化済み。値は引数または `.env`（[references/.env.example](references/.env.example) 参照）から取得する。
+`scripts/` は汎用化済み。値は引数または `.env` から取得する。
+Skill共通値は [references/.env.example](references/.env.example)、テンプレート固有値は
+`templates/<name>/references/.env.example` を参照する。
 
 | スクリプト | 用途 |
 |---|---|
@@ -90,8 +92,8 @@ triggers:
    冗長な背景説明やコード全文は書かず `references/` へ逃がす。
 2. **`references/`（参考・異常系）**: `troubleshooting.md`（異常系）と必要な参考資料を置く。
 3. **`scripts/`（利用スクリプト）**: 手順内で使ったスクリプトを置く。手作業を残さずスクリプト化する。
-4. **集約ファイルの同時更新（新規スキル時は必須）**: スキルを新規追加したら、カタログ `../README.md` の
-   一覧表と、参照する `../../agents/*.agent.md` のスキル表にも**1 行追加**する（追加漏れの定番）。
+4. **集約ファイルの同時更新（新規スキル時は必須）**: スキルを新規追加したら、カタログ `../README.md` を正本として更新する。
+   `../../agents/*.agent.md` へは通常Skillの重複表を足さず、既存カタログから選べない例外ルーティング・優先順・完了条件だけを短く追加する。
 5. **サンプル追加時**: `code-apps/samples/` にサンプルを追加・更新する場合は、
    [references/sample-packaging.md](references/sample-packaging.md) のフェーズ 1〜5 を実施する
    （セキュリティスキャン → 再利用性チェック → .env.example 生成 → README 生成 → 仕上げ）。
@@ -111,7 +113,8 @@ triggers:
 ### Step 2: 汎用化・秘匿化（.env 外出し）
 
 1. スクリプト・本文から**環境依存値を排除**し、引数か環境変数（`.env`）で受け取る形にする。
-2. 必要なパラメータは [references/.env.example](references/.env.example) に**プレースホルダー付き**で定義する
+2. 必要なパラメータはSkill共通なら [references/.env.example](references/.env.example)、
+   テンプレート固有なら `templates/<name>/references/.env.example` に**プレースホルダー付き**で定義する
    （取得元コメントを 1 行添える）。**実値は `.env`** に置き、`.gitignore` で除外する。
 3. 会社名・個別プロジェクト名・固有のテーブル/プレフィックスを一般名に置換する
    （例: 実プレフィックス → `${PUBLISHER_PREFIX}`、実組織 → `https://<org>.crm.dynamics.com`）。
@@ -254,8 +257,8 @@ python .github/skills/update-skills/scripts/publish_skill.py --skill <skill-name
 - [ ] フォルダ名 ＝ frontmatter `name`（kebab-case）／`category`・`triggers` あり
 - [ ] `SKILL.md` は正常系のみ。異常系は `references/troubleshooting.md`、参考は `references/`
 - [ ] 利用スクリプトは `scripts/` に集約。手作業を極力残していない
-- [ ] 新規スキルは README カタログ＋参照する `agents/*.agent.md` のスキル表にも 1 行追加した
-- [ ] パラメータは `references/.env.example` に定義、実値は `.env`（`.gitignore` 済み）
+- [ ] 新規スキルは README カタログへ追加し、Agentには必要な例外ルーティングだけを記載した
+- [ ] パラメータはSkill共通 / テンプレート固有の各 `.env.example` に定義、実値は `.env`（`.gitignore` 済み）
 - [ ] 会社名・個別 PJ 名・実 GUID/URL/メール/シークレットが無い（`validate_skill.py` が ✅）
 - [ ] 手順の番号は**整数の Step で連番**（飛び・重複なし）
 - [ ] `templates/` を同梱したなら `scaffold.json` で変数を宣言し、`--dry-run` で生成を確認した

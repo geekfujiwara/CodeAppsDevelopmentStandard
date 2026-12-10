@@ -4,8 +4,8 @@ description: "テーマとAzure展開先を一度確認し、汎用ライブク�
 agent: agent
 ---
 
-このワークスペースで `.github/skills/live-quiz/SKILL.md` を読み、
-管理者進行型のライブクイズをScaffoldして実運用可能な状態まで進めてください。
+このワークスペースで `.github/skills/azure-apps/SKILL.md` を読み、
+`templates/live-quiz/` を選択して、管理者進行型のライブクイズをScaffoldして実運用可能な状態まで進めてください。
 
 - 既存資料とAzure CLIで分かる値を先に調べ、クイズのテーマ、参加規模、Azure接続先、Resource Group、
   主管理者、許可Tenant / Domainだけをまとめて確認してください。

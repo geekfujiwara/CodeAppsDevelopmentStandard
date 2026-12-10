@@ -162,6 +162,7 @@ class QuickstartContractTests(unittest.TestCase):
             "skills/standard/SKILL.md",
             "skills/standard/references/quickstart.md",
             "skills/azure-infra/SKILL.md",
+            "skills/azure-apps/SKILL.md",
             "skills/azure-infra/references/preflight-checklist.md",
             "skills/azure-infra/references/foundry-agent.md",
             "skills/architecture/SKILL.md",

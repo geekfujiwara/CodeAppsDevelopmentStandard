@@ -1,4 +1,4 @@
-"""Validate that a live-quiz skill or generated tree contains no private source values."""
+"""Validate that Azure Apps templates or generated projects contain no private values."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         for finding in findings:
             print(f"ERROR: {finding}")
     else:
-        print(f"OK: {args.root} contains no private live-quiz values.")
+        print(f"OK: {args.root} contains no private Azure app values.")
     return 1 if findings else 0
 
 

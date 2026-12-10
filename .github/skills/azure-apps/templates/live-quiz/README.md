@@ -1,6 +1,6 @@
 # ${APP_DISPLAY_NAME}
 
-An Entra-protected live quiz generated from the `live-quiz` skill. It supports individual and balanced Red / Green / Blue team modes, real-time progress, encrypted browser-first question packs, presenter controls, CSV results, review, and recovery after reconnects.
+An Entra-protected live quiz generated from the `azure-apps` skill's `live-quiz` template. It supports individual and balanced Red / Green / Blue team modes, real-time progress, encrypted browser-first question packs, presenter controls, CSV results, review, and recovery after reconnects.
 
 ## Local validation
 
