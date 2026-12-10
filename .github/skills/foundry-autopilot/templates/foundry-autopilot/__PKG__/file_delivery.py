@@ -65,24 +65,35 @@ def domain_of(address: str) -> str:
     return address.rsplit("@", 1)[-1].strip().lower() if "@" in address else ""
 
 
-async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
-                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+async def save_file(client: httpx.AsyncClient, headers: dict[str, str], target: str,
+                    data: bytes, *, conflict: str = "rename") -> dict:
     upload = await client.put(
-        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=rename",
+        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior={conflict}",
         headers=headers, content=data,
     )
     upload.raise_for_status()
     item = upload.json()
-    scope = "users" if requester else "organization"
+    if not isinstance(item, dict) or not item.get("id"):
+        raise ValueError("OneDrive did not confirm the stored file.")
+    return item
+
+
+async def create_read_link(client, headers: dict[str, str], item_id: str, scope: str) -> str:
     link_response = await client.post(
-        f"{GRAPH_BASE}/me/drive/items/{item['id']}/createLink",
+        f"{GRAPH_BASE}/me/drive/items/{quote(item_id, safe='')}/createLink",
         headers=headers, json={"type": "view", "scope": scope},
     )
     link_response.raise_for_status()
     link = link_response.json().get("link") or {}
     if link.get("scope") != scope or not link.get("webUrl"):
         raise ValueError(f"OneDrive did not confirm the requested '{scope}' sharing scope.")
-    url = link["webUrl"]
+    return link["webUrl"]
+
+
+async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
+                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+    item = await save_file(client, headers, target, data)
+    url = await create_read_link(client, headers, item["id"], "users" if requester else "organization")
     if requester:
         url = await grant_requester_read(client, headers, item["id"], url, requester)
     return item, url
@@ -90,10 +101,15 @@ async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], targ
 
 async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
                                requester: str) -> str:
+    return await grant_users_read(client, headers, item_id, url, {requester})
+
+
+async def grant_users_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
+                           users: set[str], *, strict: bool = False) -> str:
     token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
     response = await client.post(
         f"{GRAPH_BASE}/shares/{token}/permission/grant",
-        headers=headers, json={"recipients": [{"objectId": requester}], "roles": ["read"]},
+        headers=headers, json={"recipients": [{"objectId": user} for user in sorted(users)], "roles": ["read"]},
     )
     if response.status_code != 200:
         raise ValueError(f"OneDrive did not bind the requester to the sharing link (HTTP {response.status_code}).")
@@ -131,7 +147,9 @@ async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str
         result.discard("")
         return result
 
-    recipients = recipient_ids(permission) | recipient_ids(changed[0])
+    recipients = recipient_ids(permission)
+    if not strict:
+        recipients |= recipient_ids(changed[0])
     roles = {
         str(role).casefold() for role in (permission.get("roles") or [])
         if isinstance(role, str)
@@ -139,17 +157,18 @@ async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str
     if (
         link.get("scope") != "users"
         or roles != {"read"}
-        or recipients != {requester.casefold()}
+        or recipients != {user.casefold() for user in users}
     ):
         logger.warning(
             "OneDrive permission read-back mismatch: scope=%s roles=%d "
-            "recipientCount=%d requesterMatched=%s",
+            "recipientCount=%d recipientsMatched=%s",
             link.get("scope"),
             len(roles),
             len(recipients),
-            requester.casefold() in recipients,
+            recipients == {user.casefold() for user in users},
         )
-        raise ValueError("OneDrive did not confirm a read-only link for exactly the authenticated requester.")
+        expected = "the intended recipients" if strict else "the authenticated requester"
+        raise ValueError(f"OneDrive did not confirm a read-only link for exactly {expected}.")
     return str(link.get("webUrl") or url)
 
 

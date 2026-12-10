@@ -179,12 +179,14 @@ class CopilotBrain:
         attachments: list[dict[str, Any]] | None = None,
         external: Sequence[tuple[str, str]] = (),
         tool_revision: str = "",
+        coordinated_meeting: bool = False,
     ) -> str:
         async with self._lock:
             self._fence = UntrustedContent()
             self._channel = channel
             self._calendar_work_iq_verified = False
             self._user_message = message
+            self._coordinated_meeting = coordinated_meeting
             session = await self._session_for(
                 conversation_id=conversation_id,
                 instructions=instructions,
@@ -307,6 +309,13 @@ class CopilotBrain:
         from .mail_writes import mail_recovery_tool
 
         recovery_tool = calendar_write_recovery_tool(tool_name, data.get("toolArgs"))
+        if getattr(self, "_coordinated_meeting", False) and (
+            recovery_tool == "create_calendar_event" or tool_name.casefold() == "create_calendar_event"
+        ):
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "The verified meeting proposal must be approved before any invite.",
+            }
         if recovery_tool and self._channel.casefold().startswith("msteams"):
             return {
                 "permissionDecision": "deny",

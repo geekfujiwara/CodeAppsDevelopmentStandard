@@ -591,6 +591,7 @@ Pillow>=10.0.0
 python-pptx>=1.0.2
 # Foundry state store for schedules (B11); only Invocations sessions use it.
 azure-ai-agentserver-core==2.2.0
+azure-keyvault-secrets>=4.8.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
 tzdata>=2024.1
 """
@@ -1214,6 +1215,7 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     for name in (
         "run_first_stage.py",
         "test_first_stage.py",
+        "test_meeting_coordination_live.py",
         "audit_existing_autopilot.py",
         "application_insights_incidents.py",
         "deploy_evaluation_agent.py",

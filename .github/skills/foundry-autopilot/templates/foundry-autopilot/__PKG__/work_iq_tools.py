@@ -116,6 +116,37 @@ def people_result(result: Any) -> list[dict[str, Any]]:
     return people
 
 
+async def search_internal_people(
+    token: str, agent: str, query: str, limit: int, *, require_complete: bool = False,
+) -> list[dict]:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=httpx2.Timeout(60.0),
+        follow_redirects=False,
+    ) as client:
+        async with streamable_http_client(
+            WORK_IQ_ENDPOINT, http_client=client, terminate_on_close=False,
+        ) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                identity = await session.call_tool("fetch", {"entityUrls": ["/me?$select=id"]})
+                identities = (identity.structured_content or {}).get("results") if not identity.is_error else None
+                if (not isinstance(identities, list) or len(identities) != 1
+                        or identities[0].get("statusCode") != 200
+                        or str((identities[0].get("data") or {}).get("id") or "").casefold() != agent.casefold()):
+                    raise WorkIQFailure("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+                result = await session.call_tool("fetch", {"entityUrls": [people_search_path(query, limit)]})
+                rows = (result.structured_content or {}).get("results") if not result.is_error else None
+                people = people_result(result)
+                if require_complete and rows and (rows[0].get("data") or {}).get("@odata.nextLink"):
+                    if len(people) <= 1:
+                        raise WorkIQFailure("people-search-ambiguous", "Search for a more specific name.")
+                return people
+
+
 def build_work_iq_tools(
     *, context, owner: str, agent: str,
     graph_token: Callable[[str], Awaitable[str | None]],
@@ -155,48 +186,7 @@ def build_work_iq_tools(
                     "workiq-token-unavailable",
                     "Work IQ delegated access is not available for the hired agent user.",
                 )
-            from mcp import ClientSession
-            from mcp.client.streamable_http import streamable_http_client
-
-            async with httpx2.AsyncClient(
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=httpx2.Timeout(60.0),
-                follow_redirects=False,
-            ) as http_client:
-                async with streamable_http_client(
-                    WORK_IQ_ENDPOINT,
-                    http_client=http_client,
-                    terminate_on_close=False,
-                ) as streams:
-                    async with ClientSession(*streams) as session:
-                        await session.initialize()
-                        identity = await session.call_tool(
-                            "fetch", {"entityUrls": ["/me?$select=id"]}
-                        )
-                        identity_rows = (
-                            (identity.structured_content or {}).get("results")
-                            if not identity.is_error
-                            else None
-                        )
-                        if (
-                            not isinstance(identity_rows, list)
-                            or len(identity_rows) != 1
-                            or identity_rows[0].get("statusCode") != 200
-                            or str((identity_rows[0].get("data") or {}).get("id") or "").casefold()
-                            != agent.casefold()
-                        ):
-                            raise WorkIQFailure(
-                                "workiq-agent-identity",
-                                "Work IQ did not verify the hired agent identity.",
-                            )
-                        people = people_result(
-                            await session.call_tool(
-                                "fetch",
-                                {"entityUrls": [
-                                    people_search_path(params.query, params.limit)
-                                ]},
-                            )
-                        )
+            people = await search_internal_people(token, agent, params.query, params.limit)
         except (
             AgentChatError,
             ClientAuthenticationError,

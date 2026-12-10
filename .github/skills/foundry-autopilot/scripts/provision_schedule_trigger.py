@@ -112,6 +112,30 @@ def workflow_body(location: str, minutes: int, agent_name: str) -> dict:
     }
 
 
+def meeting_timer_errors(workflow: dict, agent_name: str) -> list[str]:
+    properties = workflow.get("properties") or {}
+    definition = properties.get("definition") or {}
+    trigger = (definition.get("triggers") or {}).get("Every_tick") or {}
+    inputs = ((definition.get("actions") or {}).get("Run_due_schedules") or {}).get("inputs") or {}
+    auth = inputs.get("authentication") or {}
+    if (properties.get("state") != "Enabled" or trigger.get("type") != "Recurrence"
+            or (trigger.get("recurrence") or {}).get("frequency") != "Minute"
+            or (trigger.get("recurrence") or {}).get("interval") != 1
+            or "SystemAssigned" not in (workflow.get("identity") or {}).get("type", "")
+            or inputs.get("uri") != tick_url(agent_name) or inputs.get("method") != "POST"
+            or inputs.get("body") != {"type": "schedule_tick"}
+            or auth.get("type") != "ManagedServiceIdentity" or auth.get("audience") != "https://ai.azure.com"):
+        return ["会議調整には、対象エージェント宛ての有効な1分周期・Managed Identity Logic App が必要です。"]
+    return []
+
+
+def workflow_path(name: str) -> str:
+    return (
+        f"/subscriptions/{need('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{need('AZURE_RESOURCE_GROUP')}"
+        f"/providers/Microsoft.Logic/workflows/{name}?api-version=2019-05-01"
+    )
+
+
 def project_scope() -> str:
     return (f"/subscriptions/{need('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{need('AZURE_RESOURCE_GROUP')}"
             f"/providers/Microsoft.CognitiveServices/accounts/{need('AZURE_AI_ACCOUNT')}/projects/{need('AZURE_AI_PROJECT')}")
@@ -184,6 +208,9 @@ def main() -> int:
         return 0
 
     minutes = int(os.environ.get("SCHEDULE_TICK_MINUTES") or 15)
+    meeting_enabled = os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() == "true"
+    if meeting_enabled and minutes != 1:
+        sys.exit("MEETING_COORDINATION_ENABLED=true には SCHEDULE_TICK_MINUTES=1 が必要です。")
     name = args.logic_app_name or os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{agent_name}-schedule"
     group = f"/subscriptions/{need('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{need('AZURE_RESOURCE_GROUP')}"
     location = arm("GET", f"{group}?api-version=2021-04-01").json()["location"]
@@ -196,12 +223,17 @@ def main() -> int:
         return 0
 
     ensure_provider(need("AZURE_SUBSCRIPTION_ID"), "Microsoft.Logic")
-    resp = arm("PUT", f"{group}/providers/Microsoft.Logic/workflows/{name}?api-version=2019-05-01", body)
+    resp = arm("PUT", workflow_path(name), body)
     if resp.status_code not in (200, 201):
         sys.exit(f"Logic App を作成できませんでした: {resp.status_code} {resp.text[:400]}")
     principal = (resp.json().get("identity") or {}).get("principalId")
     print(f"  OK Logic App（managed identity {principal}）")
     grant(principal, project_scope(), INVOKER_ROLES, "Logic App の ID（プロジェクト スコープ）")
+    if meeting_enabled:
+        readback = arm("GET", workflow_path(name))
+        readback.raise_for_status()
+        if errors := meeting_timer_errors(readback.json(), agent_name):
+            sys.exit(errors[0])
     print("  ロールの反映に数分かかります。最初の数回の tick が 401/403 になるのは正常です。")
     return 0
 

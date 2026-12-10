@@ -17,6 +17,9 @@
     "incoming_files.py",
     "mail_invocations.py",
     "mail_writes.py",
+    "meeting_coordinator.py",
+    "meeting_graph.py",
+    "meeting_state.py",
     "main.py",
     "model_provider.py",
     "native_foundry_tools.py",
@@ -42,6 +45,7 @@
   "managedTargetScripts": [
     "run_first_stage.py",
     "test_first_stage.py",
+    "test_meeting_coordination_live.py",
     "audit_existing_autopilot.py",
     "application_insights_incidents.py",
     "deploy_evaluation_agent.py",
@@ -64,6 +68,7 @@
     "Pillow>=10.0.0",
     "python-pptx>=1.0.2",
     "azure-ai-agentserver-core==2.2.0",
+    "azure-keyvault-secrets>=4.8.0",
     "tzdata>=2024.1"
   ],
   "requiredWorkIqTools": [

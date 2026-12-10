@@ -292,6 +292,8 @@ class TeammateAgent(AgentInterface):
         self._test_worker = None
         self.schedule_book = None
         self.schedule_client = None
+        self.meeting_state = None
+        self.meeting_coordinator = None
         self.mail_invocation_handler = None
         self._capability_probe = is_capability_probe_session(
             os.getenv("FOUNDRY_AGENT_SESSION_ID")
@@ -370,6 +372,18 @@ class TeammateAgent(AgentInterface):
             # The book is used only inside Invocations sessions; chat turns go through the client.
             self.schedule_book = schedules.ScheduleBook.from_env(self._credential)
             self.schedule_client = schedules.RemoteSchedules(foundry_token)
+        from . import meeting_state
+
+        if meeting_state.enabled():
+            from .meeting_coordinator import MeetingCoordinator
+
+            if self.schedule_client is None or not isinstance(self._credential, ManagedIdentityCredential):
+                raise ValueError("Meeting coordination requires Invocations and the hosted agent's managed identity.")
+            key = await meeting_state.load_signing_key(self._credential)
+            self.meeting_state = meeting_state.MeetingState(self._credential, key)
+            self.meeting_coordinator = MeetingCoordinator(
+                meeting_state.RemoteMeetingState(self.schedule_client, key), mirror=self._turn_mirror,
+            )
         logger.info("Agent initialized (schedules=%s, email=%s)", bool(self.schedule_book), email_enabled())
 
     async def cleanup(self) -> None:
@@ -380,6 +394,8 @@ class TeammateAgent(AgentInterface):
             await self._custom_skills.close()
         if self.schedule_book is not None:
             await self.schedule_book.close()
+        if self.meeting_state is not None:
+            await self.meeting_state.close()
         if getattr(self, "_turn_mirror", None) is not None:
             await asyncio.gather(*_BACKGROUND, return_exceptions=True)
             await self._turn_mirror.close()
@@ -406,11 +422,21 @@ class TeammateAgent(AgentInterface):
         if str(channel).startswith(("email", "agents:email")) and not email_enabled():
             logger.info("Email request ignored (EMAIL_CHANNEL_ENABLED is not true)")
             return ""
-        include_teams = is_outbound_teams_request(message)
+        from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
+
+        meeting = self.meeting_coordinator
+        teams_message = str(channel).startswith("msteams") and getattr(activity, "type", "") == "message"
+        meeting_request = bool(meeting and teams_message and coordinates_meeting(raw_message))
+        meeting_images: list[tuple[bytes, str]] | None = (
+            [] if meeting_request and requires_material(raw_message) else None
+        )
+        include_teams = is_outbound_teams_request(message) and not meeting_request
         zone_name, current_time = user_clock(context)
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
+        if meeting_request:
+            instructions += PROPOSAL_INSTRUCTIONS
         custom_create_request = False
         if (
             self._custom_skills is not None
@@ -470,6 +496,11 @@ class TeammateAgent(AgentInterface):
 
         async def graph_token(scope: str) -> Optional[str]:
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
+
+        if meeting and teams_message:
+            result = await meeting.followup(activity, graph_token)
+            if result:
+                return result
 
         requester: Requester | None = None
         if (str(channel).startswith("msteams")
@@ -715,7 +746,13 @@ class TeammateAgent(AgentInterface):
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
             document_deliveries=document_deliveries, verified_requester=requester,
+            meeting_images=meeting_images,
         )
+        if meeting_request and meeting:
+            turn_tools = [t for t in turn_tools if getattr(t, "name", "") != "create_calendar_event"]
+            turn_tools.append(meeting.tool(
+                activity, graph_token, meeting_images if meeting_images is not None else [], zone_name,
+            ))
         # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
         revision = (activity.id or "") if turn_tools and not scheduled else ""
         started = time.monotonic()
@@ -734,6 +771,7 @@ class TeammateAgent(AgentInterface):
                 *((recalled.attachments) if recalled else []),
             ],
             external=external,
+            coordinated_meeting=meeting_request,
         )
         if document_deliveries:
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
@@ -982,6 +1020,42 @@ class TeammateAgent(AgentInterface):
             )
         return tools
 
+    async def on_meeting_deadline(self, context, auth, auth_handler_name) -> None:
+        from .meeting_coordinator import FAILURES, audit
+
+        meeting = self.meeting_coordinator
+        if meeting is None:
+            return
+        activity = context.activity
+        value = activity.value if isinstance(activity.value, dict) else {}
+        row = await meeting.claim(
+            str(value.get("schedule_id") or ""), str(value.get("run_token") or ""),
+            getattr(activity.conversation, "id", "") or "", os.getenv("AGENTIC_USER_ID", ""),
+        )
+        if row is None:
+            logger.warning("Meeting deadline did not redeem.")
+            return
+        stage, event_id = "invite-unverified", ""
+        try:
+            if not auth or not auth_handler_name:
+                raise ValueError("Delegated meeting authentication is unavailable.")
+            token = await self._acquire_mcp_token(
+                auth, auth_handler_name, context, scope="https://graph.microsoft.com/.default",
+            )
+            if not token:
+                raise ValueError("The hired agent's delegated calendar token is unavailable.")
+            async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+                stage, detail, event_id = await meeting.complete(meeting.graph(client, token), row)
+        except FAILURES as error:
+            audit(row, stage, type(error).__name__)
+            detail = "返信確認または会議招待の読み戻しに失敗しました。状態を確認するまで自動再試行しません。"
+        try:
+            await meeting.finish(row, stage, event_id)
+        except FAILURES as error:
+            audit(row, "result-persistence-failed", type(error).__name__)
+            detail += " 処理結果の記録に失敗しました。自動再試行はしません。"
+        await context.send_activity(Activity(type="message", text=f"{row['id']}：{detail}", text_format="markdown"))
+
     async def _acquire_mcp_token(
         self,
         auth: Authorization | None,
@@ -1026,6 +1100,7 @@ class TeammateAgent(AgentInterface):
         assets: ConversationAssets | None = None,
         document_deliveries: list[tuple[str, str]] | None = None,
         verified_requester: Requester | None = None,
+        meeting_images: list[tuple[bytes, str]] | None = None,
     ) -> list[Any]:
         """Tools that need the live conversation, so they are rebuilt every turn."""
         if context is None:
@@ -1240,6 +1315,8 @@ class TeammateAgent(AgentInterface):
         # Posting the picture itself beats returning a link: people asked to see it.
         async def send_image(data: bytes, content_type: str, prompt: str) -> None:
             await send_inline_image(data, content_type, prompt)
+            if meeting_images is not None:
+                meeting_images.append((data, content_type))
 
         tool = build_image_tool(
             project_endpoint=self._project_endpoint,

@@ -455,6 +455,28 @@ def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
 
 
+def check_meeting_timer(arm) -> None:
+    if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() != "true":
+        return
+    import provision_schedule_trigger as timer
+
+    secret_uri = os.environ.get("MEETING_STATE_SECRET_URI", "")
+    if not schedules_enabled() or os.environ.get("SCHEDULE_TICK_MINUTES") != "1":
+        raise PreflightError("会議調整には SCHEDULE_ENABLED=true と SCHEDULE_TICK_MINUTES=1 が必要です。")
+    if not re.fullmatch(r"https://[a-z0-9-]+\.vault\.azure\.net/secrets/[a-zA-Z0-9-]+/[0-9a-f]{32}", secret_uri):
+        raise PreflightError("MEETING_STATE_SECRET_URI にバージョン付きの Key Vault secret URI を指定してください。")
+    if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
+        raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
+    agent_name = require("AGENT_NAME")
+    name = os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{agent_name}-schedule"
+    response = arm.get(f"https://management.azure.com{timer.workflow_path(name)}", timeout=60)
+    if response.status_code == 404:
+        raise PreflightError("会議調整に必要な Logic App が存在しません。先にタイマーを作成してください。")
+    response.raise_for_status()
+    if errors := timer.meeting_timer_errors(response.json(), agent_name):
+        raise PreflightError(errors[0])
+
+
 def mail_invocations_enabled() -> bool:
     explicit = (os.environ.get("MAIL_TRIGGER_ENABLED") or "").strip().lower()
     if explicit:
@@ -514,6 +536,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
+        "MEETING_COORDINATION_ENABLED", "MEETING_STATE_SECRET_URI",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -1209,6 +1232,9 @@ def main() -> int:
         scopes = preflight(display_name, env_path)
         version_body = build_version_body()
         assert_autopilot_version_body(version_body)
+        if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() == "true":
+            with authentication().get_session(ARM_SCOPE) as arm:
+                check_meeting_timer(arm)
         app_version = os.environ.get("TEAMS_APP_VERSION", "1.0.0")
         if args.bump_version:
             app_version = bump_patch(app_version)

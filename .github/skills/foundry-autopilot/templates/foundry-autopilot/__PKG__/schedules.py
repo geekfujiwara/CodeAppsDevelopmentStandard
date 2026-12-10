@@ -169,19 +169,30 @@ class Rows(Protocol):
 class StateStoreRows:
     """The Foundry state store, reached with the agent's own identity."""
 
-    def __init__(self, credential: Any) -> None:
+    def __init__(self, credential: Any, *, name: str = STORE_NAME, ttl: int = NEVER_EXPIRE) -> None:
         self._credential = credential
         self._store: Any = None
+        self._name = name
+        self._ttl = ttl
 
     async def _get(self):
         if self._store is None:
             from azure.ai.agentserver.core.storage import FoundryStateStore
 
             self._store = await FoundryStateStore.get_or_create(
-                STORE_NAME, self._credential, item_ttl_seconds=NEVER_EXPIRE,
-                description="AI teammate schedules (B11)",
+                self._name, self._credential, item_ttl_seconds=self._ttl,
             )
         return self._store
+
+    async def create(self, key: str, value: dict[str, Any]) -> None:
+        from azure.core.exceptions import HttpResponseError
+
+        try:
+            await (await self._get()).create_item(key, value)
+        except HttpResponseError as error:
+            if error.status_code != 409:
+                raise
+            raise Conflict(key) from None
 
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None:
         from azure.ai.agentserver.core.storage import FoundryStoragePreconditionError
@@ -485,7 +496,9 @@ def _token_object_id(token: str) -> str:
     return claims.get("oid", "")
 
 
-async def post_run_event(schedule: dict[str, Any], token_provider: TokenProvider) -> None:
+async def post_run_event(
+    schedule: dict[str, Any], token_provider: TokenProvider, *, event: str = RUN_EVENT,
+) -> None:
     """Wake the teammate in the stored conversation through its own Activity route.
 
     The Activity session is bound to the teammate's instance identity, which is what may post as
@@ -504,7 +517,7 @@ async def post_run_event(schedule: dict[str, Any], token_provider: TokenProvider
         recipient.setdefault("agenticAppBlueprintId", blueprint)
     activity = {
         "type": "event",
-        "name": RUN_EVENT,
+        "name": event,
         "id": uuid.uuid4().hex,
         "channelId": reference.get("channelId") or "msteams",
         "serviceUrl": reference.get("serviceUrl"),

@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp.web import Application, Request, Response, json_response
 from microsoft_agents.activity import Activity, ChannelAccount
 
+from .meeting_state import RUN_EVENT as MEETING_EVENT, STATE_TYPE as MEETING_STATE
 from .schedules import (
     OP_TYPE, RUN_EVENT, TICK_TYPE, handle_op, post_run_event, run_due, scheduled_message,
     stop_own_session,
@@ -67,6 +68,20 @@ def register_schedule_routes(app: Application, host: Any) -> None:
                     logger.exception("Could not stop the tick session")
             return
         try:
+            meeting = getattr(host.agent_instance, "meeting_state", None)
+            if meeting is not None:
+                from .meeting_coordinator import FAILURES, audit
+
+                try:
+                    due_meetings = await meeting.due()
+                except FAILURES as error:
+                    logger.error("Could not read due meetings: %s", type(error).__name__)
+                else:
+                    for row in due_meetings:
+                        try:
+                            await post_run_event({**row, "id": row["key"]}, token, event=MEETING_EVENT)
+                        except FAILURES as error:
+                            audit(row, "deadline-dispatch-failed", type(error).__name__)
             await run_due(host.agent_instance.schedule_book, lambda s: post_run_event(s, token))
         except Exception:
             logger.exception("Schedule tick failed")
@@ -90,11 +105,20 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         except Exception:
             body = {}
         kind = body.get("type") if isinstance(body, dict) else None
-        if kind not in (TICK_TYPE, OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES):
+        if kind not in (TICK_TYPE, OP_TYPE, MEETING_STATE, CAPABILITY_TYPE, *MAIL_TYPES):
             return json_response({"error": "unsupported type"}, status=400)
         agent = host.agent_instance
         if agent is None:
             return json_response({"error": "agent is not initialized"}, status=409)
+        if kind == MEETING_STATE:
+            meeting = getattr(agent, "meeting_state", None)
+            if meeting is None:
+                return json_response({"error": "meeting coordination is not enabled"}, status=409)
+            result, status = await meeting.serve(body)
+            if running["release"] is not None:
+                running["release"].cancel()
+            running["release"] = asyncio.create_task(release_later())
+            return json_response(result, status=status)
         if kind == CAPABILITY_TYPE:
             return json_response(
                 capabilities(getattr(agent, "mail_invocation_handler", None))
@@ -140,6 +164,11 @@ def register_schedule_routes(app: Application, host: Any) -> None:
 
     async def on_run_event(context, _state) -> None:
         activity = context.activity
+        if getattr(activity, "name", "") == MEETING_EVENT:
+            agent = host.agent_instance
+            if agent is not None and getattr(agent, "meeting_coordinator", None) is not None:
+                await agent.on_meeting_deadline(context, host.agent_app.auth, host.auth_handler_name)
+            return
         if getattr(activity, "name", "") != RUN_EVENT:
             return
         agent = host.agent_instance

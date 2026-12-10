@@ -80,6 +80,7 @@ triggers:
 | [self-hosted-agent.md](references/self-hosted-agent.md) | 自己ホストの完全手順（Azure Bot / App Service / `appsettings.json` / ログの読み方） |
 | [foundry-autopilot.md](references/foundry-autopilot.md) | **既定の公開経路**。Foundry hosted agent を Agent template として発行し、インスタンスごとに agent user アカウントを払い出す（前提 / API 契約 / 承認・採用）。`hosting: "foundry-autopilot"` の本体 |
 | [regression-tests.md](references/regression-tests.md) | **デプロイのたびに自動で流す回帰テスト**（不変条件の層 + 振る舞いの層 / キュー経由の理由 / ケースの書き方 / CI 組み込み）。**Step 13 で読む** |
+| [meeting-coordination.md](references/meeting-coordination.md) | 社内会議の打診・3分無返信時の招待・資料共有を採用後に有効化し、参加者側から実測する |
 | [foundry-evaluation.md](references/foundry-evaluation.md) | **Foundry 標準の Evaluations にスコアを出す**（継続評価ルール / hosted agent 向けトレース評価 / 評価器と判定モデル / 費用）。**Step 13 で読む** |
 | [cowork-skills.md](references/cowork-skills.md) | **Agent Skills を持たせる**（配布元 / 同梱する理由 / ホスティング別の置き場所 / 評価ハブへの同期）。**Step 3 で読む** |
 | [feature-blocks.md](references/feature-blocks.md) | **機能ブロックの実装レシピ**（B2/B6/B9〜B17 のコピー・アプリ設定・DI 登録）。**Step 8 で読む** |
