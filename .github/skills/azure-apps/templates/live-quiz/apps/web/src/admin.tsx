@@ -125,10 +125,11 @@ function ActiveControl({ api, state, t, offset, refresh }: ControlProps & {state
   const [pending,setPending] = useState(false);
   const [problem,setProblem] = useState<unknown>();
   const id = state.quizId;
+  const rankingsVisible = state.qIndex < state.qTotal || ['final','ended'].includes(state.phase);
   const { data, error } = useResource(signal => state.resetting ? Promise.resolve(undefined) : Promise.all([
     api.get<Live>(pathFor(id,'live'), signal),
     api.get<{log: LogEntry[]}>(pathFor(id,'log'), signal),
-    api.get<Board>('/quiz/current/board', signal),
+    rankingsVisible ? api.get<Board>('/quiz/current/board', signal) : Promise.resolve(undefined),
   ]), [api,id,state.version,state.answerCount,state.playerCount,Number(Boolean(state.resetting))]);
   const questions = useResource(signal => state.resetting ? Promise.resolve(undefined) : api.get<{questions: Question[]}>(pathFor(id,'questions'),signal),
     [api,id,state.phase === 'lobby' ? state.version : 0,Number(Boolean(state.resetting))]);
@@ -168,7 +169,7 @@ function ActiveControl({ api, state, t, offset, refresh }: ControlProps & {state
     case 'open': main = { action:'close', label:t('close') }; break;
     case 'closed': main = { action:'reveal', label:t('reveal'),
       disabled: state.openedAt !== null && now < (state.deadline ?? now) + GRACE_MS }; break;
-    case 'reveal': main = { action:'ranking', label:t('ranking') }; break;
+    case 'reveal': main = { action:'ranking', label:t(state.qIndex === state.qTotal ? 'prepareFinal' : 'ranking') }; break;
     case 'ranking': main = { action:'next', label:state.qIndex < state.qTotal ? t('next',{n:state.qIndex + 1}) : t('final') }; break;
     case 'final': main = state.mode === 'teams' ?
       state.finalStep >= 2 ? {action:'end',label:t('end')} :
@@ -237,7 +238,7 @@ function ActiveControl({ api, state, t, offset, refresh }: ControlProps & {state
         {previewQuestions?.map(q => <details key={q.no}><summary>Q {q.no} · {q.category}</summary><p>{q.prompt.replace(BLANK,q.choices.find(c => c.key === q.answer)?.text ?? BLANK)}</p></details>)}
       </section>
     </div>
-    {board && <div className="two-cols">
+    {rankingsVisible && board && <div className="two-cols">
       {state.mode === 'teams' ? <TeamStandings t={t} rows={board.teams} /> :
         <RankList t={t} label={t('fast')} rows={board.fast.slice(0,3)} />}
       {state.mode === 'teams' ? <RankList t={t} label={t('fast')} rows={board.fast.slice(0,3)} /> :

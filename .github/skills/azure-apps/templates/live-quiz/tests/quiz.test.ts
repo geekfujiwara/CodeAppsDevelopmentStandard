@@ -197,6 +197,68 @@ test('team assignments stay balanced and standings use average player points',as
   assert.equal(teams.find(row => row.team === 'red')?.averagePoints,5_000);
 });
 
+test('the final-question board stays redacted until final results and labels people with teams',async t => {
+  let now = 1_000;
+  const directory = await mkdtemp(join(tmpdir(),'live-quiz-final-rank-'));
+  t.after(() => rm(directory,{force:true,recursive:true}));
+  const quiz = new Quiz(new FileStore(directory),() => now);
+  const prepared = await quiz.prepare(admin);
+  await quiz.setMode(prepared.quizId,prepared.version,'teams',admin);
+  const players = Array.from({length:3},(_,index) => ({
+    ...user,id:`final-player-${index + 1}`,name:`Final Player ${index + 1}`,email:`final-${index + 1}@example.com`,
+  }));
+  await Promise.all(players.map(player => quiz.join(player,prepared.quizId)));
+  await quiz.start(admin);
+  for (const [index,question] of seedQuestions.entries()) {
+    now += index === seedQuestions.length - 1 ? 9_100 : 3_600;
+    await quiz.tick();
+    for (const [playerIndex,player] of players.entries()) {
+      await quiz.answer(player,prepared.quizId,question.no,question.answer,playerIndex * 100,now + playerIndex);
+    }
+    let state = await quiz.state();
+    await quiz.action(prepared.quizId,state!.version,'close',admin);
+    now += 2_600;
+    state = await quiz.state();
+    await quiz.action(prepared.quizId,state!.version,'reveal',admin);
+    if (index === seedQuestions.length - 1) {
+      for (const phase of ['reveal','ranking']) {
+        if (phase === 'ranking') {
+          state = await quiz.state();
+          await quiz.action(prepared.quizId,state!.version,'ranking',admin);
+        }
+        const hidden = await quiz.board(players[0]);
+        assert.deepEqual(hidden.top,[]);
+        assert.deepEqual(hidden.fast,[]);
+        assert.deepEqual(hidden.podium,[]);
+        assert.deepEqual(hidden.teams,[]);
+        assert.equal(hidden.mine,undefined);
+        assert.equal(hidden.myFast,undefined);
+        assert.equal(hidden.leaderGap,0);
+        assert.equal(hidden.possiblePoints,0);
+      }
+      state = await quiz.state();
+      const final = await quiz.action(prepared.quizId,state!.version,'next',admin);
+      assert.equal(final.phase,'final');
+      const shown = await quiz.board(players[0]);
+      assert.ok(shown.top.length > 0);
+      assert.ok(shown.fast.length > 0);
+      assert.ok(shown.podium.length > 0);
+      assert.ok(shown.teams.length > 0);
+      assert.ok(shown.top.every(row => row.team));
+      assert.ok(shown.fast.every(row => row.team));
+      assert.ok(shown.podium.every(row => row.team));
+      assert.ok(shown.mine?.team);
+      assert.equal(shown.myTeam,shown.mine?.team);
+      return;
+    }
+    state = await quiz.state();
+    await quiz.action(prepared.quizId,state!.version,'ranking',admin);
+    state = await quiz.state();
+    await quiz.action(prepared.quizId,state!.version,'next',admin);
+  }
+  assert.fail('The final round was not reached');
+});
+
 test('ranking ties on time and voiding removes all round credit',() => {
   const players: Player[] = ['a','b','c'].map((id,index) =>
     ({userId:id,displayName:id.toUpperCase(),email:`${id}@example.com`,joinedAt:index}));

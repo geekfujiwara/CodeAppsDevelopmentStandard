@@ -109,7 +109,7 @@ export function Progress({ state }: { state: PublicState }) {
   </div>;
 }
 
-export function Countdown({ t, now, state, board, projector }: { t: T; now: number; state: PublicState; board?: Board; projector: boolean }) {
+export function Countdown({ t, now, state, projector }: { t: T; now: number; state: PublicState; projector: boolean }) {
   const left = Math.max(0, (state.dueAt ?? now) - now);
   const elapsed = Math.max(0, now - state.phaseAt);
   const last = state.qIndex === state.qTotal;
@@ -120,10 +120,6 @@ export function Countdown({ t, now, state, board, projector }: { t: T; now: numb
     <SignalArt />
     <p className="eyebrow">{last ? 'LAST CHANCE ×10' : `${state.category ?? ''} · Q ${state.qIndex} / ${state.qTotal}`}</p>
     <h1 className="countdown-word" key={word}>{word}</h1>
-    {last && (projector || board?.myGap !== undefined) && <p>
-      {projector ? t('leadGap', { n: num(board?.leaderGap ?? 0) }) :
-        board?.mine?.pos === 1 ? t('lead') : t('gap', { n: num(board?.myGap ?? 0) })}
-    </p>}
   </section>;
 }
 
@@ -275,11 +271,12 @@ export function RelatedAnnouncements({t,items,heading:Heading='h2'}: {t: T; item
     </div></section>;
 }
 
-export function RankList({ t, label, rows }: { t: T; label: string; rows: { pos: number; name: string; points?: number; move?: number; elapsedMs?: number }[] }) {
+export function RankList({ t, label, rows }: { t: T; label: string; rows: { pos: number; name: string; team?: Team; points?: number; move?: number; elapsedMs?: number }[] }) {
   return <section className="panel ranking-list"><h2>{label}</h2>
     {rows.length ? <ol>{rows.map((row, i) => <li key={`${row.name}-${i}`}>
       <span className={`rank-badge medal-${row.pos}`} aria-label={t('rank',{ n: row.pos })}>{row.pos}</span>
-      <b>{row.name}</b>
+      <b className="ranking-player"><span>{row.name}</span>{row.team &&
+        <small className={`pill team-badge team-${row.team}`}><TeamName t={t} team={row.team} /></small>}</b>
       <span className="row-value">{row.points !== undefined ? t('points',{ n: num(row.points) }) : `${sec(row.elapsedMs ?? 0)} s`}
         {Boolean(row.move) && <small className="move"> {row.move! > 0 ? '▲' : '▼'}{Math.abs(row.move!)}</small>}
       </span>
@@ -326,6 +323,7 @@ export function FinalStage({ t, state, board }: { t: T; state: PublicState; boar
   const rows = board?.podium ?? [];
   const award = (pos: number, row?: RankRow) => row ? <>
     <span className={`rank-badge medal-${pos}`}>{pos}</span><h2>{row.name}</h2>
+    {row.team && <span className={`pill team-badge team-${row.team}`}><TeamName t={t} team={row.team} /></span>}
     <p><span className="sr-only">{t('points',{ n: num(row.points) })}</span><Counter value={row.points} /> pt · {t('correctCount',{ n: row.correct })}</p>
     {row.lastChanceMove > 0 && <span className="pill bonus">{t('upLast',{ n: row.lastChanceMove })}</span>}
   </> : <h2>{t('emptyRank',{ n: pos })}</h2>;

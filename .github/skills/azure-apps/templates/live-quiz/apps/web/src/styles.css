@@ -348,6 +348,8 @@ button.choice:active:not(:disabled) { transform: scale(.99); }
 .ranking-list h2 { padding-block-end: .65rem; border-bottom: 2px solid var(--cp-accent); }
 .ranking-list li { display: grid; grid-template-columns: 2.4rem minmax(0,1fr) auto; align-items: center; gap: .6rem; min-height: 48px; border-bottom: 1px solid var(--cp-border); padding: .35rem .15rem; overflow-wrap: anywhere; }
 .ranking-list li:last-child { border-bottom: 0; }
+.ranking-player { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.ranking-player .pill { font-size: .72rem; font-weight: 700; }
 .rank-badge { display: inline-grid; place-items: center; width: 2rem; aspect-ratio: 1; background: var(--cp-surface-soft); border: 1px solid var(--cp-border); border-radius: .625rem; font-weight: 800; }
 .medal-1 { background: color-mix(in srgb,var(--cp-warning) 56%,var(--cp-surface)); }
 .medal-2 { background: color-mix(in srgb,var(--cp-border-strong) 27%,var(--cp-surface)); }
