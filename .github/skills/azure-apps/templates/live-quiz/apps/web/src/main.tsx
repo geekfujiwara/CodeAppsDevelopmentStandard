@@ -59,6 +59,7 @@ function Display({ api, state, live, lang, t, user }: {
   const round = useRef(state.qIndex);
   round.current = state.qIndex;
   const { phase, qIndex, version } = state;
+  const rankingsVisible = qIndex < state.qTotal || ['final','ended'].includes(phase);
   const now = useNow(live.offset, phase === 'open' || phase === 'countdown');
   useEffect(() => {
     if (!projector) setReceipt(undefined);
@@ -71,7 +72,7 @@ function Display({ api, state, live, lang, t, user }: {
         if (!controller.signal.aborted && answer) setReceipt(answer);
       }, error => { if (!controller.signal.aborted) setProblem(error); });
     }
-    if (!state.resetting && (['reveal','ranking','final','ended'].includes(phase) || (phase === 'countdown' && qIndex === state.qTotal))) {
+    if (!state.resetting && rankingsVisible && ['reveal','ranking','final','ended'].includes(phase)) {
       void api.get<Board>('/quiz/current/board',controller.signal).then(next => {
         if (!controller.signal.aborted) setBoard(next);
       }, error => { if (!controller.signal.aborted) setProblem(error); });
@@ -91,11 +92,12 @@ function Display({ api, state, live, lang, t, user }: {
   };
   const mine = receipt?.qIndex === qIndex ? receipt : undefined;
   const boardIsCurrent = board?.version === version;
-  const myScore = boardIsCurrent && board.mine && <Mine t={t} row={board.mine} fast={board.myFast} possiblePoints={board.possiblePoints} />;
+  const myScore = rankingsVisible && boardIsCurrent && board.mine &&
+    <Mine t={t} row={board.mine} fast={board.myFast} possiblePoints={board.possiblePoints} />;
   let content: React.ReactNode;
   switch (phase) {
     case 'lobby': content = <Lobby t={t} state={state} user={user} projector={projector} />; break;
-    case 'countdown': content = <Countdown t={t} state={state} now={now} board={board} projector={projector} />; break;
+    case 'countdown': content = <Countdown t={t} state={state} now={now} projector={projector} />; break;
     case 'open': content = state.question && <OpenRound t={t} state={state} now={now} user={user} receipt={mine}
       projector={projector} busy={busy || (!projector && !live.joined)} onAnswer={choice => void onAnswer(choice)} />; break;
     case 'closed': content = <section className="panel stage event-surface"><SignalArt />
@@ -104,10 +106,12 @@ function Display({ api, state, live, lang, t, user }: {
       <p>{t('count',{n:state.answerCount,total:state.playerCount})}</p></section>; break;
     case 'reveal': content = state.revealedQuestion && <div className="stack">
       <Reveal t={t} question={state.revealedQuestion} receipt={mine} projector={projector} voided={state.voided} />
-      {!projector && <>{myScore}{boardIsCurrent && (state.mode === 'teams' ?
+      {rankingsVisible && !projector && <>{myScore}{boardIsCurrent && (state.mode === 'teams' ?
         <TeamStandings t={t} rows={board.teams} /> : <RankList t={t} label={t('total')} rows={board.top}/> )}</>}
     </div>; break;
-    case 'ranking': content = <div className="stack">
+    case 'ranking': content = !rankingsVisible ? <section className="panel stage event-surface">
+      <SignalArt /><p className="eyebrow">FINAL RESULTS</p><h1>{t('ranksHidden')}</h1>
+    </section> : <div className="stack">
       {state.voided && <p className="pill bonus" role="status">{t('voided')}</p>}
       {!projector && myScore}
       {state.mode === 'teams' ? <div className={projector ? 'two-cols' : 'stack'}>
@@ -129,8 +133,9 @@ function Display({ api, state, live, lang, t, user }: {
         <QuizReview key={`${state.quizId}:${lang}`} api={api} quizId={state.quizId} lang={lang} t={t} /></div>; break;
   }
   const announce: Record<PublicState['phase'], Label> = { lobby:'lobby', countdown:'question', open:'left', closed:'closed', reveal:'reveal', ranking:'fast', final:'watching', ended:'finished' };
+  const announcement = phase === 'ranking' && !rankingsVisible ? 'ranksHidden' : announce[phase];
   return <div className="stack">
-    <span className="sr-only" aria-live="polite">{t(announce[phase],{n:qIndex})}</span>
+    <span className="sr-only" aria-live="polite">{t(announcement,{n:qIndex})}</span>
     {state.mode === 'teams' && phase !== 'lobby' && !projector && state.myTeam && <TeamBadge t={t} team={state.myTeam} />}
     {qIndex > 0 && !['final','ended'].includes(phase) && <Progress state={state} />}
     <div key={`${state.quizId}-${phase}-${qIndex}-${state.finalStep}`} className="phase">{content}</div>

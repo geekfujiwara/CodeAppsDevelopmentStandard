@@ -70,10 +70,12 @@ export interface Fast { userId: string; name: string; pos: number; elapsedMs: nu
 export interface TeamStanding {
   team: Team; pos: number; memberCount: number; points: number; averagePoints: number; correct: number; timeMs: number;
 }
+export type PublicStanding = Omit<Standing, 'userId'> & { team?: Team };
+export type PublicFast = Omit<Fast, 'userId'> & { team?: Team };
 export interface Board {
-  version: number; top: Omit<Standing, 'userId'>[]; mine?: Omit<Standing, 'userId'>;
-  fast: Omit<Fast, 'userId'>[]; myFast?: Omit<Fast, 'userId'>;
-  podium: Omit<Standing, 'userId'>[]; leaderGap: number; myGap?: number; possiblePoints: number;
+  version: number; top: PublicStanding[]; mine?: PublicStanding;
+  fast: PublicFast[]; myFast?: PublicFast;
+  podium: PublicStanding[]; leaderGap: number; myGap?: number; possiblePoints: number;
   mode: QuizMode; myTeam?: Team; teams: TeamStanding[];
 }
 export interface Detail {

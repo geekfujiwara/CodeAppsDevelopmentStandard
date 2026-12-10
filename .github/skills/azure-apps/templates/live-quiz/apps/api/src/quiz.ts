@@ -493,19 +493,29 @@ export class Quiz {
   async board(user: Identity, upto?: number): Promise<Board> {
     const view = await this.view(await this.requireGame(),'all');
     const state = view.head.value.state;
+    const mode = state.mode ?? 'individual';
+    const teamByUser = new Map(view.members.map(member => [member.userId,member.team]));
+    const myTeam = teamByUser.get(user.id);
+    if (state.qIndex >= state.qTotal && !['final','ended'].includes(state.phase)) {
+      return {
+        version:state.version,possiblePoints:0,mode,myTeam:mode === 'teams' ? myTeam : undefined,
+        teams:[],top:[],fast:[],podium:[],leaderGap:0,
+      };
+    }
     const scored = state.revealed.at(-1) ?? 0;
     const q = Math.min(upto ?? scored,scored);
     const {ordered,speed,teams} = this.table(view,state,q);
     const mine = ordered.find(row => row.userId === user.id);
     const fast = speed.find(row => row.userId === user.id);
-    const clean = <T extends {userId: string}>({userId:_,...row}: T) => row;
+    const clean = <T extends {userId: string}>({userId,...row}: T) => ({
+      ...row,team:mode === 'teams' ? teamByUser.get(userId) : undefined,
+    });
     const leader = ordered[0]?.points ?? 0;
     const possiblePoints = state.revealed.filter(round => round <= q && !state.voided.includes(round) && view.questions[round - 1])
       .reduce((total,round) => total + scoreQuestion(view.questions[round - 1],true,0),0);
-    const myTeam = view.members.find(member => member.userId === user.id)?.team;
-    return { version:state.version, possiblePoints, mode:state.mode ?? 'individual',
-      myTeam:(state.mode ?? 'individual') === 'teams' ? myTeam : undefined,
-      teams:(state.mode ?? 'individual') === 'teams' ? teams : [],
+    return { version:state.version, possiblePoints, mode,
+      myTeam:mode === 'teams' ? myTeam : undefined,
+      teams:mode === 'teams' ? teams : [],
       top:q === 0 && state.phase !== 'ended' ? [] : ordered.slice(0,10).map(clean),
       mine:mine && (q > 0 || state.phase === 'ended') ? clean(mine) : undefined, myFast:fast && clean(fast),
       fast:speed.slice(0,10).map(clean), podium:[1,2,3].flatMap(pos => {

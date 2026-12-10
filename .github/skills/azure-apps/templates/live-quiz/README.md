@@ -50,3 +50,4 @@ Use `.\scripts\event_capacity.ps1 Warm` before an event and `.\scripts\event_cap
 - Answers and results remain in private Blob storage.
 - The server remains authoritative for time, answer receipt, scoring, ranking, and control actions.
 - Resource Group contents and local `.env` values are deployment-specific and must not be pushed to a public repository.
+- The last question hides individual, fastest-answer, podium, team standings, and score-gap data until final results begin. Team-mode ranking rows show each player's team.

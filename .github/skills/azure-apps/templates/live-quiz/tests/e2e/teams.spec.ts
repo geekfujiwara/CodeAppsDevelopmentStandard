@@ -127,6 +127,19 @@ test('team battle balances players and reveals the top teams together',async ({b
       }
       const {revealed} = await forceReveal();
       const ranked = await server!.game.action(revealed.quizId,revealed.version,'ranking',adminIdentity);
+      if (no === 2) {
+        const rankedBoard = await (await one.request.get('/api/quiz/current/board')).json();
+        expect(rankedBoard.fast.length).toBeGreaterThan(0);
+        expect(rankedBoard.fast.every((row:{team?:unknown}) => row.team)).toBe(true);
+        await expect(projector.getByRole('heading',{name:'早押しランキング'})).toBeVisible();
+        await expect(projector.getByRole('heading',{name:'早押しランキング'})
+          .locator('..').locator('.ranking-player .team-badge')).toHaveCount(rankedBoard.fast.length);
+      }
+      if (no === seedQuestions.length) {
+        const hidden = await (await one.request.get('/api/quiz/current/board')).json();
+        expect(hidden).toMatchObject({top:[],fast:[],podium:[],teams:[],leaderGap:0});
+        await expect(one.getByRole('heading',{name:'順位は最終結果発表で公開されます'})).toBeVisible();
+      }
       const next = await server!.game.action(ranked.quizId,ranked.version,'next',adminIdentity);
       if (no < seedQuestions.length) expect(next.phase).toBe('countdown');
       else expect(next.phase).toBe('final');
