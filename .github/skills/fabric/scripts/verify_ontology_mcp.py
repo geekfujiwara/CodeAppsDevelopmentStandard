@@ -167,8 +167,34 @@ def contains_relationship_terms(text: str) -> bool:
     normalized = text.lower()
     return all(
         term in normalized
-        for term in ("salesorder", "customer", "customerkey", "salesorderline", "salesorderkey")
+        for term in ("customer", "customerkey", "placedby")
     )
+
+
+def contains_product_terms(text: str) -> bool:
+    normalized = text.lower()
+    return all(
+        term in normalized
+        for term in ("salesorderline", "product", "productkey", "forproduct")
+    )
+
+
+def contains_hierarchy_terms(text: str) -> bool:
+    normalized = text.lower()
+    return all(
+        term in normalized
+        for term in (
+            "productcategory",
+            "parentproductcategorykey",
+            "productcategorykey",
+            "hasparentcategory",
+        )
+    )
+
+
+def contains_expected_values(text: str, expected_values: tuple[str, ...] | list[str]) -> bool:
+    normalized = text.casefold()
+    return all(str(value).casefold() in normalized for value in expected_values)
 
 
 def verify(
@@ -180,8 +206,37 @@ def verify(
     expected_order_count: int = 32,
     expected_total_due_jpy: str = "143445539.19",
     relationship_question: str = (
-        "SalesOrder と Customer の CustomerKey 関係、および "
-        "SalesOrderLine と SalesOrder の SalesOrderKey 関係を教えてください。"
+        "SalesOrderNumber SO71774 を起点に placedBy で Customer を辿り、"
+        "CustomerKey、CustomerNameJa、CompanyNameJa を返してください。"
+    ),
+    expected_relationship_values: tuple[str, ...] = (
+        "placedBy",
+        "29847",
+        "佐藤 健太",
+        "東都商会（デモ会社 29847）",
+    ),
+    product_question: str = (
+        "SalesOrderLineKey 71774-110562 を起点に forProduct で Product を辿り、"
+        "ProductKey と ProductNameJa を返してください。"
+    ),
+    expected_product_values: tuple[str, ...] = (
+        "forProduct",
+        "836",
+        "ロードフレーム FR-R72Y-48",
+    ),
+    hierarchy_question: str = (
+        "ProductCategoryKey=5 の行の ParentProductCategoryKey は 1 です。"
+        "hasParentCategory の from 側キー 1 を使って to 側の ProductCategoryKey=1 を解決し、"
+        "列名付きで child ProductCategoryKey、child CategoryNameJa、"
+        "ParentProductCategoryKey、parent ProductCategoryKey、parent CategoryNameJa、"
+        "relationship name を返してください。"
+    ),
+    expected_hierarchy_values: tuple[str, ...] = (
+        "hasParentCategory",
+        "5",
+        "1",
+        "マウンテンバイク",
+        "自転車",
     ),
 ) -> dict[str, Any]:
     endpoint = (
@@ -243,7 +298,27 @@ def verify(
     relationship_response = client.call_tool(str(search_tool["name"]), relationship_arguments)
     report["relationshipResponse"] = relationship_response
     report["relationshipText"] = tool_text(relationship_response.get("result", {}))
-    is_error = search_response.get("error") or search_response.get("result", {}).get("isError")
+    product_arguments = text_arguments(search_tool, product_question)
+    if product_arguments is None:
+        report["productStatus"] = "not-tested"
+        report["status"] = "failed"
+        return report
+    product_response = client.call_tool(str(search_tool["name"]), product_arguments)
+    report["productResponse"] = product_response
+    report["productText"] = tool_text(product_response.get("result", {}))
+    hierarchy_arguments = text_arguments(search_tool, hierarchy_question)
+    if hierarchy_arguments is None:
+        report["hierarchyStatus"] = "not-tested"
+        report["status"] = "failed"
+        return report
+    hierarchy_response = client.call_tool(str(search_tool["name"]), hierarchy_arguments)
+    report["hierarchyResponse"] = hierarchy_response
+    report["hierarchyText"] = tool_text(hierarchy_response.get("result", {}))
+    responses = [search_response, relationship_response, product_response, hierarchy_response]
+    is_error = any(
+        response.get("error") or response.get("result", {}).get("isError")
+        for response in responses
+    )
     failures = []
     try:
         entity_payload = json.loads(report["entityTypes"])
@@ -262,8 +337,32 @@ def verify(
         relationship_response.get("error")
         or relationship_response.get("result", {}).get("isError")
         or not contains_relationship_terms(report["relationshipText"])
+        or not contains_expected_values(
+            report["relationshipText"],
+            expected_relationship_values,
+        )
     ):
-        failures.append("ontology relationship query did not return the expected entity/key terms")
+        failures.append(
+            "SalesOrder -> Customer traversal did not return the known placedBy record"
+        )
+    if (
+        product_response.get("error")
+        or product_response.get("result", {}).get("isError")
+        or not contains_product_terms(report["productText"])
+        or not contains_expected_values(report["productText"], expected_product_values)
+    ):
+        failures.append(
+            "SalesOrderLine -> Product traversal did not return the known forProduct record"
+        )
+    if (
+        hierarchy_response.get("error")
+        or hierarchy_response.get("result", {}).get("isError")
+        or not contains_hierarchy_terms(report["hierarchyText"])
+        or not contains_expected_values(report["hierarchyText"], expected_hierarchy_values)
+    ):
+        failures.append(
+            "ProductCategory hierarchy traversal did not return the known parent category"
+        )
     report["validationFailures"] = failures
     report["status"] = "verified" if not is_error and not failures else "failed"
     return report
@@ -288,9 +387,44 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--relationship-question",
         default=(
-            "SalesOrder と Customer の CustomerKey 関係、および "
-            "SalesOrderLine と SalesOrder の SalesOrderKey 関係を教えてください。"
+            "SalesOrderNumber SO71774 を起点に placedBy で Customer を辿り、"
+            "CustomerKey、CustomerNameJa、CompanyNameJa を返してください。"
         ),
+    )
+    parser.add_argument(
+        "--expected-relationship-value",
+        action="append",
+        dest="expected_relationship_values",
+        default=None,
+    )
+    parser.add_argument(
+        "--product-question",
+        default=(
+            "SalesOrderLineKey 71774-110562 を起点に forProduct で Product を辿り、"
+            "ProductKey と ProductNameJa を返してください。"
+        ),
+    )
+    parser.add_argument(
+        "--expected-product-value",
+        action="append",
+        dest="expected_product_values",
+        default=None,
+    )
+    parser.add_argument(
+        "--hierarchy-question",
+        default=(
+            "ProductCategoryKey=5 の行の ParentProductCategoryKey は 1 です。"
+            "hasParentCategory の from 側キー 1 を使って to 側の ProductCategoryKey=1 を解決し、"
+            "列名付きで child ProductCategoryKey、child CategoryNameJa、"
+            "ParentProductCategoryKey、parent ProductCategoryKey、parent CategoryNameJa、"
+            "relationship name を返してください。"
+        ),
+    )
+    parser.add_argument(
+        "--expected-hierarchy-value",
+        action="append",
+        dest="expected_hierarchy_values",
+        default=None,
     )
     parser.add_argument("--out")
     args = parser.parse_args(argv)
@@ -302,6 +436,20 @@ def main(argv: list[str] | None = None) -> int:
         expected_order_count=args.expected_order_count,
         expected_total_due_jpy=args.expected_total_due_jpy,
         relationship_question=args.relationship_question,
+        expected_relationship_values=tuple(
+            args.expected_relationship_values
+            or ["placedBy", "29847", "佐藤 健太", "東都商会（デモ会社 29847）"]
+        ),
+        product_question=args.product_question,
+        expected_product_values=tuple(
+            args.expected_product_values
+            or ["forProduct", "836", "ロードフレーム FR-R72Y-48"]
+        ),
+        hierarchy_question=args.hierarchy_question,
+        expected_hierarchy_values=tuple(
+            args.expected_hierarchy_values
+            or ["hasParentCategory", "5", "1", "マウンテンバイク", "自転車"]
+        ),
     )
     if args.out:
         path = Path(args.out)

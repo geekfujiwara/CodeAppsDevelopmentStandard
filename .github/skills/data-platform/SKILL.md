@@ -106,6 +106,9 @@ python $dp/deploy_platform.py apply --plan .data-platform/plan-databricks.json -
 ```
 
 出力の ID（Fabric workspace / Lakehouse / Ontology、Databricks host / warehouse、Search endpoint）を `.env` に転記する。
+Fabric は list API の全ページを照合する。同名 item が複数ある場合は推測せず、
+`FABRIC_CAPACITY_ID` / `FABRIC_WORKSPACE_ID` / `FABRIC_LAKEHOUSE_ID` /
+`FABRIC_ONTOLOGY_ID` で明示対象を指定し、ID と display name / type の一致を確認する。
 `status` が `verified` でなければ [troubleshooting](references/troubleshooting.md) を参照する。
 
 ### Step 5: データを投入する

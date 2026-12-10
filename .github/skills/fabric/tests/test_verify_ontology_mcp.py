@@ -9,7 +9,10 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL_DIR / "scripts"))
 
 from verify_ontology_mcp import (  # noqa: E402
+    contains_expected_values,
+    contains_hierarchy_terms,
     contains_number,
+    contains_product_terms,
     contains_relationship_terms,
     parse_sse_or_json,
     text_arguments,
@@ -49,11 +52,46 @@ class VerifyOntologyMcpTests(unittest.TestCase):
     def test_relationship_answer_requires_both_keys(self) -> None:
         self.assertTrue(
             contains_relationship_terms(
-                "SalesOrder.CustomerKey -> Customer.CustomerKey; "
-                "SalesOrderLine.SalesOrderKey -> SalesOrder.SalesOrderKey"
+                "placedBy: SalesOrder.CustomerKey -> Customer.CustomerKey"
             )
         )
-        self.assertFalse(contains_relationship_terms("SalesOrder は Customer に関連します"))
+        self.assertFalse(contains_relationship_terms("Customer を参照します"))
+
+    def test_product_answer_requires_for_product_direction(self) -> None:
+        self.assertTrue(
+            contains_product_terms(
+                "forProduct: SalesOrderLine.ProductKey -> Product.ProductKey"
+            )
+        )
+        self.assertFalse(contains_product_terms("SalesOrderLine から Product を参照"))
+
+    def test_traversal_answer_requires_known_sql_values(self) -> None:
+        answer = (
+            "SalesOrderNumber SO71774 -> placedBy -> CustomerKey 29847, "
+            "佐藤 健太, 東都商会（デモ会社 29847）"
+        )
+        self.assertTrue(
+            contains_expected_values(
+                answer,
+                ("placedBy", "29847", "佐藤 健太", "東都商会（デモ会社 29847）"),
+            )
+        )
+        self.assertFalse(
+            contains_expected_values(answer, ("placedBy", "99999", "佐藤 健太"))
+        )
+
+    def test_hierarchy_answer_requires_relationship_and_both_category_keys(self) -> None:
+        self.assertTrue(
+            contains_hierarchy_terms(
+                "ProductCategory.hasParentCategory: "
+                "ParentProductCategoryKey -> ProductCategoryKey"
+            )
+        )
+        self.assertFalse(
+            contains_hierarchy_terms(
+                "ProductCategory の親子関係は ParentProductCategoryKey で表します"
+            )
+        )
 
 
 if __name__ == "__main__":

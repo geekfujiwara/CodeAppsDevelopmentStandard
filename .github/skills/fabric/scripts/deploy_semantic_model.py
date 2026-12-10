@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 FABRIC_API = "https://api.fabric.microsoft.com"
@@ -97,12 +98,63 @@ def wait_operation(bearer: str, location: str) -> dict:
 
 
 def list_models(bearer: str, workspace_id: str) -> list[dict]:
-    _, payload, _ = request(
-        "GET",
-        f"{FABRIC_API}/v1/workspaces/{workspace_id}/items?type=SemanticModel",
-        bearer,
-    )
-    return payload.get("value", [])
+    base_url = f"{FABRIC_API}/v1/workspaces/{workspace_id}/items?type=SemanticModel"
+    url = base_url
+    seen_urls = set()
+    items = []
+    while url:
+        if url in seen_urls:
+            raise RuntimeError(f"Fabric semantic model pagination loop detected: {url}")
+        seen_urls.add(url)
+        _, payload, _ = request("GET", url, bearer)
+        page_items = payload.get("value", [])
+        if not isinstance(page_items, list):
+            raise RuntimeError("Fabric semantic model list did not return a value array")
+        items.extend(page_items)
+        next_url = payload.get("continuationUri") or payload.get("nextLink")
+        continuation_token = payload.get("continuationToken")
+        if next_url:
+            url = str(next_url)
+        elif continuation_token:
+            url = f"{base_url}&{urlencode({'continuationToken': continuation_token})}"
+        else:
+            url = ""
+    return items
+
+
+def select_model(
+    items: list[dict],
+    display_name: str,
+    model_id: str | None = None,
+) -> dict | None:
+    if model_id:
+        matches = [item for item in items if str(item.get("id") or "") == model_id]
+        if len(matches) != 1:
+            raise RuntimeError(f"Semantic model ID was not found uniquely: {model_id}")
+        selected = matches[0]
+        if str(selected.get("displayName") or "") != display_name:
+            raise RuntimeError(
+                f"Semantic model ID {model_id} has display name "
+                f"{selected.get('displayName')!r}, expected {display_name!r}"
+            )
+        if selected.get("type") not in {None, "SemanticModel"}:
+            raise RuntimeError(
+                f"Semantic model ID {model_id} is not a SemanticModel: {selected.get('type')!r}"
+            )
+        return selected
+    matches = [
+        item
+        for item in items
+        if item.get("displayName") == display_name
+        and item.get("type") in {None, "SemanticModel"}
+    ]
+    if len(matches) > 1:
+        ids = sorted(str(item.get("id")) for item in matches)
+        raise RuntimeError(
+            f"Semantic model display name {display_name!r} is ambiguous; pass --model-id. "
+            f"Matches: {ids}"
+        )
+    return matches[0] if matches else None
 
 
 def get_definition(bearer: str, workspace_id: str, model_id: str) -> dict:
@@ -154,7 +206,12 @@ def decode_definition(definition: dict) -> dict[str, str]:
 
 def _normalize_tmdl_line(line: str) -> str:
     stripped = line.strip()
-    return re.sub(r"^measure\s+'((?:''|[^'])+)'\s*=", r"measure \1 =", stripped)
+    stripped = re.sub(r"^measure\s+'((?:''|[^'])+)'\s*=", r"measure \1 =", stripped)
+    synonym = re.fullmatch(r"synonym '((?:''|[^'])+)'", stripped)
+    if synonym and not any(character.isspace() for character in synonym.group(1)):
+        unquoted_synonym = synonym.group(1).replace("''", "'")
+        stripped = f"synonym {unquoted_synonym}"
+    return stripped
 
 
 def _canonical_tmdl(
@@ -260,12 +317,20 @@ def verify_definition(bearer: str, workspace_id: str, model_id: str, expected: d
     return verify_definition_content(definition, expected)
 
 
-def deploy(payload_path: Path, workspace_id: str, *, update_existing: bool = False) -> dict:
+def deploy(
+    payload_path: Path,
+    workspace_id: str,
+    *,
+    update_existing: bool = False,
+    model_id: str | None = None,
+) -> dict:
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
     display_name = str(payload["displayName"])
     bearer = token()
-    existing = next((item for item in list_models(bearer, workspace_id) if item.get("displayName") == display_name), None)
+    existing = select_model(list_models(bearer, workspace_id), display_name, model_id)
     created = existing is None
+    if existing is None and model_id:
+        raise RuntimeError(f"Cannot create a missing semantic model with explicit ID {model_id}")
     updated = False
     if existing is None:
         status, response, headers = request(
@@ -276,10 +341,7 @@ def deploy(payload_path: Path, workspace_id: str, *, update_existing: bool = Fal
         )
         if status == 202:
             wait_operation(bearer, headers["location"])
-        existing = next(
-            (item for item in list_models(bearer, workspace_id) if item.get("displayName") == display_name),
-            None,
-        )
+        existing = select_model(list_models(bearer, workspace_id), display_name)
         if existing is None:
             raise RuntimeError("semantic model was not returned by list after successful creation")
     elif update_existing:
@@ -309,9 +371,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace-id", required=True)
     parser.add_argument("--payload", required=True)
     parser.add_argument("--update", action="store_true", dest="update_existing")
+    parser.add_argument(
+        "--model-id",
+        help="Explicit semantic model item ID; required when a display name is duplicated",
+    )
     parser.add_argument("--out")
     args = parser.parse_args(argv)
-    report = deploy(Path(args.payload), args.workspace_id, update_existing=args.update_existing)
+    report = deploy(
+        Path(args.payload),
+        args.workspace_id,
+        update_existing=args.update_existing,
+        model_id=args.model_id,
+    )
     if args.out:
         output = Path(args.out)
         output.parent.mkdir(parents=True, exist_ok=True)

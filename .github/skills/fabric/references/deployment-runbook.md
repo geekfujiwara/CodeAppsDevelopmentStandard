@@ -59,16 +59,29 @@ Direct Lake の OneLake Catalog 同期が `NotFound` になる場合は、`erp_g
 `scripts/build_semantic_model_definition.py` で生成し、`scripts/deploy_semantic_model.py` で配備する。
 HTTP 200 / 201 だけでなく `getDefinition` の table / relationship parts を read-back する。
 再配備は `deploy_semantic_model.py --update` を使い、definition 内の measure・relationship を再読込して照合する。
+同名 semantic model が複数ある場合は `--model-id` を使い、list API の全ページを確認したうえで
+display name / type / explicit ID の一致を要求する。
 
 ## Step 6: Ontology を生成してレビューする
 
 再現可能な code-first 経路では `scripts/build_ontology_definition.py` を使い、Generation 2 TMDL item definition を
 `scripts/deploy_ontology.py` で create / `--update` し、getDefinition の 19 parts と内容をすべて read-back する。
+同名 Ontology が複数ある場合は `--ontology-id` を必須にし、一覧 API の continuation を最後まで確認する。
+生成定義は 6 table、63 property、7 entity relationship を含める。
+`ProductCategory` の `hasParentCategory` は `ParentProductCategoryKey -> ProductCategoryKey` へ binding し、
+semantic model には自己参照 relationship を追加しない。
 semantic model の table / relationship / DAX measure を GUI 生成で再利用したい場合は semantic model の **Generate Ontology** を使う。
 いずれの場合も `references/ontology-model.md` の entity type、key、relationship、metric を確認する。
 必要な変更だけ手動で補正し、Ontology Agent または MCP の `ask_ontology` で売上合計を `Reconciliation` と照合する。
 API authoring 後は `scripts/verify_ontology_mcp.py` で initialize、entity type list、business query の順に検証する。
 `--expected-order-count` と `--expected-total-due-jpy` は live response の文字列だけでなく数値も確認する。
+さらに固定 fixture で実 traversal を行う。
+
+1. `SO71774 -> placedBy -> Customer` の CustomerKey 29847、顧客名、会社名
+2. `71774-110562 -> forProduct -> Product` の ProductKey 836、製品名
+3. `ProductCategoryKey 5 -> hasParentCategory -> ProductCategoryKey 1`
+
+関係名の文字列だけでなく上記の実値がすべて返るまで `verified` にしない。
 
 ## Step 7: Cowork でデモする
 

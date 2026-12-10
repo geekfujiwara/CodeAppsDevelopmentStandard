@@ -15,6 +15,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from data_platform_common import (  # noqa: E402
@@ -114,9 +115,23 @@ def build_plan(platform: str, *, token_provider=get_token) -> dict:
             "skuName": env("FABRIC_CAPACITY_SKU", "F2"),
             "administrator": env("FABRIC_CAPACITY_ADMIN", required=True), "tags": tags,
         }
-        post_steps = [{"step": "fabric-items", "workspaceName": names["workspaceName"],
-                       "lakehouseName": names["lakehouseName"], "ontologyName": names["ontologyName"],
-                       "capacityName": names["capacityName"]}]
+        post_steps = [{
+            "step": "fabric-items",
+            "workspaceName": names["workspaceName"],
+            "lakehouseName": names["lakehouseName"],
+            "ontologyName": names["ontologyName"],
+            "capacityName": names["capacityName"],
+            **{
+                step_key: value
+                for step_key, environment_name in (
+                    ("capacityId", "FABRIC_CAPACITY_ID"),
+                    ("workspaceId", "FABRIC_WORKSPACE_ID"),
+                    ("lakehouseId", "FABRIC_LAKEHOUSE_ID"),
+                    ("ontologyId", "FABRIC_ONTOLOGY_ID"),
+                )
+                if (value := env(environment_name))
+            },
+        }]
     elif platform == "databricks":
         parameters = {"workspaceName": names["workspaceName"], "location": location,
                       "managedResourceGroupName": names["managedResourceGroupName"], "tags": tags}
@@ -223,17 +238,88 @@ def apply_plan(plan: dict, *, arm: Api | None = None, fabric: Api | None = None,
     return report
 
 
-def _find(items: list[dict], display_name: str) -> dict | None:
-    return next((item for item in items if item.get("displayName") == display_name), None)
+def list_fabric_items(fabric: Api, path: str) -> list[dict]:
+    base_path = path
+    current_path = path
+    seen_paths = set()
+    items = []
+    while current_path:
+        if current_path in seen_paths:
+            raise SystemExit(f"Fabric list pagination loop: {current_path}")
+        seen_paths.add(current_path)
+        payload = fabric.json("GET", current_path)
+        page_items = payload.get("value", [])
+        if not isinstance(page_items, list):
+            raise SystemExit(f"Fabric list did not return a value array: {current_path}")
+        items.extend(page_items)
+        next_path = payload.get("continuationUri") or payload.get("nextLink")
+        continuation_token = payload.get("continuationToken")
+        if next_path:
+            current_path = str(next_path)
+        elif continuation_token:
+            separator = "&" if "?" in base_path else "?"
+            current_path = (
+                f"{base_path}{separator}"
+                f"{urlencode({'continuationToken': continuation_token})}"
+            )
+        else:
+            current_path = ""
+    return items
+
+
+def _find(
+    items: list[dict],
+    display_name: str,
+    *,
+    item_type: str | None = None,
+    explicit_id: str | None = None,
+) -> dict | None:
+    if explicit_id:
+        matches = [item for item in items if str(item.get("id") or "") == explicit_id]
+        if len(matches) != 1:
+            raise SystemExit(f"Fabric ID '{explicit_id}' is not present uniquely")
+        selected = matches[0]
+        if selected.get("displayName") != display_name:
+            raise SystemExit(
+                f"Fabric ID '{explicit_id}' is {selected.get('displayName')!r}, "
+                f"expected {display_name!r}"
+            )
+        if item_type and selected.get("type") not in {None, item_type}:
+            raise SystemExit(
+                f"Fabric ID '{explicit_id}' is type {selected.get('type')!r}, "
+                f"expected {item_type!r}"
+            )
+        return selected
+    matches = [
+        item
+        for item in items
+        if item.get("displayName") == display_name
+        and (not item_type or item.get("type") in {None, item_type})
+    ]
+    if len(matches) > 1:
+        ids = sorted(str(item.get("id")) for item in matches)
+        raise SystemExit(
+            f"Fabric display name '{display_name}' is ambiguous. "
+            f"Set the corresponding *_ID in .env. Matches: {ids}"
+        )
+    return matches[0] if matches else None
 
 
 def ensure_fabric_items(fabric: Api, step: dict) -> dict:
-    capacities = fabric.json("GET", "/v1/capacities").get("value", [])
-    capacity = _find(capacities, step["capacityName"])
+    capacities = list_fabric_items(fabric, "/v1/capacities")
+    capacity = _find(
+        capacities,
+        step["capacityName"],
+        explicit_id=step.get("capacityId"),
+    )
     if not capacity:
         raise SystemExit(f"Fabric capacity '{step['capacityName']}' が Fabric API から見えません（capacity 管理者を確認）")
-    workspaces = fabric.json("GET", "/v1/workspaces").get("value", [])
-    workspace = _find(workspaces, step["workspaceName"])
+    workspaces = list_fabric_items(fabric, "/v1/workspaces")
+    workspace = _find(
+        workspaces,
+        step["workspaceName"],
+        explicit_id=step.get("workspaceId"),
+    )
     created = []
     if not workspace:
         workspace = fabric.json("POST", "/v1/workspaces", json_body={"displayName": step["workspaceName"], "capacityId": capacity["id"]})
@@ -244,17 +330,48 @@ def ensure_fabric_items(fabric: Api, step: dict) -> dict:
             "共有容量の無断再割当てを避けるため停止しました。"
         )
     items = {}
-    for item_type, name, path in (("Lakehouse", step["lakehouseName"], "lakehouses"), ("Ontology", step["ontologyName"], "items")):
-        existing = _find(fabric.json("GET", f"/v1/workspaces/{workspace['id']}/items?type={item_type}").get("value", []), name)
+    item_specs = (
+        ("Lakehouse", step["lakehouseName"], "lakehouses", step.get("lakehouseId")),
+        ("Ontology", step["ontologyName"], "items", step.get("ontologyId")),
+    )
+    for item_type, name, path, explicit_id in item_specs:
+        existing_items = list_fabric_items(
+            fabric,
+            f"/v1/workspaces/{workspace['id']}/items?type={item_type}",
+        )
+        existing = _find(
+            existing_items,
+            name,
+            item_type=item_type,
+            explicit_id=explicit_id,
+        )
         if not existing:
             body = {"displayName": name} if item_type == "Lakehouse" else {"displayName": name, "type": item_type}
             response = fabric.request("POST", f"/v1/workspaces/{workspace['id']}/{path}", json_body=body, expected=(200, 201, 202))
             if response.status_code == 202:
                 fabric.wait_operation(response)
-                existing = _find(fabric.json("GET", f"/v1/workspaces/{workspace['id']}/items?type={item_type}").get("value", []), name)
+                existing = _find(
+                    list_fabric_items(
+                        fabric,
+                        f"/v1/workspaces/{workspace['id']}/items?type={item_type}",
+                    ),
+                    name,
+                    item_type=item_type,
+                )
             else:
                 existing = response.json()
+                if (
+                    existing.get("displayName") != name
+                    or existing.get("type") not in {None, item_type}
+                ):
+                    raise SystemExit(
+                        f"Created Fabric {item_type} does not match requested item: {existing}"
+                    )
             created.append(item_type)
+        if explicit_id and not existing:
+            raise SystemExit(
+                f"Fabric {item_type} ID '{explicit_id}' was requested but the item is missing"
+            )
         items[item_type] = existing["id"]
     return {"step": "fabric-items", "status": "verified", "created": created, "workspaceId": workspace["id"],
             "capacityId": capacity["id"], "lakehouseId": items["Lakehouse"], "ontologyId": items["Ontology"]}
