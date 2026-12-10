@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { localConfiguration, startServer } from '../../apps/api/src/index.js';
 import { seedQuestions } from '../../data/questions.js';
-import type { PublicState, Results } from '../../packages/quiz-core/src/types.js';
+import type { Board, PublicState, Results } from '../../packages/quiz-core/src/types.js';
 
 test('sign-in remains generic and the background honors reduced motion',async ({browser}) => {
   const directory = await mkdtemp(join(tmpdir(),'live-quiz-appearance-'));
@@ -103,8 +103,23 @@ test('participants complete a full generic quiz, review it, and export results',
       await reveal.click();
       await expect(one.getByText('正解！',{exact:true})).toBeVisible({timeout:12_000});
       await expect(one.getByText(question.explanation.oneLine,{exact:true})).toBeVisible();
-      await admin.getByRole('button',{name:'早押しランキングを表示'}).click();
-      await expect(one.getByRole('heading',{name:'早押しランキング'})).toBeVisible();
+      if (no === seedQuestions.length) {
+        await expect(one.getByRole('heading',{name:'総合ランキング'})).toHaveCount(0);
+        await expect(one.locator('.mine')).toHaveCount(0);
+      }
+      await admin.getByRole('button',{
+        name:no === seedQuestions.length ? '最終発表を準備' : '早押しランキングを表示',
+      }).click();
+      if (no === seedQuestions.length) {
+        await expect(one.getByRole('heading',{name:'順位は最終結果発表で公開されます'})).toBeVisible();
+        await expect(projector.getByRole('heading',{name:'順位は最終結果発表で公開されます'})).toBeVisible();
+        const hidden: Board = await (await one.request.get('/api/quiz/current/board')).json();
+        expect(hidden).toMatchObject({top:[],fast:[],podium:[],teams:[],leaderGap:0});
+        expect(hidden.mine).toBeUndefined();
+        expect(hidden.myFast).toBeUndefined();
+      } else {
+        await expect(one.getByRole('heading',{name:'早押しランキング'})).toBeVisible();
+      }
       await admin.getByRole('button',{
         name:no === seedQuestions.length ? '最終発表へ' : `次の問題へ（第 ${no+1} 問）`,
       }).click();
