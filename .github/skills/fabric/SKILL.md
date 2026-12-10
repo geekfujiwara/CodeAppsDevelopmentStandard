@@ -44,13 +44,14 @@ Fabric Ontology と Power BI は同じ `erp_gold` と業務定義を共有し、
 | [scripts/deploy_semantic_model.py](scripts/deploy_semantic_model.py) | 生成 definition を Fabric REST API へ idempotent deploy し、item definition を read-back する |
 | [scripts/build_report_definition.py](scripts/build_report_definition.py) | Fabric が生成した空 PBIR を base に、ERP KPI・地域・製品・推移・顧客 visual を追加する |
 | [scripts/build_ontology_definition.py](scripts/build_ontology_definition.py) | Fabric generation-2 Ontology の table / entity / relationship / report resource link を TMDL で生成する |
-| [scripts/deploy_ontology.py](scripts/deploy_ontology.py) | Ontology definition を create / update し、全 part を byte-equivalent read-back する |
+| [scripts/deploy_ontology.py](scripts/deploy_ontology.py) | Ontology definition を create / update し、service normalization 後の全 part を canonical read-back する |
 | [scripts/verify_ontology_mcp.py](scripts/verify_ontology_mcp.py) | Ontology MCP の initialize / tools / entity list / business query を Entra 委任トークンで検証する |
 | [templates/demo_jp.sql](templates/demo_jp.sql) | Fabric SQL Database 内に `demo_jp` View と Reconciliation を作る |
 | [templates/demo_jp_gold.sql](templates/demo_jp_gold.sql) | semantic model / Ontology 用の `erp_gold` 物理テーブルを materialize する |
 | [templates/dax-measures.dax](templates/dax-measures.dax) | 売上・受注・粗利概算の governed measure |
 | [references/deployment-runbook.md](references/deployment-runbook.md) | F0 / workspace / SQL / semantic model / Ontology / Cowork のデプロイ手順 |
 | [references/ontology-model.md](references/ontology-model.md) | Entity type・relationship・metric のレビュー契約 |
+| [references/troubleshooting.md](references/troubleshooting.md) | Fabric API / TMDL の異常系と恒久対策 |
 
 Fabric 容量・workspace 共通処理は [data-platform](../data-platform/SKILL.md) を再利用する。
 Cowork の一般的な配布・権限・出力契約は [cowork](../cowork/SKILL.md) を再利用する。
@@ -146,18 +147,35 @@ Power BI report と Cowork は、Ontology とは別 item のまま同じ semanti
 既存 semantic model の関係・DAX measure を UI で取り込みたい場合は `Generate Ontology` を使う。
 code-first、再現性、Git diff を優先する場合は `build_ontology_definition.py` で
 Generation 2 TMDL を生成し、同じ `erp_gold` table を entity / relationship へ bind する。
+builder は `erp_gold` の 6 table・63 property を schema から一括生成し、各 property に
+Original / Ja / JPY / Demo / key の意味と検索 synonym を付ける。
+`ProductCategory` には `ParentProductCategoryKey -> ProductCategoryKey` の
+Ontology-only self-relationship `hasParentCategory` を初回から含める。
+semantic model の self-relationship は非対応のため追加しない。
+生成前に存在しない property、欠落した relationship layer、binding されていない entity relationship を
+検証し、部分 definition を出力しない。
 両経路とも生成後に `references/ontology-model.md` と照合し、特に次を確認する。
 
 - entity type key
 - relationship binding
 - source property mapping
+- property-level description / synonym と Original / Ja / JPY / Demo の区別
 - DAX measure と Ontology bound-data query の集計式・値が一致すること
 - business-friendly な entity / relationship 名
+- `ProductCategory` の parent / child hierarchy
 
 Ontology Agent の `Test the ontology` は `demo_jp.Reconciliation` と同じ合計を返すこと。
+MCP E2E ではメタデータ文字列だけでなく、固定 fixture の
+`SO71774 -> placedBy -> Customer`、`71774-110562 -> forProduct -> Product`、
+`ProductCategoryKey 5 -> hasParentCategory -> ProductCategoryKey 1` を
+実データ値まで照合する。
 Generation 2 TMDL の DAX `projected` / `enrichment` metric は現行 API で round-trip できないため、DAX を直接移植したとはみなさない。
 semantic model の DAX measure と Ontology の bound-data query を別経路として同値性テストする。
-再配備は `deploy_ontology.py --update` を使い、生成した 19 part と getDefinition の全 part を照合する。
+再配備は `deploy_ontology.py --update` を使い、生成した 19 part と getDefinition の全 part を
+service binding・synonym quote・既存 lineage tag を考慮した canonical comparison で照合する。
+Ontology Agent で property enrichment や hierarchy を後付けする場合は、その変更を
+`build_ontology_definition.py` に戻し、次回の初回生成で再現できるまでは完成扱いにしない。
+Ontology rule は業務ポリシーが SPEC で明示された場合だけ追加する。
 生成直後は完成扱いにしない。
 
 ### Step 7: Cowork を Power BI report へつなぐ

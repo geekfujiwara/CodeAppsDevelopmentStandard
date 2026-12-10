@@ -7,7 +7,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from data_platform_common import Api  # noqa: E402
-from deploy_platform import apply_plan, build_plan, derive_names, ensure_fabric_items, ensure_warehouse  # noqa: E402
+from deploy_platform import (  # noqa: E402
+    _find,
+    apply_plan,
+    build_plan,
+    derive_names,
+    ensure_fabric_items,
+    ensure_warehouse,
+    list_fabric_items,
+)
 from fakes import FakeResponse, FakeSession, no_sleep, token_provider  # noqa: E402
 
 ENV = {
@@ -106,6 +114,124 @@ class DeployPlatformTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "別 capacity"):
             ensure_fabric_items(api("fabric", session), step)
         self.assertFalse([call for call in session.calls if call["method"] == "POST"])
+
+    def test_duplicate_fabric_workspace_name_is_rejected(self):
+        session = FakeSession()
+        session.add(
+            "GET",
+            r"/v1/capacities$",
+            FakeResponse(200, {"value": [{"id": "cap-id", "displayName": "contosodatafabric"}]}),
+        )
+        session.add(
+            "GET",
+            r"/v1/workspaces$",
+            FakeResponse(
+                200,
+                {
+                    "value": [
+                        {"id": "ws-1", "displayName": "contoso-data-workspace", "capacityId": "cap-id"},
+                        {"id": "ws-2", "displayName": "contoso-data-workspace", "capacityId": "cap-id"},
+                    ]
+                },
+            ),
+        )
+        step = {
+            "capacityName": "contosodatafabric",
+            "workspaceName": "contoso-data-workspace",
+            "lakehouseName": "contoso_data_lakehouse",
+            "ontologyName": "contoso_data_ontology",
+        }
+        with self.assertRaisesRegex(SystemExit, "ambiguous"):
+            ensure_fabric_items(api("fabric", session), step)
+        self.assertFalse([call for call in session.calls if call["method"] == "POST"])
+
+    def test_explicit_fabric_workspace_id_must_match_name(self):
+        session = FakeSession()
+        session.add(
+            "GET",
+            r"/v1/capacities$",
+            FakeResponse(200, {"value": [{"id": "cap-id", "displayName": "contosodatafabric"}]}),
+        )
+        session.add(
+            "GET",
+            r"/v1/workspaces$",
+            FakeResponse(
+                200,
+                {
+                    "value": [
+                        {"id": "ws-1", "displayName": "wrong-name", "capacityId": "cap-id"}
+                    ]
+                },
+            ),
+        )
+        step = {
+            "capacityName": "contosodatafabric",
+            "workspaceName": "contoso-data-workspace",
+            "workspaceId": "ws-1",
+            "lakehouseName": "contoso_data_lakehouse",
+            "ontologyName": "contoso_data_ontology",
+        }
+        with self.assertRaisesRegex(SystemExit, "expected"):
+            ensure_fabric_items(api("fabric", session), step)
+
+    def test_fabric_item_selection_requires_unique_type_and_explicit_id(self):
+        first = {"id": "ontology-1", "displayName": "ERP", "type": "Ontology"}
+        second = {"id": "ontology-2", "displayName": "ERP", "type": "Ontology"}
+        with self.assertRaisesRegex(SystemExit, "ambiguous"):
+            _find([first, second], "ERP", item_type="Ontology")
+        self.assertEqual(
+            _find([first, second], "ERP", item_type="Ontology", explicit_id="ontology-2"),
+            second,
+        )
+        with self.assertRaisesRegex(SystemExit, "expected .*Ontology"):
+            _find(
+                [{"id": "ontology-1", "displayName": "ERP", "type": "Lakehouse"}],
+                "ERP",
+                item_type="Ontology",
+                explicit_id="ontology-1",
+            )
+
+    def test_fabric_list_follows_second_page(self):
+        next_url = "https://api.fabric.microsoft.com/v1/items?continuationToken=next"
+        session = FakeSession()
+        session.add(
+            "GET",
+            r"/v1/workspaces$",
+            FakeResponse(
+                200,
+                {
+                    "value": [{"id": "ws-1", "displayName": "First"}],
+                    "continuationUri": next_url,
+                },
+            ),
+        )
+        session.add(
+            "GET",
+            r"continuationToken=next$",
+            FakeResponse(
+                200,
+                {"value": [{"id": "ws-2", "displayName": "Second"}]},
+            ),
+        )
+        items = list_fabric_items(api("fabric", session), "/v1/workspaces")
+        self.assertEqual([item["id"] for item in items], ["ws-1", "ws-2"])
+
+    def test_fabric_plan_includes_explicit_item_ids(self):
+        with patch.dict(
+            os.environ,
+            {
+                "FABRIC_CAPACITY_ID": "capacity-id",
+                "FABRIC_WORKSPACE_ID": "workspace-id",
+                "FABRIC_LAKEHOUSE_ID": "lakehouse-id",
+                "FABRIC_ONTOLOGY_ID": "ontology-id",
+            },
+        ):
+            plan = build_plan("fabric")
+        step = plan["postSteps"][0]
+        self.assertEqual(step["capacityId"], "capacity-id")
+        self.assertEqual(step["workspaceId"], "workspace-id")
+        self.assertEqual(step["lakehouseId"], "lakehouse-id")
+        self.assertEqual(step["ontologyId"], "ontology-id")
 
     def test_warehouse_created_once(self):
         session = FakeSession()

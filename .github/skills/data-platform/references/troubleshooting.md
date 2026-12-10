@@ -59,3 +59,12 @@
 - 症状: `status: ASKING_AI` と「Use the poll_response tool」だけが返る。
 - 原因: Genie Agent MCP は非同期。`poll_response` を `COMPLETED` まで呼ぶ必要がある。
 - 恒久対策済み: `verify_platform.py` の `check_genie_mcp()` がポーリングして行を正解と比較する（`test_genie_mcp_polls_until_completed`）。
+
+## 11. 同名 Fabric item が複数ある、または対象が次ページにある
+
+- 症状: 対象名を指定したのに別 item を更新したり、存在しないと判定して重複 item を作成したりする。
+- 原因: Fabric list API の先頭ページだけを見て `next(displayName)` を使っていた。
+- 対処: `FABRIC_CAPACITY_ID` / `FABRIC_WORKSPACE_ID` / `FABRIC_LAKEHOUSE_ID` / `FABRIC_ONTOLOGY_ID`
+  を `.env` に設定し、display name と type の一致も確認する。
+- 恒久対策済み: `deploy_platform.list_fabric_items()` は continuation token / URI を最後まで追跡し、
+  `_find()` は重複 display name を停止して対応する explicit ID の name/type 一致を要求する。

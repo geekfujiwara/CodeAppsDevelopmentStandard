@@ -21,6 +21,28 @@
 | hasLine | Sales Order | `SalesOrderKey` | Sales Order Line | `SalesOrderKey` |
 | forProduct | Sales Order Line | `ProductKey` | Product | `ProductKey` |
 | categorizedAs | Product | `ProductCategoryKey` | Product Category | `ProductCategoryKey` |
+| hasParentCategory | Product Category | `ParentProductCategoryKey` | Product Category | `ProductCategoryKey` |
+
+`hasParentCategory` は Ontology のみに作る self-relationship である。Fabric semantic model の
+self-relationship は対象外のままにし、`erp_gold` table の親子キーを Ontology の物理 binding に使う。
+`billsTo` は請求先住所への role-path として保持するが、既定の active relationship は `shipsTo` とし、
+曖昧な自動 traversal を避けるため `rel_order_bill_address` は inactive として明示する。
+
+## Property semantics
+
+Ontology entity type は `erp_gold` の 6 table にある 63 property をすべて公開する。
+これは raw `SalesLT.*` の全件公開ではなく、curated business layer の監査・分析用属性を完全に見せるためである。
+
+| Suffix / kind | Meaning |
+|---|---|
+| `Ja` | 固定 Seed で生成した日本語業務表示値。自然言語回答の既定ラベル |
+| `Original` | AdventureWorksLT source から保持した元値。監査・照合用 |
+| `JPY` | `1 USD = 150 JPY` の固定デモ換算値。実会計・税務・為替には使わない |
+| `Demo` | synthetic なデモ値。実連絡先ではない |
+| `*Key` | stable entity key または relationship binding key |
+
+`build_ontology_definition.py` は property の schema 存在、entity key、7 physical/entity relationship binding を
+出力前に検証する。property-level description / synonym は初回生成へ含め、Ontology Agent だけに依存しない。
 
 ## Business calculations
 
@@ -44,7 +66,7 @@ semantic model の DAX measure を TMDL の `projected` / `enrichment` metric �
 Semantic model から `Generate Ontology` を使った場合も、次を手動確認する。
 
 1. すべての entity type key が正しい単一列キーになっている
-2. `hasLine` を含む relationship binding が張られている。`ParentProductCategoryKey` は属性として保持し、自己参照 semantic model relationship は初回スコープ外とする
+2. `hasLine` と `hasParentCategory` を含む 7 relationship binding が張られている。`hasParentCategory` は Ontology-only である
 3. semantic model の DAX measure と Ontology bound-data query の値が一致している
 4. original / Japanese / JPY / demo suffix を付けた表示名が混同されていない
 5. Ontology Agent の `Test the ontology` で `demo_jp.Reconciliation` と同じ合計になる
