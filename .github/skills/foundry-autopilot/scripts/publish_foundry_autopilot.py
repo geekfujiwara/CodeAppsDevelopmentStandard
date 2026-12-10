@@ -649,6 +649,20 @@ def require_blueprint_client_id(value: object) -> str:
 def assert_autopilot_version_body(body: dict) -> None:
     endpoint = body.get("agent_endpoint") or {}
     activity = (endpoint.get("protocol_configuration") or {}).get("activity") or {}
+    environment = (body.get("definition") or {}).get(
+        "environment_variables"
+    ) or {}
+    reserved = sorted(
+        name
+        for name in environment
+        if name.upper().startswith("AGENT_")
+        or name.upper().startswith("FOUNDRY_")
+    )
+    if reserved:
+        raise SystemExit(
+            "Foundry にプラットフォーム予約変数を明示転送できません: "
+            + ", ".join(reserved)
+        )
     if not (
         body.get("digital_worker_type") == "m365"
         and (body.get("definition") or {}).get("kind") == "hosted"

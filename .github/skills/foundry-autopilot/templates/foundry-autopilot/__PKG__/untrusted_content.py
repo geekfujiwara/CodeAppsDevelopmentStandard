@@ -155,6 +155,11 @@ _FEEDBACK_SHORT_APPROVAL = re.compile(
     r"(?:ください)?|登録して(?:ください)?)\s*[.!。！]?\s*$",
     re.IGNORECASE,
 )
+_FEEDBACK_DIRECT_REQUEST = re.compile(
+    r"(?:フィードバック|feedback).{0,120}(?:登録して(?:ください)?|記録して(?:ください)?)"
+    r"\s*[.!。！]?\s*$|^\s*please (?:register|record)\b.{0,120}\bfeedback\s*[.!。！]?\s*$",
+    re.IGNORECASE,
+)
 
 
 def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str) -> str | None:
@@ -185,7 +190,8 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
         return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が明示承認する必要がある。"
     approval = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
     if name == "record-feedback":
-        approval = approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
+        approval = (approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
+                    or _FEEDBACK_DIRECT_REQUEST.search(message))
     if not approval:
         return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
     return None

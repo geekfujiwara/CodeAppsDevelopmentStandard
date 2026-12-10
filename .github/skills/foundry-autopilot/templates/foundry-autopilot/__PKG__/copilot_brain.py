@@ -3,7 +3,7 @@
 The Copilot SDK runs the full agentic loop (planning, tool iteration, context compaction) and
 reaches the tenant's own Foundry model deployment through its BYOK Azure provider, so no extra
 model quota is needed. Agent 365 MCP servers are handed over as remote HTTP servers carrying the
-caller's delegated bearer token, which keeps every action inside the user's own permissions.
+agent user's delegated bearer token. Requester identity and data-sharing boundaries are checked separately.
 
 Skills are loaded from directories shipped with the container. Host discovery is never enabled:
 an agent must not inherit whatever SKILL.md happens to sit on the machine it runs on.

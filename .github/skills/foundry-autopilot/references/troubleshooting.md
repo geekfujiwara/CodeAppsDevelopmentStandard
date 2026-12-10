@@ -1567,6 +1567,10 @@ ADO のスコープは `AZURE_DEVOPS_ORGANIZATION` が設定されていると�
 **注意**: コンテナーの中で `FOUNDRY_PROJECT_ENDPOINT` などを**読む**のは問題ない
 （プラットフォームが注入する）。禁じられているのは agent version 作成時に**自分で渡す**こと。
 
+**恒久対策済み**: `publish_foundry_autopilot.py::assert_autopilot_version_body()` が
+`definition.environment_variables` の全キーを検査し、`AGENT_*` / `FOUNDRY_*` が
+1件でもあればFoundryへPOSTする前に停止する。
+
 ## 74. Autopilot の発行が `access boundaries ending with '.developers'` で拒否される（検証済 2026-09-19）
 
 **症状**: `/microsoft365/publish` は成功するのに、Teams から話しかけると無応答になり、
@@ -3004,3 +3008,64 @@ repair agentの設定有無を表示する。診断記録だけなら`diagnostic
 
 詳細は [logic-app-mail-trigger.md](logic-app-mail-trigger.md) と
 `mail_invocations.py` / `provision_mail_trigger.py` を参照する。
+
+## 137. Logic Apps が Hosted Agent JSON の `queued` を `null` と評価する
+
+**症状**: `Invoke_hosted_agent` は 200 で成功しているのに `For_each` が
+`ExpressionEvaluationFailed` になり、claim / send / accepted callbackへ進まない。
+エラーは `@body('Invoke_hosted_agent')?['queued']` の結果が `Null` という内容になる。
+
+**原因**: Logic Apps の HTTP action が Foundry `invocations` 応答を、`application/json` の
+宣言にかかわらず `$content` base64 JSON として返すことがある。直接 `body()?['queued']`
+だけを前提にすると、wrapper内の配列を見つけられない。
+
+送信段階で `ErrorSendAsDenied` が出る場合は別の事象である。Shared Mailboxの
+Full Access はtriggerの受信権限であり、Office 365 connectorからの送信には connection owner の
+SendAs / SendOnBehalfOf が別途必要になる。
+
+**恒久対策済み**:
+
+- `provision_mail_trigger.py::hosted_agent_queue_expression()` が direct JSON と
+  `$content` wrapperの両方を同じ `queued[]` 契約へdecodeする。
+- `require_mail_trigger_contract()` をplan作成前に毎回実行し、direct `queued` 参照へ戻った
+  definition、`hasAttachments=false`、connector retry再導入を即停止する。
+- `test_mail_trigger.py` がwrapper対応式をhash対象definitionへ固定し、直参照へ変更した定義を
+  failさせる。
+- E2EはAgentのtool callだけでなく、claim、connector send、accepted callback、
+  宛先Inbox read-back、operationの`executed`までを確認する。
+- `acknowledgement_only` はEvidence登録だけを成功とし、`queued=[]` とsend action skippedを
+  負の受入条件にする。
+- domain tool が line から商品・取引先などのLookupをbindする場合、参照先masterへ
+  `Read + AppendTo` を付与する。masterを読み取り専用に保つための`Read`だけではassociation
+  作成時に Dataverse が403となる。
+
+## 136. Foundry Agent Identity token で Graph Mailbox が 401 になる
+
+Agent version の token service からAgent IdentityのGraph tokenを取得できても、
+Mailbox data plane を呼べるとは限らない。Graph audience / tenant が正しく、Exchange RBACの
+`Test-ServicePrincipalAuthorization` がInScope=trueでも、Agent Identity tokenのMail requestが
+bare `401`になる場合がある。Blueprint client IDを同じcredential経路へ渡すと、
+Graph以外のaudienceへ発行されることもある。
+
+Mailbox権限を広げて誤魔化さない。Graph read / send は**通常のLogic App system MI**へ移し、
+Exchange Application RBACで1 mailboxだけへ `Application Mail.Read` / `Application Mail.Send`
+を与える。Hosted Agentはpoll plan / cursor / Graph page処理 / Dataverse / exact reservationだけを
+持ち、実際のGraph tokenをCode AppやAgent Userへ渡さない。
+
+準備前に対象Mailboxと無関係Mailboxの`InScope`を両方確認し、Entra側に
+`Mail.Read` / `Mail.ReadWrite` / `Mail.Send` application grantが無いことを確認する。
+`provision_mail_poll.py` はworkflowをDisabledで作成し、同じprincipalを使った別のenable実行まで
+開始しない。
+
+## 137. Dataverse File列のupload / downloadが415・400になる
+
+File列へ元のMIMEを`Content-Type`に入れると、Dataverse Web APIが`415 Unsupported Media Type`
+になる。downloadも`/{column}`だけでは`400`になる。
+
+- upload: `Content-Type: application/octet-stream` + `x-ms-file-name`
+- original MIME / size / hash: 通常列として別に保存
+- download: `/{entity}({id})/{fileColumn}/$value`
+
+Code Apps connectorのFile/Image operationを使う場合も、base64 / `$content`をCSP安全な`data:`
+URLへ正規化し、不正なbase64はUI linkを作る前に拒否する。PDFは既定CSPでframeを広げず、
+download linkへする。

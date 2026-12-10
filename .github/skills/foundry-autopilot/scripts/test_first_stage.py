@@ -42,7 +42,7 @@ REQUIRED_CASES = {"welcome", "conversation", "profile-photo-reply", "markdown-bo
                   "feedback-intake", "feedback-intake-proposal", "feedback-intake-confirmation",
                   "schedule", "image", "internal-mail", "mail-retrieve", "owner-chat",
                   "routine", "dataverse"}
-OPTIONAL_CASES = {"workiq-ask"}
+OPTIONAL_CASES: set[str] = set()
 
 
 class ArtifactAccessDenied(ValueError):

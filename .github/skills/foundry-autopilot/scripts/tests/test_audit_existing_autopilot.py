@@ -78,6 +78,7 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     (package_dir / "host_agent_server.py").write_text(
         "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
         + """
+from .teams_mention_gate import should_handle_teams_message
 TEAMMATE_WELCOME_MESSAGE = ""
 async def acknowledge(message, context):
     return "ack"
@@ -87,9 +88,9 @@ async def help_handler(context, state):
 
 async def process(user_message, context, req, self):
     ack = await acknowledge(user_message, context) if acknowledge else None
+    if not should_handle_teams_message(context.activity):
+        return
     await help_handler(context, _)
-    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):
-        pass
     if not has_files(context.activity):
         return
     if is_email and not response:
@@ -152,6 +153,25 @@ async def process(user_message, context, req, self):
 
 
 class ExistingAuditTests(unittest.TestCase):
+    def test_removes_only_known_legacy_work_iq_context(self):
+        legacy = (
+            "# foundry-autopilot: work-iq-context-v1\n"
+            "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
+            "async def handler(req):\n"
+            "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
+            "                        response = await start_agent_process(\n"
+            '                            req, req.app["agent_app"], req.app["adapter"]\n'
+            "                        )\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "host.py"
+            path.write_text(legacy, encoding="utf-8")
+            self.assertTrue(scaffold.patch_work_iq_context(path))
+            self.assertNotIn("work_iq_gateway_call", path.read_text(encoding="utf-8"))
+            self.assertTrue(scaffold.patch_work_iq_context(path))
+            path.write_text("with work_iq_gateway_call(custom): pass\n", encoding="utf-8")
+            self.assertFalse(scaffold.patch_work_iq_context(path))
+
     def test_host_preview_rejects_marker_comments_without_executable_patch_calls(self):
         with tempfile.TemporaryDirectory() as temporary:
             host = Path(temporary) / "host_agent_server.py"
@@ -490,6 +510,7 @@ class ExistingAuditTests(unittest.TestCase):
                 )),
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),
@@ -535,6 +556,7 @@ class ExistingAuditTests(unittest.TestCase):
             with (
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),
@@ -593,6 +615,7 @@ class ExistingAuditTests(unittest.TestCase):
                 )),
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),

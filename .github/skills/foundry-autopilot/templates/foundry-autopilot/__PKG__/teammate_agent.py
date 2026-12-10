@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -41,9 +42,31 @@ from .incoming_files import IncomingFiles, describe as describe_files
 from .mail_invocations import is_capability_probe_session
 from .outbound_formatting import normalize_teams_markdown
 from .skill_activation import activate_requested
+from .teams_notice import Requester
 from .usage import build_usage_tool, record_turn
 
 logger = logging.getLogger(__name__)
+
+
+def _is_agent_user_token(token: str, agent_id: str, tenant_id: str) -> bool:
+    """Check claims on a token obtained directly from the trusted token exchange."""
+    if not token or not agent_id or not tenant_id:
+        return False
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return False
+        payload = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+        claims = json.loads(payload)
+        return (
+            isinstance(claims, dict)
+            and isinstance(claims.get("oid"), str)
+            and isinstance(claims.get("tid"), str)
+            and claims["oid"].casefold() == agent_id.casefold()
+            and claims["tid"].casefold() == tenant_id.casefold()
+        )
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        return False
 
 FOUNDRY_SCOPE = "https://ai.azure.com/.default"
 MCP_SCOPE = "https://agent365.svc.cloud.microsoft/.default"
@@ -448,6 +471,31 @@ class TeammateAgent(AgentInterface):
         async def graph_token(scope: str) -> Optional[str]:
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
 
+        requester: Requester | None = None
+        if (str(channel).startswith("msteams")
+                and str(getattr(getattr(activity, "conversation", None), "conversation_type", "") or "").casefold()
+                in {"personal", "oneonone"}
+                and getattr(activity, "type", "") == "message"):
+            from .teams_notice import AgentChatError, resolve_requester
+
+            try:
+                token = await graph_token("https://graph.microsoft.com/.default")
+                if not token:
+                    raise AgentChatError("requester-token", "The agent's delegated Graph token is unavailable.")
+                async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+                    requester = await resolve_requester(
+                        client, token, activity, os.getenv("AGENTIC_USER_ID", ""),
+                        os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                        {domain.strip().casefold() for domain in
+                         os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()},
+                    )
+            except (AgentChatError, httpx.HTTPError, ValueError) as error:
+                logger.warning("Teams requester verification failed: %s", type(error).__name__)
+                instructions += (
+                    "\n\n依頼者の認証済み社内 ID を確認できなかったため、"
+                    "本人に紐付く登録・共有・会議操作は実行できない。確認失敗を明示する。"
+                )
+
         if str(channel).startswith("msteams"):
             from .presence import refresh
 
@@ -481,25 +529,14 @@ class TeammateAgent(AgentInterface):
             message = f"{describe_files(files)}\n\n{message}"
         if recalled:
             message = f"{recalled.text}\n\n{message}"
-        from .feedback_intake import (
-            parse_feedback, record_feedback, verified_requester,
-        )
+        from .feedback_intake import parse_feedback, record_feedback
 
         feedback = parse_feedback(raw_message)
-        sender_id = getattr(
-            getattr(activity, "from_property", None), "aad_object_id", ""
-        ) or ""
-        feedback_requester = verified_requester(
-            sender_id,
-            getattr(getattr(activity, "from_property", None), "name", "") or "",
-            os.getenv("TEAMMATE_OWNER_ID", ""),
-            os.getenv("TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")),
-        )
         if (
             feedback
             and str(channel).startswith("msteams")
             and activity is not None
-            and feedback_requester is not None
+            and requester is not None
         ):
             from .eval_turns import acceptance_marker
 
@@ -513,8 +550,8 @@ class TeammateAgent(AgentInterface):
                     feedback,
                     url=os.getenv("DATAVERSE_URL", ""),
                     prefix=os.getenv("PUBLISHER_PREFIX", ""),
-                    requester_name=feedback_requester[0],
-                    requester_email=feedback_requester[1],
+                    requester_name=requester.name,
+                    requester_email=requester.email,
                 )
                 success = True
                 response = (
@@ -570,11 +607,14 @@ class TeammateAgent(AgentInterface):
                 task.add_done_callback(_BACKGROUND.discard)
             return normalize_teams_markdown(response)
         requested_presentation = history_presentation_filename(raw_message)
+        if requested_presentation and str(channel).startswith("msteams") and requester is None:
+            return "依頼者の社内 Teams 1対1 を確認できなかったため、PowerPoint の作成・共有はできません。"
         if (
             requested_presentation
             and assets is not None
             and str(channel).startswith("msteams")
             and activity is not None
+            and requester is not None
         ):
             from urllib.parse import quote
 
@@ -610,7 +650,7 @@ class TeammateAgent(AgentInterface):
                                 client, {"Authorization": f"Bearer {token}"},
                                 quote(requested_presentation, safe=""),
                                 output.read_bytes(),
-                                requester=getattr(activity.from_property, "aad_object_id", "") or "",
+                                requester=requester.id,
                             )
                     await context.send_activity(Activity(
                         type="message",
@@ -674,13 +714,10 @@ class TeammateAgent(AgentInterface):
         document_deliveries: list[tuple[str, str]] = []
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
-            document_deliveries=document_deliveries,
+            document_deliveries=document_deliveries, verified_requester=requester,
         )
         # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
-        revision = (activity.id or "") if any(
-            t.name in {"post_requester_notice", "get_calendar_availability"}
-            or t.name.startswith("work_iq_") for t in turn_tools
-        ) else ""
+        revision = (activity.id or "") if turn_tools and not scheduled else ""
         started = time.monotonic()
         answer = await self._brain.ask(
             conversation_id=conversation_id,
@@ -923,8 +960,9 @@ class TeammateAgent(AgentInterface):
                     auth, auth_handler_name, context, scope=scope
                 )
             bearer = token_cache[scope]
-            if not bearer and server.get("requiresToken") is True:
-                logger.warning("MCP server %s omitted because no delegated token is available", name)
+            if not bearer:
+                logger.warning("MCP server %s omitted because an agent token is unavailable", name)
+                continue
             tool = responses_mcp_tool(server, bearer)
             if tool is None:
                 continue
@@ -957,12 +995,20 @@ class TeammateAgent(AgentInterface):
                 exchanged = await auth.exchange_token(
                     context, scopes=[scope], auth_handler_id=auth_handler_name
                 )
-                return getattr(exchanged, "token", None) or getattr(exchanged, "access_token", None)
+                token = getattr(exchanged, "token", None) or getattr(exchanged, "access_token", None)
+                if not isinstance(token, str) or not _is_agent_user_token(
+                    token, os.getenv("AGENTIC_USER_ID", ""),
+                    os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                ):
+                    logger.warning("MCP token subject or tenant did not match the agent (scope=%s)", scope)
+                    return None
+                return token
             except Exception:  # noqa: BLE001
                 logger.exception("Delegated MCP token exchange failed (scope=%s)", scope)
                 return None
-        # No signed-in caller (evaluation worker): fall back to the agent's own identity so the
-        # teammate can still reach its own mailbox and files.
+        if not isinstance(self._credential, ManagedIdentityCredential):
+            logger.warning("No managed identity is configured for headless MCP access")
+            return None
         try:
             token = await self._credential.get_token(scope)
             return token.token
@@ -979,6 +1025,7 @@ class TeammateAgent(AgentInterface):
         scheduled: bool = False,
         assets: ConversationAssets | None = None,
         document_deliveries: list[tuple[str, str]] | None = None,
+        verified_requester: Requester | None = None,
     ) -> list[Any]:
         """Tools that need the live conversation, so they are rebuilt every turn."""
         if context is None:
@@ -991,21 +1038,17 @@ class TeammateAgent(AgentInterface):
         caller_id = getattr(
             getattr(context.activity, "from_property", None), "aad_object_id", ""
         ) or ""
-        requester = (
-            caller_id
-            if (
-                not scheduled
-                and is_owner_private_teams(context.activity)
-                and caller_id == os.getenv("TEAMMATE_OWNER_ID")
-            )
-            else ""
+        requester = verified_requester.id if not scheduled and verified_requester else ""
+        private_teams = (
+            str(getattr(context.activity, "channel_id", "") or "").startswith("msteams")
+            and str(getattr(getattr(context.activity, "conversation", None), "conversation_type", "") or "").casefold()
+            in {"personal", "oneonone"}
+            and not scheduled
         )
-        tools: list[Any] = [
-            build_delivery_tool(
-                graph_token=graph_token, requester=requester
-            )
-        ]
-        if self._custom_skills is not None and requester:
+        tools: list[Any] = []
+        if requester or not private_teams:
+            tools.append(build_delivery_tool(graph_token=graph_token, requester=requester))
+        if self._custom_skills is not None and requester and is_owner_private_teams(context.activity):
             from .custom_skills import build_custom_skill_tool
 
             custom_skill_tool = build_custom_skill_tool(
@@ -1016,40 +1059,30 @@ class TeammateAgent(AgentInterface):
         availability_only = False
         from . import reactions
         if not scheduled and (activity := context.activity):
-            from .feedback_intake import (
-                build_feedback_tool, verified_requester,
-            )
-            feedback_requester = verified_requester(
-                caller_id,
-                getattr(getattr(activity, "from_property", None), "name", "") or "",
-                os.getenv("TEAMMATE_OWNER_ID", ""),
-                os.getenv(
-                    "TEAMMATE_OWNER_UPN", os.getenv("AGENT_OWNER_UPN", "")
-                ),
-            )
-            if feedback_requester is not None:
+            from .feedback_intake import build_feedback_tool
+            if verified_requester is not None:
 
                 tools.append(build_feedback_tool(
                     url=os.getenv("DATAVERSE_URL", ""),
                     prefix=os.getenv("PUBLISHER_PREFIX", ""),
-                    requester_name=feedback_requester[0],
-                    requester_email=feedback_requester[1],
+                    requester_name=verified_requester.name,
+                    requester_email=verified_requester.email,
                 ))
 
-        if not scheduled and auth is not None and auth_handler_name:
+        if not scheduled and verified_requester and auth is not None and auth_handler_name:
             from .calendar_availability import (
                 build_calendar_availability,
                 is_calendar_availability_request,
             )
             from .teams_notice import build_requester_notice
 
-            owner = os.getenv("TEAMMATE_OWNER_ID", "")
+            owner = verified_requester.id
             agent = os.getenv("AGENTIC_USER_ID", "")
             availability = build_calendar_availability(
                 activity=context.activity, graph_token=graph_token, owner=owner, agent=agent,
                 internal_domains=os.getenv("ORGANIZATION_INTERNAL_DOMAINS", ""),
                 version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
-                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                owner_address=verified_requester.email,
                 agent_address=os.getenv("TEAMMATE_AGENT_UPN", ""),
             )
             if availability is not None:
@@ -1069,7 +1102,7 @@ class TeammateAgent(AgentInterface):
                 agent=agent,
                 internal_domains=os.getenv("ORGANIZATION_INTERNAL_DOMAINS", ""),
                 version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
-                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                owner_address=verified_requester.email,
                 agent_address=os.getenv("TEAMMATE_AGENT_UPN", ""),
             )
             from .mail_writes import build_mail_write_tools
@@ -1082,7 +1115,7 @@ class TeammateAgent(AgentInterface):
                 internal_domains=os.getenv(
                     "ORGANIZATION_INTERNAL_DOMAINS", ""
                 ),
-                owner_address=os.getenv("TEAMMATE_OWNER_UPN", ""),
+                owner_address=verified_requester.email,
                 version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
             )
 
@@ -1091,7 +1124,7 @@ class TeammateAgent(AgentInterface):
             if reaction_tool is not None:
                 tools.append(reaction_tool)
         # A scheduled run must not be able to schedule more runs of itself.
-        if self.schedule_client is not None and not scheduled:
+        if self.schedule_client is not None and not scheduled and verified_requester is not None:
             from .schedules import build_schedule_tools
 
             caller = getattr(context.activity, "from_property", None)
@@ -1111,21 +1144,12 @@ class TeammateAgent(AgentInterface):
         async def own_token(scope: str) -> str:
             return (await self._credential.get_token(scope)).token
 
-        if (
-            not scheduled
-            and not availability_only
-            and (version := os.getenv("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip())
-        ):
-            from .work_iq_tools import build_work_iq_tools, runtime_toolbox_url
-
-            async def work_iq_token() -> str:
-                return await own_token(FOUNDRY_SCOPE)
+        if not scheduled and requester and not availability_only:
+            from .work_iq_tools import build_work_iq_tools
 
             tools += build_work_iq_tools(
-                context=context, owner=os.getenv("TEAMMATE_OWNER_ID", ""),
-                agent=os.getenv("AGENTIC_USER_ID", ""), zone=user_clock(context)[0],
-                endpoint=runtime_toolbox_url(self._project_endpoint, os.environ["FOUNDRY_AGENT_NAME"], version),
-                graph_token=graph_token, foundry_token=work_iq_token,
+                context=context, owner=requester,
+                agent=os.getenv("AGENTIC_USER_ID", ""), graph_token=graph_token,
             )
         if self._model_provider == "azure" and self._model_endpoint:
             from .native_foundry_tools import build_native_tools
@@ -1149,7 +1173,9 @@ class TeammateAgent(AgentInterface):
 
             use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
             tools += build_native_tools(endpoint=self._model_endpoint, model=self._deployment,
-                                        model_token=model_token, graph_token=graph_token, requester=requester,
+                                        model_token=model_token,
+                                        graph_token=None if private_teams and not requester else graph_token,
+                                        requester=requester,
                                         on_document=send_document if use_chat else None, assets=assets)
 
         admins = {s.strip() for s in (os.getenv("USAGE_ADMIN_IDS") or "").split(",") if s.strip()}

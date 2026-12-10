@@ -320,8 +320,6 @@ def main() -> int:
             decision_values["WORK_IQ_ACCEPTANCE"] = "true"
             apply_decision_env(env_path, decision_values)
             run("configure_work_iq.py", "--env", str(env_path))
-            if scaffold.load_dotenv(env_path).get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
-                run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
             run("provision_foundry_toolbox.py", "--env", str(env_path), "--execute")
             deploy_hub(root, target, scaffold.load_dotenv(env_path))
             profile = decisions.get("profileImage") or {}
@@ -364,8 +362,6 @@ def main() -> int:
         user = response.json()
         if not user.get("identityParentId") or not user.get("userPrincipalName"):
             raise ValueError("The hired account is not an agent user.")
-        if environment.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION"):
-            run("configure_work_iq.py", "--env", str(env_path), "--runtime-catalog", "--check-runtime-pin")
         run("provision_foundry_toolbox.py", "--env", str(env_path), "--check")
         run(
             "setup_autopilot_instance.py",

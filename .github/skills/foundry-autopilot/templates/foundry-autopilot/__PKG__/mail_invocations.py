@@ -7,8 +7,10 @@ from typing import Any
 CONTRACT = "trade-mail-v1"
 EVENT_TYPE = "trade_mail_event"
 DELIVERY_TYPE = "trade_mail_delivery"
+POLL_TYPE = "trade_mail_poll"
+GRAPH_PAGE_TYPE = "trade_mail_graph_page"
 CAPABILITY_TYPE = "trade_mail_capabilities"
-MAIL_TYPES = (EVENT_TYPE, DELIVERY_TYPE)
+MAIL_TYPES = (EVENT_TYPE, DELIVERY_TYPE, POLL_TYPE, GRAPH_PAGE_TYPE)
 CAPABILITY_SESSION_PREFIX = "mail-capability-probe-"
 
 
@@ -21,14 +23,26 @@ def is_capability_probe_session(session_id: str | None) -> bool:
 
 
 def capabilities(handler: Any) -> dict[str, Any]:
-    implemented = bool(
+    event_transport = bool(
         callable(getattr(handler, "handle_trade_mail_event", None))
         and callable(getattr(handler, "handle_trade_mail_delivery", None))
     )
+    poll_transport = bool(
+        callable(getattr(handler, "handle_trade_mail_poll", None))
+        and callable(getattr(handler, "handle_trade_mail_graph_page", None))
+        and callable(getattr(handler, "handle_trade_mail_delivery", None))
+    )
+    implemented_types = []
+    if event_transport:
+        implemented_types.extend((EVENT_TYPE, DELIVERY_TYPE))
+    if poll_transport:
+        implemented_types.extend(
+            (POLL_TYPE, GRAPH_PAGE_TYPE, DELIVERY_TYPE)
+        )
     return {
         "contract": CONTRACT,
-        "implemented": implemented,
-        "types": list(MAIL_TYPES) if implemented else [],
+        "implemented": bool(implemented_types),
+        "types": list(dict.fromkeys(implemented_types)),
     }
 
 
@@ -39,6 +53,18 @@ async def dispatch(handler: Any, kind: str, body: dict[str, Any]) -> dict[str, A
     elif kind == DELIVERY_TYPE:
         method = getattr(handler, "handle_trade_mail_delivery", None)
         payload = body.get("delivery") or {}
+    elif kind == POLL_TYPE:
+        method = getattr(handler, "handle_trade_mail_poll", None)
+        payload = body
+    elif kind == GRAPH_PAGE_TYPE:
+        method = getattr(handler, "handle_trade_mail_graph_page", None)
+        poll = body.get("poll")
+        page = body.get("page")
+        if not isinstance(poll, dict) or not isinstance(page, dict):
+            raise ValueError(
+                "trade_mail_graph_page requires poll and page objects"
+            )
+        payload = {"poll": poll, "page": page}
     else:
         raise ValueError(f"Unsupported mail invocation type: {kind}")
     if not callable(method):

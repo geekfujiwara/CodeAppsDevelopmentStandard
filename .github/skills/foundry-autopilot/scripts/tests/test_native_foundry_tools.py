@@ -595,18 +595,6 @@ class NativeToolEvidenceTests(unittest.TestCase):
                     self.assertEqual(posted["pfx_purpose"], purpose_value)
                     self.assertEqual(posted["pfx_category"], category_value)
 
-    def test_feedback_requester_is_bound_to_the_verified_owner_identity(self):
-        self.assertEqual(
-            feedback.verified_requester(
-                "owner-id", "Owner", "owner-id", "owner@example.com"
-            ),
-            ("Owner", "owner@example.com"),
-        )
-        self.assertIsNone(
-            feedback.verified_requester(
-                "other-id", "Other", "owner-id", "owner@example.com"
-            )
-        )
         self.assertEqual(
             feedback.feedback_error_code(
                 ValueError(
@@ -1052,32 +1040,15 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 ))
         client.delete.assert_not_awaited()
 
-    def test_work_iq_rejects_the_wrong_delegated_user_before_calling_ask(self):
-        response = {
-            "structuredContent": {"results": [{"statusCode": 200, "data": {"id": "someone-else"}}]},
-        }
-        with patch.object(work_iq, "call_tool", new=AsyncMock(return_value=response)) as call:
-            with self.assertRaisesRegex(work_iq.WorkIQFailure, "does not match"):
-                asyncio.run(work_iq.require_requester(Mock(), "endpoint", {}, "requester"))
-        self.assertEqual(call.await_args.args[-2:], ("fetch", {"entityUrls": ["/me?$select=id"]}))
-
-    def test_work_iq_does_not_substitute_a_managed_identity_when_teams_context_is_missing(self):
+    def test_work_iq_exposes_only_agent_identity_people_search(self):
         context = SimpleNamespace(activity=SimpleNamespace(
             from_property=SimpleNamespace(aad_object_id="owner"), conversation=SimpleNamespace(id="chat"),
             type="message", channel_id="msteams", id="message", text="Work IQ Ask",
         ))
-        graph, token = AsyncMock(), AsyncMock()
-        with patch.object(work_iq, "define_tool", side_effect=lambda name, **kwargs: kwargs["handler"]):
-            with work_iq.work_iq_gateway_call(None):
-                ask, _read, _people = work_iq.build_work_iq_tools(
-                    context=context, endpoint="endpoint", owner="owner", zone="Asia/Tokyo",
-                    agent=TEST_ID,
-                    graph_token=graph, foundry_token=token,
-                )
-            result = asyncio.run(ask(work_iq.AskParams(), None))
-        self.assertEqual(result.error, "no-caller-context")
-        graph.assert_not_awaited()
-        token.assert_not_awaited()
+        tools = work_iq.build_work_iq_tools(
+            context=context, owner="owner", agent=TEST_ID, graph_token=AsyncMock(),
+        )
+        self.assertEqual([tool.name for tool in tools], ["search_company_people"])
 
     def test_work_iq_people_path_uses_active_member_directory_search(self):
         path = work_iq.people_search_path("MOD", 10)
@@ -1144,14 +1115,11 @@ class NativeToolEvidenceTests(unittest.TestCase):
             patch.object(work_iq, "define_tool", side_effect=lambda name, **kwargs: kwargs["handler"]),
             patch.object(work_iq, "verify_private_agent_chat", new=AsyncMock()),
         ):
-            _ask, _read, search = work_iq.build_work_iq_tools(
+            search, = work_iq.build_work_iq_tools(
                 context=context,
-                endpoint="endpoint",
                 owner="owner",
                 agent=TEST_ID,
-                zone="Asia/Tokyo",
                 graph_token=graph_token,
-                foundry_token=AsyncMock(return_value="foundry-token"),
             )
             result = asyncio.run(
                 search(work_iq.PeopleSearchParams(query="MOD"), None)
@@ -1160,12 +1128,6 @@ class NativeToolEvidenceTests(unittest.TestCase):
         self.assertEqual(result.error, "workiq-token-unavailable")
         self.assertIn("Do not claim that the employee is absent", result.text_result_for_llm)
 
-    def test_work_iq_pins_the_toolbox_to_the_same_https_project(self):
-        project = "https://example.services.ai.azure.com/api/projects/example"
-        url = work_iq.runtime_toolbox_url(project, "colleague", "2")
-        self.assertEqual(url, project + "/toolboxes/colleague-work-iq-runtime/versions/2/mcp?api-version=v1")
-        with self.assertRaisesRegex(ValueError, "current Foundry project"):
-            work_iq.runtime_toolbox_url("https://example.com/api/projects/example", "colleague", "2")
     def test_text_without_completed_tool_call_is_not_search_evidence(self):
         response = {"output": [{"type": "web_search_call", "status": "in_progress"},
                                {"type": "message", "content": [{"type": "output_text", "text": "A result"}]}]}

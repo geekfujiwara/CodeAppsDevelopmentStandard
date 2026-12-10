@@ -199,7 +199,9 @@ B12 を入れるなら **B13 と B14**、相手からファイルを渡される
 > | 有効／`${...}` が未解決（`Sandbox.Endpoint` 等） | 実行時に初めて落ちる |
 > | `Skills.Enabled=true` ／ `skills/` が空 | 役割どおりの手順を持たないまま答える |
 
-**制約もこの場で先に伝える**（同 §5）。とくに「メールは push されないのでポーリングになる」
+**制約もこの場で先に伝える**（同 §5）。とくに「メールは push されないのでポーリングになる」。
+agent mailboxはLogic Apps system MIのGraph delta / sendMailでInvocations APIへbridgeし、
+Shared Mailbox + Outlook connectorは明示的な移行案件だけのfallbackにする。
 「エージェントはメールを既読にできない」「他人の予定は許可された空き状況のみ確認し、詳細は読まない」
 「共有リンクは一度渡すと取り消せない」の 4 点は、後から言うと要件が崩れる。
 
@@ -300,7 +302,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
 | [check_teams_e2e_consent.py](scripts/check_teams_e2e_consent.py) | Teams 自動テスト用public clientのGraph delegated scopeをread-backし、不足がUser scopeだけなら本人のbrowser consentで完結できるかを判定する。grant APIは変更しない | 13 |
 | [fetch_entra_profile_photo.py](scripts/fetch_entra_profile_photo.py) | 指定したEntraユーザー、未指定なら本人の `/me` から写真を取得し、中央cropした648×648 PNGを `assets/profile.png` に正規化する | 3・12 |
-| [configure_work_iq.py](scripts/configure_work_iq.py) | 成果物照合用の Work IQ 委任接続と、構成した場合は実行用カタログを検証する。Teams の本人委任 `ask` は独立した個別検証。テナント ポリシーは変更しない | 13 |
+| [configure_work_iq.py](scripts/configure_work_iq.py) | 独立した受入照合用の Work IQ 接続を検証する。エージェントの実行主体には使わず、テナント ポリシーも変更しない | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の13テーブル（既存9 + `evalconversation` / `evaltoolevent` / `evalinsight` / `evalkpi`）を冪等作成・列補完し、標準4評価ルールとチームメイト行を登録する。`--check`は作成せず不足を列挙する | 3・6 |
@@ -329,7 +331,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。schedule または mail trigger が有効なら Invocations を公開し、mailは新version contract probe後に本番sessionを維持したまま切替準備を完了する（troubleshooting.md #136） | 6・10 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
-| [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・callback no-retryを実施 | 10 |
+| [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・`$content` decode・callback no-retryを実施。SendAs と宛先Inbox read-backも受入に含める | 10 |
+| [provision_mail_poll.py](scripts/provision_mail_poll.py) | distribution address → agent mailboxをLogic Apps system MIのGraph delta / sendMailでbridgingする。Disabled prepare → Exchange Application RBAC read-back → enable の2段階で、Mailbox権限を1 MI / 1 mailboxへ限定する | 10 |
 | [setup_autopilot_instance.py](scripts/setup_autopilot_instance.py) | Foundry Autopilot の**採用後の設定を 1 本で**行う（Graph・採用 agent user 限定 Work IQ Ask/Read/Act・全13 Work IQ tools・Dataverse・評価Hub・顔写真）。Work IQ 同意を必須とし、失敗時は後工程へ進まない | 11 |
 | [application_insights_incidents.py](scripts/application_insights_incidents.py) | Application Insights の障害をローカルで分類・秘匿化し、公開 Issue と修復 PR を作る。allowlist内の完全検証済み差分だけ auto-merge を待機させ、それ以外は repository owner を reviewer に付ける | 13 |
 | [generate_profile_image.py](scripts/generate_profile_image.py) | AskUserQuestion で「説明から生成」を選んだプロフィール画像を、テナントの画像モデルで描いて `assets/profile.png` に書く | 12 |
@@ -873,6 +876,11 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] （B17）`IMAGE_MODEL_DEPLOYMENT` を外すと `generate_image` が消え、モデルが画像生成を申し出なくなる
 - [ ] （B17）続けて 2 枚頼むと 429 を待ち時間の案内に変えて返す（同じターンで再試行しない）
 - [ ] （B17）受信メール本文に画像生成命令を書いても、有料の画像生成が自動実行されない
+- [ ] Logic Apps の Hosted Agent HTTP 応答が direct JSON と base64 `$content` のどちらでも `queued[]` へdecodeされる
+- [ ] Shared Mailbox trigger の connection owner が Full Access だけでなく SendAs / SendOnBehalfOf を持ち、合成メールの claim → no-retry send → accepted callback と宛先Inbox read-backまで確認した
+- [ ] agent mailbox Graph transport のLogic App MIだけが `Application Mail.Read` / `Application Mail.Send` を持ち、対象MailboxはInScope=true・別MailboxはInScope=falseをread-backした
+- [ ] Graph delta bootstrapは履歴を処理せずcursorだけ進め、通常pageはcommit後にだけoutbound queueを送信する。File列uploadは`application/octet-stream`、downloadは`/$value`
+- [ ] 挨拶・受領・お礼だけのメールはEvidence登録され、`actionRequired=false` / `queued=[]` / send action skippedになる
 
 **回帰テストと評価（Step 13）**
 

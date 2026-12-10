@@ -271,7 +271,7 @@ class TestWorker:
                 score, rubric = await self._score(
                     prompt, answer or "", tool_calls
                 )
-                note = "委任トークンなしで実行（利用者の権限が要るツールは未検証）"
+                note = "サインインした依頼者のいない実行（Teams の agent user 委任ツールは未検証）"
                 update = {
                     f"{prefix}_status": STATUS_DONE,
                     f"{prefix}_response": (answer or "")[:1_000_000],

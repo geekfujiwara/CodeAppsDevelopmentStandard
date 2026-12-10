@@ -349,6 +349,7 @@ def preview_host_file(host: Path, scaffold) -> bytes:
         patches = (
             scaffold.patch_acknowledgement(preview),
             scaffold.patch_welcome(preview),
+            scaffold.patch_mention_gate(preview),
             scaffold.patch_work_iq_context(preview),
             scaffold.patch_turn_handling(preview),
             scaffold.patch_schedule_routes(preview),
