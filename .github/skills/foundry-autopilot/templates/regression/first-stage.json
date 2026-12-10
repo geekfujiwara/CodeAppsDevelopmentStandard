@@ -157,11 +157,6 @@
       "tools": ["read_exact_sent_email"]
     },
     {
-      "id": "workiq-ask",
-      "prompt": "私の受信箱の中で、件名が {mailSubject} のメールだけをWork IQで探して。「確認メッセージ」の直後の英数字32文字と確認番号 {marker} だけ教えて。ほかのメールは読まず、送信や変更もしないで。",
-      "tools": ["work_iq_ask"]
-    },
-    {
       "id": "owner-chat",
       "prompt": "この1対1チャットだけに、別投稿で次を送ってください。宛先と本文を承認します。\n別投稿：「通知 {marker}」",
       "tools": ["post_requester_notice"]

@@ -61,22 +61,6 @@ class FeedbackParams(BaseModel):
     ] = "Teamsチャット"
 
 
-def verified_requester(
-    sender_id: str,
-    sender_name: str,
-    owner_id: str,
-    owner_email: str,
-) -> tuple[str, str] | None:
-    if (
-        not sender_id
-        or not owner_id
-        or sender_id.casefold() != owner_id.casefold()
-        or "@" not in owner_email
-    ):
-        return None
-    return sender_name.strip() or owner_email, owner_email.strip()
-
-
 def feedback_row_id(params: "FeedbackParams", requester_email: str) -> str:
     identity = json.dumps({
         "title": params.title,

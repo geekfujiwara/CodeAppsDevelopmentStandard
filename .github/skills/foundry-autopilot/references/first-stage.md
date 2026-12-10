@@ -206,7 +206,7 @@ python scripts/test_first_stage.py --target . --execute
 | Dataverse | Dataverse MCP の成功と、評価Hub のマスター行から別経路で取得した名前との一致 |
 | 社内メール | owner だけに送信した識別子付きメールを、owner の受信箱で差出人・件名・宛先と照合 |
 | メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
-| 統合 Work IQ Ask（個別・`--case workiq-ask`） | 利用者自身の委任が要件の場合に別途実施。Work IQ の `/me` が送信者 ID に一致し、本人の受信箱の合成メールから未提示の検証値を取得。Hub の成功イベント、実返信、対象版にひも付く値のハッシュを照合 |
+| Work IQ 社員検索 | Agent user の `/me` の照合と、実際の検索結果・対象版を検証する。利用者委任の旧 `workiq-ask` は現行テンプレートの受入対象ではない |
 | Teams 別投稿 | 実際の認証主体と既存チャットの 2 人を検証し、指定本文の独立投稿が 1 件だけ届く。通常の返事は代用不可 |
 | 定期実行 | 1回だけの予定を会話で登録し、Logic App 自身の trigger を実行。成功した run と同じ識別子の schedule ログ・Teams 返信を確認 |
 | 日次ルーティン | 期限に余裕のあるテスト用日次ルーティンを登録・一覧で確認し、固有名を指定して取り消す。一覧から消えたことを確認 |
@@ -240,9 +240,8 @@ Agent 365 Calendar MCP に `getSchedule` が公開されていることや、利
 比較できる日がない、Exchange が返さない、利用した経路が証跡に残らない、または実行版が一致しない場合は未合格とする。
 
 初回フローは成果物照合用の [統合 Work IQ の Foundry 設定](agent-brain.md#foundry-で統合-work-iq-の受け入れを検証する)を読み戻す。
-`run_first_stage.py` は `WORK_IQ_ACCEPTANCE=true` を設定する。Teams から利用者本人の権限で Ask が必要な構成だけ、
-`WORK_IQ_RUNTIME_TOOLBOX_VERSION` で実行用カタログの版を固定して `--case workiq-ask` を別途実行する。
-Agent 365 のサービス別 MCP やローカルで成功した Work IQ の直接呼び出しでは `workiq-ask` を通さない。
+`run_first_stage.py` は `WORK_IQ_ACCEPTANCE=true` を設定する。この受入照合用の本人認証は、
+Agent の実行時認証とは別である。旧 `workiq-ask` は現行テンプレートでは使用しない。
 書き込みの同意とテナント ポリシーは別途扱い、ツール一覧や `require_approval` のメタデータだけで成功にしない。
 受信したテストメールの `internetMessageId` を Graph と Work IQ の `fetch` で照合する。
 資料も同じ受取人の Work IQ 委任で検証し、Teams から取得した同一リンクに対する view 権限と

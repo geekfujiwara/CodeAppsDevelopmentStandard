@@ -88,8 +88,6 @@ async def help_handler(context, state):
 async def process(user_message, context, req, self):
     ack = await acknowledge(user_message, context) if acknowledge else None
     await help_handler(context, _)
-    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):
-        pass
     if not has_files(context.activity):
         return
     if is_email and not response:
@@ -152,6 +150,25 @@ async def process(user_message, context, req, self):
 
 
 class ExistingAuditTests(unittest.TestCase):
+    def test_removes_only_known_legacy_work_iq_context(self):
+        legacy = (
+            "# foundry-autopilot: work-iq-context-v1\n"
+            "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
+            "async def handler(req):\n"
+            "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
+            "                        response = await start_agent_process(\n"
+            '                            req, req.app["agent_app"], req.app["adapter"]\n'
+            "                        )\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "host.py"
+            path.write_text(legacy, encoding="utf-8")
+            self.assertTrue(scaffold.patch_work_iq_context(path))
+            self.assertNotIn("work_iq_gateway_call", path.read_text(encoding="utf-8"))
+            self.assertTrue(scaffold.patch_work_iq_context(path))
+            path.write_text("with work_iq_gateway_call(custom): pass\n", encoding="utf-8")
+            self.assertFalse(scaffold.patch_work_iq_context(path))
+
     def test_host_preview_rejects_marker_comments_without_executable_patch_calls(self):
         with tempfile.TemporaryDirectory() as temporary:
             host = Path(temporary) / "host_agent_server.py"

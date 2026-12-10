@@ -364,7 +364,7 @@ Invoke-RestMethod -Headers $h `
 
 Microsoft 365 のメール・予定表・ファイル・Teams を Work IQ 経由で扱う。Dataverse (§6) と同じ
 **エージェンティック ユーザーの委任トークン**方式で、MCP クライアントを使い回せる。
-この章の App Service 設定とは別に、Foundry では統合 Work IQ を利用者本人の委任で検証できる。
+Foundry のエージェント実行では依頼者の資格情報を使わない。独立した受入照合のための本人認証は実行主体と区別する。
 
 ### Foundry で統合 Work IQ の受け入れを検証する
 
@@ -400,25 +400,13 @@ Global Administrator は広い代替である。M365 管理センターの **Age
 変更系は UI request を観測し、対象・payload・承認 hash・read-back を固定してから適用する。
 同じテナントで利用者本人のデータを直接代理取得する要件は別経路であり、agent user のトークンに置き換えない。
 
-### Teams の本人委任と全ツールのカタログ
+### 実行主体と依頼者の分離
 
-利用者自身のデータを利用者の権限で検索する要件がある場合だけ実施する。採用済みエージェントの権限での空き状況確認とは別経路。
-
-1. `configure_work_iq.py --runtime-catalog` の計画を確認し、`--apply --expected-hash <hash>` で
-   専用の実行カタログを設定する。受け入れ専用の読取 Toolbox は変えない。
-   `allowed_tools=[]` はサーバーが公開する全ツールを検出する設定であり、実行権限を拡張しない。
-   書き込みツールには `always` による確認要件を付けるが、実行側で個別の承認を強制しない限り呼ばない。
-2. 読み戻したカタログ版を `WORK_IQ_RUNTIME_TOOLBOX_VERSION` に設定する。
-   実行経路では [Foundry のリクエスト コンテキスト](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/use-toolbox-hosted-agent)
-   を現在のターンだけ引き継ぎ、認証済み 1 対 1 チャットと Work IQ の `/me` を照合する。
-   送信者と一致しない場合は Work IQ を呼ばない。
-3. プロジェクトの事前チェック・発行と採用後設定を行い、実 Teams の `--case workiq-ask --runtime-version <version>`
-   で、本人の合成メールだけを `ask` で取得できることを確認する。旧コンテナーやローカル認証での結果は代用不可。
-
-`no-caller-context` が出るチャネルではエージェント自身の資格情報や開発用トークンを代理利用しない。
-`configure_work_iq.py --teams-oauth-plan` で、既存接続を保持した [個別 OAuth2 接続](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/quickstart/foundry)
-の対象と委任スコープを確認する。管理者同意と本人の初回サインインは別のゲート。
-プロジェクト側の `tools/list` が通っても、Teams の本人委任が通らなければこの個別ケースは未合格。
+Teams 1対1の参加者を Agent 自身の Graph 権限で照合し、同一テナントの社内依頼者を特定する。
+各ツールは Agent user のトークンを使用し、交換結果の `oid` / `tid` が期待値と異なる場合は利用しない。
+この claim 照合は署名検証ではなく、信頼された SDK token exchange が返すトークンに限る。
+Work IQ の社員検索は `/me` も Agent user と照合する。headless では managed identity のみを用い、
+ローカル開発者の資格情報にフォールバックしない。未確認のチャネル・権限は未検証として扱う。
 
 ### 7-1. 前提
 
@@ -576,7 +564,7 @@ Only accepted meetings have been shown.
 ```
 
 `ask` は Copilot 側の経路を使うため、`do_action` のパス allowlist に依存しないが、認可を広げるものではない。
-**統合 Work IQ の利用者委任で空き時間を照会する場合は `ask` を使う**。
+エージェントの実行では、利用者の委任ではなく Agent user の権限で利用可能な経路を使う。
 構造化データが要る場面（自分の予定）だけ `fetch /me/calendarView` を使う。
 
 `ask` の性質上、次の点はプロンプトで補う。

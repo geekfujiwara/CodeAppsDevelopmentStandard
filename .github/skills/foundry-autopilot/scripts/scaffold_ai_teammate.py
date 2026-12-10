@@ -660,7 +660,6 @@ ACK_ANCHOR = re.compile(
 HOST_PATCH_MARKERS = {
     "acknowledgement": "# foundry-autopilot: acknowledgement-v1",
     "welcome": "# foundry-autopilot: welcome-v1",
-    "work-iq": "# foundry-autopilot: work-iq-context-v1",
     "turn-handling": "# foundry-autopilot: turn-handling-v1",
     "schedule": "# foundry-autopilot: schedule-v1",
     "silent-email": "# foundry-autopilot: silent-email-v1",
@@ -693,7 +692,6 @@ def validate_host_patches(path: Path) -> bool:
     }
     required_calls = {
         "acknowledge",
-        "work_iq_gateway_call",
         "has_files",
         "register_schedule_routes",
         "help_handler",
@@ -706,6 +704,7 @@ def validate_host_patches(path: Path) -> bool:
     return (
         all(marker in content for marker in HOST_PATCH_MARKERS.values())
         and required_calls <= calls
+        and "work_iq_gateway_call" not in content
         and "help_handler" in function_names
         and all(fragment in content for fragment in required_fragments)
     )
@@ -804,34 +803,27 @@ def patch_welcome(path: Path) -> bool:
 
 def patch_work_iq_context(path: Path) -> bool:
     content = path.read_text(encoding="utf-8")
-    marker = HOST_PATCH_MARKERS["work-iq"]
-    if "with work_iq_gateway_call(" in content:
-        if marker not in content:
-            path.write_text(
-                with_host_marker(content, marker),
-                encoding="utf-8",
-                newline="\n",
-            )
+    legacy_import = "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
+    legacy_call = (
+        "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
+        '                        response = await start_agent_process(\n'
+        '                            req, req.app["agent_app"], req.app["adapter"]\n'
+        "                        )\n"
+    )
+    if "work_iq_gateway_call" not in content:
         return True
-    import_anchor = "from .request_correlation import (\n"
-    call_anchor = (
+    if content.count(legacy_import) != 1 or content.count(legacy_call) != 1:
+        return False
+    replacement = (
         '                    response = await start_agent_process(\n'
         '                        req, req.app["agent_app"], req.app["adapter"]\n'
-        '                    )\n'
+        "                    )\n"
     )
-    if content.count(import_anchor) != 1 or content.count(call_anchor) != 1:
+    content = content.replace(legacy_import, "", 1).replace(legacy_call, replacement, 1)
+    content = content.replace("# foundry-autopilot: work-iq-context-v1\n", "", 1)
+    if "work_iq_gateway_call" in content:
         return False
-    content = content.replace(import_anchor, "from .work_iq_tools import FOUNDRY_CALL_ID_HEADER, work_iq_gateway_call\n"
-                              + import_anchor, 1)
-    content = content.replace(
-        call_anchor,
-        "                    with work_iq_gateway_call(req.headers.get(FOUNDRY_CALL_ID_HEADER)):\n"
-        + "".join("    " + line for line in call_anchor.splitlines(keepends=True)),
-        1,
-    )
-    path.write_text(
-        with_host_marker(content, marker), encoding="utf-8", newline="\n"
-    )
+    path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
 
@@ -1306,7 +1298,7 @@ def scaffold_foundry_autopilot(
     if not patch_welcome(package_dir / "host_agent_server.py"):
         raise ValueError("The upstream hire and /help greeting handlers changed; update their patch before deployment.")
     if not patch_work_iq_context(package_dir / "host_agent_server.py"):
-        raise ValueError("The upstream Activity entry point changed; update the Work IQ caller-context patch.")
+        raise ValueError("The legacy Work IQ caller-context patch could not be safely removed.")
     if not patch_turn_handling(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py の空メッセージ判定・例外表示を差し替えられませんでした。"
