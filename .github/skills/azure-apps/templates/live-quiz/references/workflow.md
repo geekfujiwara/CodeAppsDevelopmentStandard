@@ -1,29 +1,13 @@
----
-name: live-quiz
-description: "多数同時接続の管理者進行型ライブクイズを、GitHub Copilot でテーマ・Azure接続先・主管理者からScaffoldし、秘匿情報検査、品質試験、Azure展開、実動作検証まで一続きで構築・更新する。"
-category: architecture
-argument-hint: "[任意: クイズのテーマ、対象者、想定人数]"
-user-invocable: true
-triggers:
-  - "ライブクイズ"
-  - "同時接続クイズ"
-  - "リアルタイムクイズ"
-  - "チーム戦クイズ"
-  - "クイズアプリをAzureへ"
-  - "クイズをScaffold"
-  - "live quiz"
-  - "live-quiz"
----
-
-# ライブクイズ展開スキル
+# Live Quiz テンプレートのワークフロー
 
 管理者進行、参加者同時接続、個人戦 / チーム戦、正解発表、結果復旧を備えたクイズを、
 サニタイズ済みテンプレートから生成してAzureへ展開する。
 
-通常のAzure基盤・認証・Policy判断は [azure-infra](../azure-infra/SKILL.md)、
-資料からの要件抽出は [spec-builder](../spec-builder/SKILL.md)、共通承認契約は
-[standard](../standard/SKILL.md) に従う。まず [ナラティブSPEC](references/narrative-spec.md)、
-[構成](references/architecture.md)、[公開境界](references/privacy-and-secret-safety.md) を読む。
+このテンプレートは [azure-apps](../../../SKILL.md) から選択する。
+Azure基盤・認証・Policy判断は [azure-infra](../../../../azure-infra/SKILL.md)、
+資料からの要件抽出は [spec-builder](../../../../spec-builder/SKILL.md)、共通承認契約は
+[standard](../../../../standard/SKILL.md) に従う。まず [ナラティブSPEC](narrative-spec.md)、
+[構成](architecture.md)、[公開境界](privacy-and-secret-safety.md) を読む。
 
 ## ワークフロー（正常系）
 
@@ -36,10 +20,9 @@ triggers:
    Resource Group未指定時は安全な候補 `rg-<slug>-<region>-dev` を提示する。
 
 ```powershell
-python .github/skills/live-quiz/scripts/detect_azure_target.py `
-  --slug <app-slug> --region <azure-region> `
-  --expected-account <upn> --expected-tenant <tenant-id> `
-  --expected-subscription <subscription-id>
+python .github/skills/azure-infra/scripts/resolve_azure_target.py `
+  --tenant-id <tenant-id> --subscription-id <subscription-id>
+az group exists --name <approved-or-suggested-rg>
 ```
 
 ### Step 2: 私有値を含まないテンプレートから生成する
@@ -50,11 +33,11 @@ python .github/skills/live-quiz/scripts/detect_azure_target.py `
 
 ```powershell
 python .github/skills/update-skills/scripts/scaffold_from_template.py `
-  --template .github/skills/live-quiz/templates/live-quiz-azure `
+  --template .github/skills/azure-apps/templates/live-quiz `
   --target <output> --env <resolved-answers.env> --dry-run
 
 python .github/skills/update-skills/scripts/scaffold_from_template.py `
-  --template .github/skills/live-quiz/templates/live-quiz-azure `
+  --template .github/skills/azure-apps/templates/live-quiz `
   --target <output> --env <resolved-answers.env> --write-env <output>/.env
 ```
 
@@ -71,7 +54,7 @@ python .github/skills/update-skills/scripts/scaffold_from_template.py `
 生成先で次を順に実行する。失敗したままAzure操作へ進まない。
 
 ```powershell
-python <standard-root>/.github/skills/live-quiz/scripts/validate_public_boundary.py . --generated --tracked
+python <standard-root>/.github/skills/azure-apps/scripts/validate_public_boundary.py . --generated --tracked
 npm install
 npm run build
 npm test
@@ -79,7 +62,7 @@ npm run test:e2e
 npm run test:load
 ```
 
-既定の容量プロファイルは [capacity-profiles.md](references/capacity-profiles.md) を使う。
+既定の容量プロファイルは [capacity-profiles.md](capacity-profiles.md) を使う。
 Scaffold後のテンプレート値、ブランド、翻訳、API保護、キャッシュ秘匿、再接続を回帰検証する。
 
 ### Step 5: Azure認証キャッシュと展開先を確定する
@@ -97,11 +80,11 @@ Scaffold後のテンプレート値、ブランド、翻訳、API保護、キャ
 
 ### Step 6: Azure Policy・名前・費用のプレフライトを行う
 
-1. [azure-infra](../azure-infra/SKILL.md) のPolicy、Private Link、Managed Identity、RBAC契約を使う。
+1. [azure-infra](../../../../azure-infra/SKILL.md) のPolicy、Private Link、Managed Identity、RBAC契約を使う。
 2. Resource GroupのタグとLocation、SignalR / Front Door / FunctionsのProvider、Private Endpoint、
    公開ネットワーク、診断先、RBAC権限を確認する。
 3. `deploy.ps1 -WhatIf` で対象Resource Groupと既存資産だけを確認し、別Tenantや別Resource Groupへ
-   展開しない。費用見込みと停止方法は [capacity-profiles.md](references/capacity-profiles.md) を報告する。
+   展開しない。費用見込みと停止方法は [capacity-profiles.md](capacity-profiles.md) を報告する。
 
 ### Step 7: インフラとアプリを展開して再開可能な証跡を残す
 

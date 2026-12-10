@@ -72,6 +72,7 @@ skill-name/
 | Power Pages ポータル | `power-pages/samples/portal/` | Power Pages サイト実体（web-templates / page-templates） |
 | Power Pages テンプレート | `power-pages/templates/` | `corporate-lp`（React 雛形）/ `minimal-code-site`（素の HTML 雛形）/ `access-scope`（部分テンプレート） |
 | Code Apps テンプレート | `code-apps/templates/` | `generic-base`（scaffold 元）/ [sales-crm](code-apps/templates/sales-crm/README.md)（営業支援 CRM。generic-base を継承し、空のディレクトリから生成・デプロイできる）/ [field-service](code-apps/templates/field-service/README.md)（フィールドサービス管理。作業予定・署名付き日報・React Flow・右上の使い方ガイド・デモ予定補充フロー）/ `account-link-admin`（contact ↔ 取引先企業 紐づけ管理画面のアドオン）/ [modular-plant](code-apps/templates/modular-plant/README.md)（JSON 設計・3D 接続・共有改訂・Python 候補生成のアドオン）/ [store-ordering](code-apps/templates/store-ordering/README.md)（店舗発注システム。業務端末風 UI・Dataverse 8 テーブル・合成デモデータ） |
+| Azure Apps テンプレート | `azure-apps/templates/` | [live-quiz](azure-apps/templates/live-quiz/README.md)（Azure Functions / SignalR / Private Storage、多人数同時接続、チーム戦、暗号化ローカルキャッシュ） |
 | Cowork テンプレート | `cowork/templates/` | [sales-crm-plugin](cowork/templates/sales-crm-plugin/README.md)（予定表・メール・チャットからの営業報告 / 目標達成プラン / マネージャーの障害レビュー。sales-crm と同じ Dataverse を共有）/ [store-assist-plugin](cowork/templates/store-assist-plugin/README.md)（店長アシスト: 発注案・承認後の発注登録・本部通達・週次レポート。Render UI のグラフ。store-ordering と同じ Dataverse を共有） |
 
 **サンプルに含まれない SDK 生成物**（手で作らず各テーマで生成させる）:
@@ -124,7 +125,7 @@ triggers:                      # スキル発動条件キーワード（必須�
 | [admin](admin/SKILL.md) | 明示的な環境チェック・管理依頼時、または開発・デプロイ障害時に使う。現在の委任権限を確認し、最小診断・承認済み修復・限定リトライ、権限不足なら管理者への依頼へ分岐する。通常開発の事前ゲートにはしない。 |
 | [update-skills](update-skills/SKILL.md) | スキル（SKILL.md/references/scripts）を作成・更新し、汎用化・秘匿化した上でリモートへ PR を作成・更新する。 |
 | [azure-infra](azure-infra/SKILL.md) | Azure のリファレンスアーキテクチャを選定し、テナントのセキュリティガバナンス（公衆アクセス禁止・共有キー禁止・MFA 必須等）に準拠した構成で構築・デプロイ・検証する。 |
-| [live-quiz](live-quiz/SKILL.md) | 多人数同時接続の管理者進行型ライブクイズを、テーマ・接続先・主管理者からScaffoldし、秘匿検査、E2E、負荷試験、Azure展開まで進める。 |
+| [azure-apps](azure-apps/SKILL.md) | Azure上の完成アプリを用途別テンプレートからScaffoldし、品質検証・Azure展開・実動作確認まで進める。`live-quiz` などのアプリ用途を同じSkillで所有する。 |
 | [mcp-server](mcp-server/SKILL.md) | Copilot Studio から利用する自前 MCP Server を Azure Functions 上に構築する。JSON-RPC 最小実装・キーレス認証（受信 Entra JWT / 送信 Managed Identity）・Private Endpoint 下でのデータ投入・デプロイの実測検証までを非対話スクリプトで完結する。 |
 | [alm](alm/SKILL.md) | コードファースト資産を秘匿化・汎用化したテンプレートとして Git 管理し、pre-commit ゲート → 自律レビューゲート → 承認・デプロイ → リリース記録までを CI/CD で回す共通基盤。foundry-autopilot / code-apps などの各プロダクトスキルから利用する。 |
 | [sharepoint](sharepoint/SKILL.md) | AAD アプリ登録を行わずに、Microsoft Graph API 経由で SharePoint を包括的に操作する（リスト・列・リスト項目の作成、ファイルアップロード、ページ作成、M365 グループ経由のサイト作成）。 |

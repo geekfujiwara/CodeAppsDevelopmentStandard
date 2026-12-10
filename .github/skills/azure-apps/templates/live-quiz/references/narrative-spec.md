@@ -26,7 +26,7 @@ flowchart LR
 
 ## 利用者のストーリー
 
-利用者は [CodeAppsDevelopmentStandard](https://github.com/geekfujiwara/CodeAppsDevelopmentStandard) から `live-quiz` スキルを起動する。Copilot は最初に、次の判断材料を一度に確認する。
+利用者は [CodeAppsDevelopmentStandard](https://github.com/geekfujiwara/CodeAppsDevelopmentStandard) から `azure-apps` スキルを起動し、`live-quiz` テンプレートを選択する。Copilot は最初に、次の判断材料を一度に確認する。
 
 - クイズのテーマ、対象者、言語、問題数、難易度
 - 個人戦とチーム戦のどちらを使うか
@@ -60,27 +60,33 @@ flowchart LR
 
 ## 問題のScaffold
 
-`live-quiz` は最初に「何のテーマのクイズか」を必ず確認する。回答をもとに、対象者と学習目標、難易度、問題数、アイスブレイクの有無を提案し、質問・3択・正解・解説・出典候補・多言語文言を下書きする。
+`live-quiz` テンプレートは最初に「何のテーマのクイズか」を必ず確認する。回答をもとに、対象者と学習目標、難易度、問題数、アイスブレイクの有無を提案し、質問・3択・正解・解説・出典候補・多言語文言を下書きする。
 
 公開テンプレートでは架空の教材だけを使う。利用者資料から作る場合、その資料と生成した問題は非公開の生成先に置き、Gitへ追加しない。正解・解説・発表画像は現在問題が開く前にキャッシュやAPIへ漏れず、既存の暗号化パック方式を引き継ぐ。
 
 ## CodeAppsDevelopmentStandardへの置き場所
 
-一般的なCode Appsとは違い、この方式は長時間接続、WebSocket / SignalR、同時回答、Queue集計、イベント時容量、Private Linkを持つAzureアプリである。既存のQuickstartを書き換えず、専用スキルとして追加する。
+一般的なCode Appsとは違い、この方式は長時間接続、WebSocket / SignalR、同時回答、Queue集計、イベント時容量、Private Linkを持つAzureアプリである。Skillは用途ごとに増やさず、Azure上の完成アプリを所有する `azure-apps` のテンプレートとして追加する。
 
 ```text
 .github/
   prompts/live-quiz.prompt.md
-  skills/live-quiz/
+  skills/azure-apps/
     SKILL.md
     scripts/
-    templates/
-    references/
-    fixtures/
     tests/
+    references/
+    templates/live-quiz/
+      README.md
+      scaffold.json
+      apps/
+      infra/
+      scripts/
+      references/
+      tests/
 ```
 
-`live-quiz` は、クイズ固有の生成と展開だけを持つ。認証・初回確認は `standard`、AzureセキュリティとPolicyは `azure-infra`、資料の取り込みは `spec-builder`、構成判断は `architecture` へ委譲し、同じ処理を複製しない。
+`azure-apps` はAzure完成アプリの選定・Scaffold・品質・実動作検証を持つ。クイズ固有部分は `live-quiz` テンプレート、認証・初回確認は `standard`、AzureセキュリティとPolicyは `azure-infra`、資料の取り込みは `spec-builder`、構成判断は `architecture` へ委譲し、同じ処理を複製しない。
 
 ## 自動化と人の承認
 
@@ -110,4 +116,4 @@ Azure展開後は、管理・発表・参加の各URLを実際に開き、参加
 - 完全オフラインでの回答成立
 - すべてのTenantやネットワークPolicyを無条件に通す単一構成
 
-承認後、詳細なテスト契約、公開ファイルallowlist、Scaffold manifest、skill / prompt、テンプレート実装を追加した。
+承認後、詳細なテスト契約、公開ファイルallowlist、Scaffold manifest、`azure-apps` Skill、prompt、`live-quiz` テンプレート実装を追加した。

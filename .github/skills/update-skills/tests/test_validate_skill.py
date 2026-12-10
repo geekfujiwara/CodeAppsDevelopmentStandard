@@ -60,7 +60,7 @@ class ValidateSkillTests(unittest.TestCase):
         self.assertIn(REAL_GUID, report.errors[0])
 
     def test_deployment_skills_require_nonblocking_cost_contract(self):
-        for name in ("standard", "azure-infra", "architecture", "foundry-autopilot"):
+        for name in ("standard", "azure-infra", "azure-apps", "architecture", "foundry-autopilot"):
             with self.subTest(skill=name):
                 skill = Path(self.temp.name) / name
                 skill.mkdir()
@@ -154,6 +154,15 @@ class TemplateManifestTests(unittest.TestCase):
         warnings = validate_skill(self.skill).warnings
         self.assertEqual(len(warnings), 1)
         self.assertIn(".env.example", warnings[0])
+
+    def test_template_local_env_example_is_used_before_skill_example(self):
+        template_refs = self.template / "references"
+        template_refs.mkdir()
+        (template_refs / ".env.example").write_text("AGENT_NAME=Auri\n", encoding="utf-8")
+        self.write_manifest(variables=["AGENT_NAME"])
+        (self.template / "app.py").write_text("X = '${AGENT_NAME}'\n", encoding="utf-8")
+
+        self.assertEqual(validate_skill(self.skill).warnings, [])
 
 
     def test_unused_variable_warns_unless_env_only(self):

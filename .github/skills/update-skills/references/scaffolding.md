@@ -12,7 +12,7 @@
 <skill-name>/
 ├── SKILL.md
 ├── references/
-│   └── .env.example          # テンプレートが使う変数はここに定義する
+│   └── .env.example          # Skill共通変数。テンプレート固有値は templates/<name>/references/.env.example へ置ける
 ├── scripts/
 └── templates/
     └── <template-name>/
@@ -61,7 +61,7 @@
 
 | キー | 意味 |
 |---|---|
-| `variables` | `.env` から取る必須の値。`references/.env.example` にも定義する |
+| `variables` | `.env` から取る必須の値。Skill共通は `references/.env.example`、用途固有は `templates/<name>/references/.env.example` に定義する |
 | `optionalVariables` | 無くても生成できる値（機能ブロックの有効化など）。答えが無ければ空文字で置き換える |
 | `envOnly` | テンプレートのファイルには書かず、`--write-env` で生成先の `.env` にだけ書く値（環境 ID・Dataverse URL など）。`validate_skill.py` の「使われていない」警告から外れる。`variables` / `optionalVariables` にも書く |
 | `derivedVariables` | 呼び出し側が組み立てて `--var` で渡す値（パッケージ名など）。`.env` には現れない |
@@ -119,7 +119,8 @@ from .image_tools import build_image_tool
 
 - テンプレートで使っている `${VAR}` / `__VAR__` が**マニフェストで宣言されているか**（error）
 - 宣言したのに使われていない変数（warning）
-- `variables` / `optionalVariables` が `references/.env.example` にあるか（warning）
+- `variables` / `optionalVariables` が `templates/<name>/references/.env.example` または
+  Skill共通の `references/.env.example` にあるか（warning）。テンプレート固有の値がある場合は前者を優先する
 
 マニフェストを置いていないテンプレートは対象外。すべてのテンプレートを無条件に走査すると、
 JS/TS のテンプレートリテラルを未宣言変数として拾い、誤検出だらけになって誰も見なくなる。

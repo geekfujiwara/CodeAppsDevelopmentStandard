@@ -29,6 +29,8 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 >
 > **担当範囲**: 基盤（VNet / Private Endpoint / Managed Identity / RBAC / デプロイ経路）を扱う。
 > Azure の個別サービスを使うアプリ側の実装（MCP Server、データ基盤、音声認識など）は各専門スキルが持ち、基盤部分だけをこのスキルに委譲する。
+> 完成アプリのUI / API / tests / templateは [azure-apps](../azure-apps/SKILL.md) が所有する。
+> ライブクイズなどの用途別実装をこのスキルへ直接追加せず、`azure-apps/templates/` に置く。
 > `publicNetworkAccess=Disabled` のリソースへは、承認された Private Link 経路の DNS・到達性とアクセス権を確認する。
 
 ## Step 0: 実装先と承認境界を確定する
@@ -65,6 +67,7 @@ Azure 開発を、**テナントのセキュリティガバナンスに準拠**�
 | MCP Server（Azure Functions） | 社内データを Copilot Studio エージェントへ公開する自前 MCP Server | [mcp-server スキル](../mcp-server/SKILL.md) |
 | 短期トークン発行（トークン ブローカー） | ブラウザから Azure サービスへ直結する（WebSocket 等）ための短期トークンを、Managed Identity で発行してカスタム コネクタ経由で渡す | [references/token-broker.md](references/token-broker.md) |
 | Azure target / App Service 配備 | 同一 tenant の subscription 解決、既定 Edge ログイン、plan→apply→resume、安全な ZIP 配備 | [references/azure-target-and-deploy.md](references/azure-target-and-deploy.md) |
+| Azure完成アプリテンプレート | Functions / React などの完成アプリをScaffoldし、基盤へ接続してE2E・deployまで進める | [azure-apps スキル](../azure-apps/SKILL.md) |
 
 > 新しいリファレンスは `references/<topic>.md` として追加し、この表と参考リンクに1行足す。
 

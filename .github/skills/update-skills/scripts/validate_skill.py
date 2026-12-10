@@ -7,6 +7,7 @@
   4. references/ と scripts/ の有無（無ければ警告）。
   5. 秘匿情報スキャン（実 GUID / *.crm*.dynamics.com / 実メール / クライアントシークレット様）。
   6. templates/<name>/scaffold.json があれば、使っている ${VAR} が宣言されているか。
+     テンプレート固有の `.env.example` は templates/<name>/references/ を優先する。
   7. 開発デプロイを扱う主要スキルの費用契約（予算未確定を開始条件にしない）があるか。
 
 依存なし（標準ライブラリのみ）。どのリポジトリでも動く。
@@ -207,17 +208,18 @@ def validate_templates(skill_dir: Path, rep: Report) -> None:
     templates = skill_dir / "templates"
     if not templates.is_dir():
         return
-    env_example = skill_dir / "references" / ".env.example"
-    env_keys = set()
-    if env_example.is_file():
-        for line in env_example.read_text(encoding="utf-8", errors="ignore").splitlines():
-            stripped = line.strip().lstrip("#").strip()
-            if "=" in stripped:
-                env_keys.add(stripped.split("=", 1)[0].strip())
-
     for manifest_path in sorted(templates.rglob(SCAFFOLD_MANIFEST)):
         template = manifest_path.parent
         label = template.relative_to(skill_dir).as_posix()
+        env_example = template / "references" / ".env.example"
+        if not env_example.is_file():
+            env_example = skill_dir / "references" / ".env.example"
+        env_keys = set()
+        if env_example.is_file():
+            for line in env_example.read_text(encoding="utf-8", errors="ignore").splitlines():
+                stripped = line.strip().lstrip("#").strip()
+                if "=" in stripped:
+                    env_keys.add(stripped.split("=", 1)[0].strip())
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as error:
@@ -317,7 +319,7 @@ def validate_skill(skill_dir: Path) -> Report:
     if not (skill_dir / "scripts").is_dir():
         rep.warn("scripts/ が無い（利用スクリプトの置き場）")
 
-    if folder in {"standard", "azure-infra", "architecture", "foundry-autopilot"}:
+    if folder in {"standard", "azure-infra", "azure-apps", "architecture", "foundry-autopilot"}:
         for requirement in ("開発デプロイと費用の共通契約", "月額上限の確定を開始条件にしない"):
             if requirement not in text:
                 rep.err(f"開発費用の契約が不足: {requirement}")

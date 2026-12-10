@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = Path(__file__).resolve().parents[1]
-TEMPLATE = SKILL / "templates/live-quiz-azure"
+TEMPLATE = SKILL / "templates/live-quiz"
 SCAFFOLD = ROOT / ".github/skills/update-skills/scripts/scaffold_from_template.py"
 
 
