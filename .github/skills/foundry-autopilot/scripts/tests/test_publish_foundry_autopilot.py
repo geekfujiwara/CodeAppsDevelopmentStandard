@@ -56,6 +56,19 @@ class VersionBodyTests(unittest.TestCase):
         self.assertEqual(env_vars["TEAMMATE_AGENT_UPN"], "teammate@example.com")
         self.assertFalse(any(key.startswith(("AGENT_", "FOUNDRY_")) for key in env_vars))
 
+    def test_version_body_rejects_reserved_platform_variables(self) -> None:
+        with patch.dict(publish.os.environ, BASE_ENV, clear=True):
+            body = publish.build_version_body()
+        body["definition"]["environment_variables"]["AGENT_MAILBOX_ID"] = (
+            "not-a-client-id"
+        )
+
+        with self.assertRaisesRegex(
+            SystemExit,
+            "プラットフォーム予約変数",
+        ):
+            publish.assert_autopilot_version_body(body)
+
     def test_image_deployment_is_omitted_when_unset(self) -> None:
         env_vars = self.env_vars({})
 

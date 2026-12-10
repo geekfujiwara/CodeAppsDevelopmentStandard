@@ -387,6 +387,37 @@ class MailInvocationContractTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_dispatches_graph_poll_transport_types(self):
+        calls = []
+
+        class Handler:
+            async def handle_trade_mail_poll(self, payload):
+                calls.append(("poll", payload))
+                return {"graphUrl": "https://graph.example.invalid/delta"}
+
+            async def handle_trade_mail_graph_page(self, payload):
+                calls.append(("page", payload))
+                return {"queued": []}
+
+            async def handle_trade_mail_delivery(self, delivery):
+                calls.append(("delivery", delivery))
+                return {"accepted": True}
+
+        handler = Handler()
+        capability = mail_invocations.capabilities(handler)
+        self.assertTrue(capability["implemented"])
+        self.assertIn(mail_invocations.POLL_TYPE, capability["types"])
+        self.assertIn(mail_invocations.GRAPH_PAGE_TYPE, capability["types"])
+        self.assertEqual(
+            await mail_invocations.dispatch(
+                handler,
+                mail_invocations.GRAPH_PAGE_TYPE,
+                {"poll": {}, "page": {}},
+            ),
+            {"queued": []},
+        )
+        self.assertEqual(calls[0][0], "page")
+
 
 if __name__ == "__main__":
     unittest.main()

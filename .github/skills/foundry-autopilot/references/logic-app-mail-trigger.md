@@ -1,22 +1,37 @@
 # Logic Apps mail trigger for Foundry-hosted agents
 
 Use this pattern when a mailbox event must invoke a hosted agent without a Teams chat turn.
+For an agent-owned user mailbox, prefer the Graph-managed-identity transport below. Keep the
+Outlook connector route only for an explicitly approved Shared Mailbox migration source.
 
 ## Architecture
 
 ```text
-Shared mailbox
-  -> Office 365 Outlook connector trigger
-  -> Logic Apps HTTP action (Managed Service Identity)
-  -> Foundry Hosted Agent /invocations
-  -> exact queued outbound operations
-  -> Office 365 Outlook shared-mailbox send action
-  -> Hosted Agent delivery callback
+Distribution address -> agent mailbox
+  -> Logic Apps system MI (Graph delta)
+  -> Hosted Agent poll-plan / graph-page Invocations
+  -> Dataverse cursor, mail, attachment File mirror and exact reservation
+  -> Logic Apps system MI (Graph sendMail)
+  -> Hosted Agent accepted / unknown callback
 ```
 
 The agent owns classification, extraction, Dataverse registration, master matching, validation,
 human review and outbound reservation. Logic Apps owns mailbox transport only. Do not duplicate the
 mail parser or business policy in Workflow Definition Language.
+
+The older Shared Mailbox connector route remains a migration fallback:
+
+```text
+Shared mailbox
+  -> Office 365 Outlook connector
+  -> Hosted Agent /invocations
+  -> queued operations
+  -> connector send
+  -> delivery callback
+```
+
+Do not give ordinary Code App users access to either mailbox. Store body, extracted content and
+original attachment in Dataverse so row permissions are the normal viewing path.
 
 ## Invocation contracts
 
@@ -57,6 +72,28 @@ Azure write and refuses to create a workflow when the target is not ready.
 The probe uses a separate random session ID so an operator-authenticated session is never reused by
 the Logic App managed identity. Probe sessions suppress SkillSync, test and evaluation background
 workers and are stopped after the response.
+
+For Graph delta transport, the same handler also implements:
+
+```json
+{
+  "type": "trade_mail_poll",
+  "maxMessages": 5
+}
+```
+
+and:
+
+```json
+{
+  "type": "trade_mail_graph_page",
+  "poll": "<opaque poll plan returned by the agent>",
+  "page": "<Graph delta response>"
+}
+```
+
+The Agent returns a Graph delta URL and commits `nextLink` / `deltaLink` only after all registrations
+on a page succeed. Bootstrap pages advance the cursor without processing historical mail.
 
 ### Outbound
 
@@ -122,6 +159,46 @@ The provisioner emits one expression for both response shapes:
 `require_mail_trigger_contract()` checks this expression before it is included in the approved plan
 hash, so a future direct-reference regression is rejected even on a dry run.
 
+## Direct-agent Graph transport
+
+Use `scripts/provision_mail_poll.py`. It prepares the recurrence workflow Disabled, grants only the
+Foundry Agent Consumer role to its system-assigned identity, and prints the principal ID. Before
+`--enable`:
+
+1. create the Exchange service-principal pointer;
+2. create a mailbox-only management scope;
+3. assign only `Application Mail.Read` and `Application Mail.Send`;
+4. run `Test-ServicePrincipalAuthorization` for the target and one unrelated mailbox;
+5. require InScope=true for the target roles and InScope=false for the unrelated mailbox;
+6. verify the Logic App identity has no broad Entra Graph `Mail.Read`, `Mail.ReadWrite`, or
+   `Mail.Send` application grant;
+7. enable with the approved plan hash, expected principal ID and `--confirm-mail-rbac verified`.
+
+The Foundry hosted-agent token service is not a substitute for the real mailbox endpoint. If an
+Agent Identity or Blueprint token has the wrong audience, no mail roles, or receives `401`, do not
+broaden it. Use the regular Logic App Managed Identity for Graph and keep the Hosted Agent
+responsible for cursor state, decisions and Dataverse.
+
+`$expand=attachments` is valid on the initial Graph delta request. Do not `$select=contentBytes`
+from the base `microsoft.graph.attachment` type; it is a FileAttachment property and the request
+is rejected before mailbox authorization can be tested.
+
+The queued attachment object must be Graph-native:
+
+```json
+{
+  "@odata.type": "#microsoft.graph.fileAttachment",
+  "name": "example.pdf",
+  "contentType": "application/pdf",
+  "contentBytes": "<base64>"
+}
+```
+
+Keep source hash, size and row identity in the separate operation metadata, not in the Graph
+attachment object. Upload a Dataverse File column as `application/octet-stream` with
+`x-ms-file-name`; retain the original MIME type in a metadata column. Download it through
+`.../{fileColumn}/$value`.
+
 ## Outlook connection
 
 Use one Office 365 Outlook API connection and verify:
@@ -146,8 +223,8 @@ ready. Do not call the agent repeatedly and do not interpret the run as a busine
 ## Safety
 
 - Logic Apps is a transport boundary, not an approval boundary.
-- Set the Outlook send action retry policy to `none`; a 504 can follow a successful send.
-- Set the stop variable directly from the Outlook send `Failed` / `TimedOut` branches, before and
+- Set Outlook and Graph send actions to retry `none`; a 504 can follow a successful send.
+- Set the stop variable directly from the send `Failed` / `TimedOut` branches, before and
   independently of the delivery callback. Use sequential concurrency so later sends observe it
   even when the callback itself fails.
 - Set the same stop variable when `Claim_exact_operation` fails or times out. A callback with an
@@ -159,8 +236,9 @@ ready. Do not call the agent repeatedly and do not interpret the run as a busine
   `AppendTo`. Read alone is insufficient for the association even when the master is read-only.
 - Do not put bearer tokens, UPNs, mailbox addresses or tenant IDs in the workflow source.
 - Resolve all values from `.env` before deployment and keep the real values local.
-- Keep the Logic App system-assigned identity on the Foundry project scope with the least role that can
-  invoke the agent.
+- Keep the Logic App system-assigned identity on the Foundry project scope with the least role that
+  can invoke the agent. Mailbox access is a separate Exchange Application RBAC scope: one MI,
+  one mailbox, `Application Mail.Read` + `Application Mail.Send`.
 - Set `MAIL_TRIGGER_ENABLED=true` before publishing a mail-only hosted agent. This enables the
   Foundry `invocations` protocol independently of scheduled tasks.
 
@@ -204,6 +282,19 @@ Read back:
 The provisioner registers and waits for the `Microsoft.Logic` resource provider before its first
 workflow write. The provider is included in the approved plan hash.
 
+Direct-agent Graph transport uses two writes:
+
+```powershell
+python scripts/provision_mail_poll.py --env .env
+python scripts/provision_mail_poll.py --env .env `
+  --prepare --expected-hash <PLAN_HASH>
+# Run Exchange Application RBAC and its in-scope / out-of-scope read-back.
+python scripts/provision_mail_poll.py --env .env `
+  --enable --expected-hash <PLAN_HASH> `
+  --expected-principal-id <LOGIC_APP_PRINCIPAL_ID> `
+  --confirm-mail-rbac verified
+```
+
 The approval hash covers the workflow definition, Logic App name, subscription, resource group,
 location, Outlook API connection, Foundry project scope, allowed invoker roles and agent endpoint.
 A change to any cloud target invalidates the hash. Keep the prepare receipt local: its separately
@@ -227,4 +318,10 @@ MAIL_TRIGGER_MAILBOX_ADDRESS=<shared-mailbox-upn>
 MAIL_TRIGGER_FOLDER_ID=Inbox
 MAIL_TRIGGER_REPLY_TO=<intake-address>
 MAIL_TRIGGER_LOGIC_APP_NAME=<name>
+
+# Direct agent mailbox -> Logic Apps MI Graph transport (preferred)
+MAIL_POLL_LOGIC_APP_NAME=<name>
+MAIL_POLL_AGENT_MAILBOX_UPN=<agent-mailbox-upn>
+MAIL_POLL_AGENT_MAILBOX_OBJECT_ID=<agent-mailbox-object-id>
+MAIL_POLL_REPLY_TO=<intake-address>
 ```
