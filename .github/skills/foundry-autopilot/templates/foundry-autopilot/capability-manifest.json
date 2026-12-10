@@ -30,6 +30,7 @@
     "skill_sync.py",
     "teammate_agent.py",
     "teams_notice.py",
+    "teams_mention_gate.py",
     "test_worker.py",
     "untrusted_content.py",
     "usage.py",

@@ -663,6 +663,7 @@ HOST_PATCH_MARKERS = {
     "turn-handling": "# foundry-autopilot: turn-handling-v1",
     "schedule": "# foundry-autopilot: schedule-v1",
     "silent-email": "# foundry-autopilot: silent-email-v1",
+    "mention-gate": "# foundry-autopilot: mention-gate-v1",
 }
 
 
@@ -695,6 +696,7 @@ def validate_host_patches(path: Path) -> bool:
         "has_files",
         "register_schedule_routes",
         "help_handler",
+        "should_handle_teams_message",
     }
     required_fragments = (
         "TEAMMATE_WELCOME_MESSAGE",
@@ -798,6 +800,41 @@ def patch_welcome(path: Path) -> bool:
     path.write_text(
         with_host_marker(patched, marker), encoding="utf-8", newline="\n"
     )
+    return True
+
+
+def patch_mention_gate(path: Path) -> bool:
+    """Make every Teams message entry point ignore unmentioned group/channel traffic."""
+    if not path.is_file():
+        return False
+    content = path.read_text(encoding="utf-8")
+    marker = HOST_PATCH_MARKERS["mention-gate"]
+    if marker in content:
+        return "from .teams_mention_gate import should_handle_teams_message" in content
+    anchors = (
+        "from .agent_interface import AgentInterface, check_agent_inheritance\n",
+        "        async def help_handler(context: TurnContext, _: TurnState) -> None:\n",
+        "        async def on_message(context: TurnContext, _: TurnState) -> None:\n",
+        '            if action == "add":\n',
+    )
+    if any(content.count(anchor) != 1 for anchor in anchors):
+        return False
+    content = content.replace(
+        anchors[0], anchors[0] + "from .teams_mention_gate import should_handle_teams_message\n", 1,
+    )
+    content = content.replace(
+        anchors[1], anchors[1] + "            if not should_handle_teams_message(context.activity):\n"
+        "                return\n", 1,
+    )
+    content = content.replace(
+        anchors[2], anchors[2] + "            if not should_handle_teams_message(context.activity):\n"
+        "                return\n", 1,
+    )
+    content = content.replace(
+        anchors[3], '            if action == "add" and not should_handle_teams_message(context.activity):\n'
+        "                return\n" + anchors[3], 1,
+    )
+    path.write_text(with_host_marker(content, marker), encoding="utf-8", newline="\n")
     return True
 
 
@@ -1297,6 +1334,8 @@ def scaffold_foundry_autopilot(
         )
     if not patch_welcome(package_dir / "host_agent_server.py"):
         raise ValueError("The upstream hire and /help greeting handlers changed; update their patch before deployment.")
+    if not patch_mention_gate(package_dir / "host_agent_server.py"):
+        raise ValueError("The Teams message handlers changed; the group mention gate could not be installed.")
     if not patch_work_iq_context(package_dir / "host_agent_server.py"):
         raise ValueError("The legacy Work IQ caller-context patch could not be safely removed.")
     if not patch_turn_handling(package_dir / "host_agent_server.py"):

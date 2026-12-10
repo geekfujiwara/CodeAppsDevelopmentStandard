@@ -78,6 +78,7 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
     (package_dir / "host_agent_server.py").write_text(
         "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
         + """
+from .teams_mention_gate import should_handle_teams_message
 TEAMMATE_WELCOME_MESSAGE = ""
 async def acknowledge(message, context):
     return "ack"
@@ -87,6 +88,8 @@ async def help_handler(context, state):
 
 async def process(user_message, context, req, self):
     ack = await acknowledge(user_message, context) if acknowledge else None
+    if not should_handle_teams_message(context.activity):
+        return
     await help_handler(context, _)
     if not has_files(context.activity):
         return
@@ -507,6 +510,7 @@ class ExistingAuditTests(unittest.TestCase):
                 )),
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),
@@ -552,6 +556,7 @@ class ExistingAuditTests(unittest.TestCase):
             with (
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),
@@ -610,6 +615,7 @@ class ExistingAuditTests(unittest.TestCase):
                 )),
                 patch.object(scaffold, "patch_acknowledgement", return_value=True),
                 patch.object(scaffold, "patch_welcome", return_value=True),
+                patch.object(scaffold, "patch_mention_gate", return_value=True),
                 patch.object(scaffold, "patch_work_iq_context", return_value=True),
                 patch.object(scaffold, "patch_turn_handling", return_value=True),
                 patch.object(scaffold, "patch_schedule_routes", return_value=True),
