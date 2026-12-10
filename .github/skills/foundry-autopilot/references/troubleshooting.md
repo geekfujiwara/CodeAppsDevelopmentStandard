@@ -3069,3 +3069,13 @@ File列へ元のMIMEを`Content-Type`に入れると、Dataverse Web APIが`415 
 Code Apps connectorのFile/Image operationを使う場合も、base64 / `$content`をCSP安全な`data:`
 URLへ正規化し、不正なbase64はUI linkを作る前に拒否する。PDFは既定CSPでframeを広げず、
 download linkへする。
+
+## 138. 会議の単発タイマーを作成できない、または OAuth コールバックを取得できない
+
+Consumption の Request で `EnableSchemaValidation` を有効にすると、入力スキーマの `pattern` は
+`TriggerInputSchemaNotSupported` で拒否される。ARM デプロイ全体の validate が成功しても、
+Logic Apps プロバイダー固有の検証とは別。`listCallbackUrl` が返す `api-version` も固定値と仮定しない。
+
+**恒久対策済み**: `provision_meeting_deadline.py` は作成の前に Microsoft.Logic の validate を実行する。
+Request では長さを検査し、ランタイムはキー・トークンの文字種と保存済み単回トークンを照合する。
+読み戻しは返されたサポート対象の `api-version` のみを保持し、SAS 付与や既存定期タイマーへの切り替えは行わない。

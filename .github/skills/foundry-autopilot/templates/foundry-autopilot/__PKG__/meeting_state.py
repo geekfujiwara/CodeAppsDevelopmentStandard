@@ -8,15 +8,16 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from .schedules import Conflict, OP_SESSION, StateStoreRows
+import httpx
+
+from .schedules import Conflict, FOUNDRY_SCOPE, OP_SESSION, StateStoreRows
 
 STATE_TYPE = "meeting_state"
 RUN_EVENT = "meeting_deadline"
-HEARTBEAT = "timer-heartbeat"
+WAKE_TYPE = "meeting_wake"
 
 
 def enabled() -> bool:
@@ -48,6 +49,35 @@ def bucket_key(owner: str, chat: str) -> str:
     return hashlib.sha256(f"{owner}:{chat}".encode()).hexdigest()
 
 
+def valid_deadline_url(value: str) -> bool:
+    url = urlsplit(value)
+    return bool(
+        url.scheme == "https"
+        and re.fullmatch(r"[a-z0-9.-]+\.logic\.azure\.com(?::443)?", url.netloc)
+        and re.fullmatch(r"/workflows/[0-9a-f]{32}/triggers/On_approved_meeting/paths/invoke/?", url.path)
+        and url.query in {"api-version=2016-06-01", "api-version=2016-10-01"}
+        and not url.fragment
+    )
+
+
+class MeetingDeadline:
+    def __init__(self, credential) -> None:
+        self.credential = credential
+        self.url = os.getenv("MEETING_DEADLINE_URL", "")
+        if not valid_deadline_url(self.url):
+            raise ValueError("A verified OAuth-only Logic Apps deadline URL is required.")
+
+    async def register(self, row: dict) -> None:
+        token = await self.credential.get_token(FOUNDRY_SCOPE)
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            response = await client.post(
+                self.url, headers={"Authorization": f"Bearer {token.token}"},
+                json={"key": row["key"], "token": row["run_token"], "due": row["next_run"].replace("+00:00", "Z")},
+            )
+        if response.status_code != 202:
+            raise RuntimeError(f"The one-shot deadline did not acknowledge registration (HTTP {response.status_code}).")
+
+
 def signature(key: bytes, body: dict[str, Any]) -> str:
     encoded = json.dumps(body, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
     return hmac.digest(key, encoded, "sha256").hex()
@@ -61,12 +91,6 @@ class MeetingState:
     async def close(self) -> None:
         await self.rows.close()
 
-    async def due(self) -> list[dict]:
-        now = datetime.now(timezone.utc).isoformat()
-        rows = await self.rows.query(due_before=now)
-        await self.rows.put(HEARTBEAT, {"seen": now})
-        return [row for row, _ in rows if row["stage"] == "waiting"]
-
     async def serve(self, body: dict) -> tuple[dict, int]:
         payload = body.get("payload")
         proof = body.get("proof")
@@ -77,14 +101,14 @@ class MeetingState:
                 or not hmac.compare_digest(signature(self.key, payload), proof)):
             return {"error": "meeting state request was not authorized"}, 403
         bucket = payload.get("bucket")
-        if bucket != HEARTBEAT and (not isinstance(bucket, str) or not re.fullmatch(r"[0-9a-f]{64}", bucket)):
+        if not isinstance(bucket, str) or not re.fullmatch(r"[0-9a-f]{64}", bucket):
             return {"error": "invalid meeting state key"}, 400
-        if payload["op"] == "read":
+        if payload.get("op") == "read":
             found = await self.rows.get(bucket)
             if found is not None and not found[1]:
                 raise RuntimeError("Meeting state storage did not provide a concurrency token.")
             return {"row": found}, 200
-        if payload["op"] != "save" or bucket == HEARTBEAT:
+        if payload.get("op") != "save" or not isinstance(payload.get("value"), dict):
             return {"error": "unsupported meeting state operation"}, 400
         value, etag = payload["value"], payload.get("etag")
         try:

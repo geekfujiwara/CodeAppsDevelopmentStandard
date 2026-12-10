@@ -382,7 +382,8 @@ class TeammateAgent(AgentInterface):
             key = await meeting_state.load_signing_key(self._credential)
             self.meeting_state = meeting_state.MeetingState(self._credential, key)
             self.meeting_coordinator = MeetingCoordinator(
-                meeting_state.RemoteMeetingState(self.schedule_client, key), mirror=self._turn_mirror,
+                meeting_state.RemoteMeetingState(self.schedule_client, key),
+                deadline=meeting_state.MeetingDeadline(self._credential), mirror=self._turn_mirror,
             )
         logger.info("Agent initialized (schedules=%s, email=%s)", bool(self.schedule_book), email_enabled())
 

@@ -2,12 +2,14 @@ import asyncio
 import copy
 import importlib
 import os
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 import httpx
@@ -31,7 +33,7 @@ MAILS = ["owner@example.com", "person@example.com"]
 
 class CompareAndSet:
     def __init__(self):
-        self.data = {state_module.HEARTBEAT: ({"seen": NOW.isoformat()}, "1")}
+        self.data = {}
 
     async def read(self, key):
         return copy.deepcopy(self.data.get(key))
@@ -66,17 +68,121 @@ class MeetingStateBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MeetingTimerTests(unittest.TestCase):
-    def test_preflight_validates_the_live_timer_not_only_the_requested_setting(self):
+    def test_workflow_uses_a_single_authenticated_request_and_original_deadline(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
-        from provision_schedule_trigger import meeting_timer_errors, workflow_body
+        from provision_meeting_deadline import OWNER as MANAGED_BY, TRIGGER, confirm_workflow, workflow_body
+
+        with patch.dict(os.environ, {"FOUNDRY_PROJECT_ENDPOINT": "https://example.com/api/projects/test",
+                                     "AZURE_TENANT_ID": TENANT, "AGENT_NAME": "test-agent"}):
+            expected = workflow_body(AGENT, location="westus3")
+        live = copy.deepcopy(expected)
+        live["identity"]["principalId"] = PARTICIPANT
+        props = live["properties"]
+        self.assertEqual(list(props["definition"]["triggers"]), [TRIGGER])
+        self.assertEqual(props["definition"]["triggers"][TRIGGER]["type"], "Request")
+        self.assertEqual(props["definition"]["actions"]["Wait_until_due"]["inputs"]["until"]["timestamp"],
+                         "@triggerBody()?['due']")
+        self.assertEqual(live["tags"]["managed-by"], MANAGED_BY)
+        confirm_workflow(live, expected)
+        props["accessControl"]["triggers"]["sasAuthenticationPolicy"]["state"] = "Enabled"
+        with self.assertRaisesRegex(ValueError, "OAuth-only"):
+            confirm_workflow(live, expected)
+
+    def test_consumption_callback_uses_the_returned_api_version_without_sas(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from provision_meeting_deadline import TRIGGER, callback_url
+
+        base = f"https://prod-00.westus.logic.azure.com/workflows/{'a' * 32}/triggers/{TRIGGER}/paths/invoke"
+        queries = {"api-version": "2016-06-01"}
+        endpoint = callback_url({"basePath": base, "queries": queries})
+        self.assertEqual(endpoint, f"{base}?api-version=2016-06-01")
+        self.assertTrue(state_module.valid_deadline_url(endpoint))
+        self.assertFalse(state_module.valid_deadline_url(f"{endpoint}&sig=test"))
+        with self.assertRaisesRegex(ValueError, "unexpected callback endpoint"):
+            callback_url({"basePath": base, "queries": {**queries, "sig": "test"}})
+
+    def test_regular_schedule_is_unchanged(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from provision_schedule_trigger import workflow_body
 
         with patch.dict(os.environ, {"FOUNDRY_PROJECT_ENDPOINT": "https://example.com/api/projects/test"}):
-            timer = workflow_body("eastus", 1, "test-agent")
-            timer["properties"]["definition"]["triggers"]["Every_tick"]["recurrence"]["timeZone"] = "UTC"
-            self.assertEqual(meeting_timer_errors(timer, "test-agent"), [])
-            self.assertTrue(meeting_timer_errors(timer, "another-agent"))
-            self.assertTrue(meeting_timer_errors(workflow_body("eastus", 15, "test-agent"), "test-agent"))
+            timer = workflow_body("eastus", 15, "test-agent")
+            self.assertEqual(timer["properties"]["definition"]["triggers"]["Every_tick"]["recurrence"]["interval"], 15)
+
+    def test_scaffolded_provisioner_finds_the_shared_skill_from_an_independent_project(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from scaffold_ai_teammate import build_plan, copy_first_stage
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            (target / "regression").mkdir()
+            decisions = {"agentName": "test-agent", "displayName": "Test Agent", "preset": "full"}
+            copy_first_stage(ROOT, build_plan(decisions, target), decisions)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in {"FOUNDRY_AUTOPILOT_SKILL_ROOT", "PYTHONPATH"}}
+            result = subprocess.run(
+                [sys.executable, str(target / "scripts" / "provision_meeting_deadline.py"),
+                 "--agent-principal", AGENT],
+                cwd=target, env=env, capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Plan only:", result.stdout)
+
+
+class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_accepted_response_confirms_registration(self):
+        endpoint = (f"https://prod-00.westus.logic.azure.com/workflows/{'a' * 32}"
+                    "/triggers/On_approved_meeting/paths/invoke?api-version=2016-06-01")
+        credential = types.SimpleNamespace(get_token=AsyncMock(return_value=types.SimpleNamespace(token="mi-token")))
+        post = AsyncMock(side_effect=[httpx.Response(202), httpx.Response(403)])
+        client = AsyncMock()
+        client.__aenter__.return_value = types.SimpleNamespace(post=post)
+        with patch.dict(os.environ, {"MEETING_DEADLINE_URL": endpoint}), \
+                patch.object(state_module.httpx, "AsyncClient", return_value=client):
+            registration = state_module.MeetingDeadline(credential)
+            row = {"key": "a" * 64, "run_token": "x" * 32, "next_run": NOW.isoformat(), "subject": "private"}
+            await registration.register(row)
+            post.assert_awaited_once_with(
+                endpoint, headers={"Authorization": "Bearer mi-token"},
+                json={"key": row["key"], "token": row["run_token"], "due": "2026-12-11T00:00:00Z"},
+            )
+            with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+                await registration.register(row)
+
+    async def test_invocations_dispatch_only_the_redeemable_meeting(self):
+        host_module = importlib.import_module(f"{PACKAGE.__name__}.schedule_host")
+        key, token = "a" * 64, "x" * 32
+        row = {"key": key, "run_token": token}
+        pending = AsyncMock(side_effect=[None, (row, "etag")])
+        coordinator = types.SimpleNamespace(pending_deadline=pending)
+        host = types.SimpleNamespace(
+            agent_instance=types.SimpleNamespace(meeting_coordinator=coordinator),
+            agent_app=types.SimpleNamespace(activity=Mock(return_value=lambda handler: handler)),
+            auth_handler_name=None,
+        )
+        app = types.SimpleNamespace(router=types.SimpleNamespace(add_post=Mock()))
+        host_module.register_schedule_routes(app, host)
+        _, invocations = app.router.add_post.call_args.args
+        request = types.SimpleNamespace(json=AsyncMock(side_effect=[
+            {"type": state_module.WAKE_TYPE, "key": key, "token": "y" * 32},
+            {"type": state_module.WAKE_TYPE, "key": key, "token": token},
+        ]))
+        with patch.object(host_module, "OP_IDLE_SECONDS", 0), \
+                patch.object(host_module, "stop_own_session", new_callable=AsyncMock), \
+                patch.object(host_module, "post_run_event", new_callable=AsyncMock) as send:
+            self.assertEqual((await invocations(request)).status, 409)
+            send.assert_not_awaited()
+            self.assertEqual((await invocations(request)).status, 200)
+            pending.assert_awaited_with(key, token)
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.args[0], {**row, "id": key})
+            self.assertEqual(send.await_args.kwargs, {"event": state_module.RUN_EVENT})
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
 
 
 def activity(text, message_id):
@@ -97,7 +203,8 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
                                   "FOUNDRY_AGENT_VERSION": "test-version"}).start()
         self.state = CompareAndSet()
         self.mirror = types.SimpleNamespace(record=AsyncMock())
-        self.meeting = meeting.MeetingCoordinator(self.state, mirror=self.mirror)
+        self.deadline = types.SimpleNamespace(register=AsyncMock())
+        self.meeting = meeting.MeetingCoordinator(self.state, deadline=self.deadline, mirror=self.mirror)
         self.key = state_module.bucket_key(OWNER, CHAT)
         self.owner = types.SimpleNamespace(id=OWNER, email=MAILS[0])
         self.posted = []
@@ -196,6 +303,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn(row["id"], proposal)
         self.assertEqual(len(row["slots"]), 3)
         self.assertEqual(self.posted, [])
+        self.deadline.register.assert_not_awaited()
         wrong = await self.meeting.on_message(
             self.graph, activity("直接 wrong さんに確認して。", "wrong"), self.owner,
         )
@@ -207,6 +315,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(len(self.posted), 1)
         waiting, _ = await self.state.read(self.key)
+        self.deadline.register.assert_awaited_once_with(waiting)
         self.assertEqual(graph_module.moment(waiting["next_run"]) - NOW, timedelta(minutes=3))
         return waiting
 
@@ -217,8 +326,11 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         row = await self.propose_and_probe(material=True)
         self.assertEqual(self.files, [b"synthetic-image"])
         self.clock += timedelta(minutes=2, seconds=59)
+        self.assertIsNone(await self.meeting.pending_deadline(self.key, row["run_token"]))
         self.assertIsNone(await self.claim(row))
         self.clock += timedelta(seconds=1)
+        self.assertIsNone(await self.meeting.pending_deadline(self.key, "x" * 32))
+        self.assertEqual((await self.meeting.pending_deadline(self.key, row["run_token"]))[0], row)
         claimed = await asyncio.gather(self.claim(row), self.claim(row))
         self.assertEqual(sum(value is not None for value in claimed), 1)
         stage, detail, event_id = await self.meeting.complete(self.graph, row)

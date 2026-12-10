@@ -46,6 +46,7 @@
     "run_first_stage.py",
     "test_first_stage.py",
     "test_meeting_coordination_live.py",
+    "provision_meeting_deadline.py",
     "audit_existing_autopilot.py",
     "application_insights_incidents.py",
     "deploy_evaluation_agent.py",

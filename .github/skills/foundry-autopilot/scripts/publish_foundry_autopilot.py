@@ -455,26 +455,33 @@ def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
 
 
-def check_meeting_timer(arm) -> None:
+def check_meeting_deadline(arm) -> None:
     if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() != "true":
         return
-    import provision_schedule_trigger as timer
+    import provision_meeting_deadline as deadline
 
     secret_uri = os.environ.get("MEETING_STATE_SECRET_URI", "")
-    if not schedules_enabled() or os.environ.get("SCHEDULE_TICK_MINUTES") != "1":
-        raise PreflightError("会議調整には SCHEDULE_ENABLED=true と SCHEDULE_TICK_MINUTES=1 が必要です。")
+    if not schedules_enabled():
+        raise PreflightError("会議調整には SCHEDULE_ENABLED=true（Invocations）が必要です。")
     if not re.fullmatch(r"https://[a-z0-9-]+\.vault\.azure\.net/secrets/[a-zA-Z0-9-]+/[0-9a-f]{32}", secret_uri):
         raise PreflightError("MEETING_STATE_SECRET_URI にバージョン付きの Key Vault secret URI を指定してください。")
     if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
         raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
-    agent_name = require("AGENT_NAME")
-    name = os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{agent_name}-schedule"
-    response = arm.get(f"https://management.azure.com{timer.workflow_path(name)}", timeout=60)
-    if response.status_code == 404:
-        raise PreflightError("会議調整に必要な Logic App が存在しません。先にタイマーを作成してください。")
-    response.raise_for_status()
-    if errors := timer.meeting_timer_errors(response.json(), agent_name):
-        raise PreflightError(errors[0])
+    base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
+    name = require("AGENT_NAME")
+    api_version = os.getenv("FOUNDRY_API_VERSION") or "2025-11-15-preview"
+    version = latest_version_number(base, name, api_version)
+    if version is None:
+        raise PreflightError("会議調整は採用・本人確認済みの Autopilot にのみ有効化できます。")
+    current = foundry_request("GET", f"{base}/agents/{name}/versions/{version}?api-version={api_version}")
+    principal = (current.get("instance_identity") or {}).get("principal_id")
+    if (current.get("status") != "active" or current.get("digital_worker_type") != "m365"
+            or not (current.get("blueprint") or {}).get("client_id") or not principal):
+        raise PreflightError("現在の Autopilot インスタンスのマネージド ID を確認できません。")
+    workflow, expected_url = deadline.read_workflow(arm, principal)
+    if os.getenv("MEETING_DEADLINE_URL") != expected_url:
+        raise PreflightError("MEETING_DEADLINE_URL が Azure の OAuth 専用コールバックと一致しません。")
+    deadline.require_invoker_role(arm, workflow["identity"]["principalId"])
 
 
 def mail_invocations_enabled() -> bool:
@@ -536,7 +543,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
-        "MEETING_COORDINATION_ENABLED", "MEETING_STATE_SECRET_URI",
+        "MEETING_COORDINATION_ENABLED", "MEETING_STATE_SECRET_URI", "MEETING_DEADLINE_URL",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -1234,7 +1241,7 @@ def main() -> int:
         assert_autopilot_version_body(version_body)
         if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() == "true":
             with authentication().get_session(ARM_SCOPE) as arm:
-                check_meeting_timer(arm)
+                check_meeting_deadline(arm)
         app_version = os.environ.get("TEAMS_APP_VERSION", "1.0.0")
         if args.bump_version:
             app_version = bump_patch(app_version)

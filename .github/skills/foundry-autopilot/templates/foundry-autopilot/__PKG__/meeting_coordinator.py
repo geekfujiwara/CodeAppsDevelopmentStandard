@@ -18,7 +18,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import AwareDatetime, BaseModel, Field
 
 from .meeting_graph import INTERVAL, MeetingGraph, moment
-from .meeting_state import HEARTBEAT, bucket_key
+from .meeting_state import bucket_key
 from .teams_notice import resolve_requester
 from .work_iq_tools import GRAPH_SCOPE, WORK_IQ_SCOPE, search_internal_people
 
@@ -119,8 +119,9 @@ class PrepareMeeting(BaseModel):
 
 
 class MeetingCoordinator:
-    def __init__(self, state, *, mirror=None) -> None:
+    def __init__(self, state, *, deadline, mirror=None) -> None:
         self.state = state
+        self.deadline = deadline
         self.mirror = mirror
 
     async def record(self, row: dict, stage: str, *, scheduled: bool = False) -> None:
@@ -190,11 +191,6 @@ class MeetingCoordinator:
         return define_tool(TOOL, description=TOOL_DESCRIPTION, handler=handler,
                            params_type=PrepareMeeting, skip_permission=True)
 
-    async def require_timer(self) -> None:
-        heartbeat = await self.state.read(HEARTBEAT)
-        if not (heartbeat and timedelta() <= iso_now() - moment(heartbeat[0]["seen"]) <= GRACE):
-            raise ValueError("The minute timer did not report a recent successful tick.")
-
     async def approve(self, graph: MeetingGraph, key: str, row: dict, etag: str,
                       text: str, activity_id: str) -> str | None:
         fallback = approval(text, row)
@@ -205,7 +201,6 @@ class MeetingCoordinator:
             return f"{row['id']} は期限切れか処理済みです。重複送信はしていません。"
         if fallback > len(row["slots"]):
             return f"{row['id']} にその候補番号はありません。まだ送信していません。"
-        await self.require_timer()
         if all(moment(start) <= iso_now() + WAIT + GRACE for start, _ in row["slots"]):
             return f"{row['id']} の候補は直前すぎるため、打診は送信していません。"
         if fallback and moment(row["slots"][fallback - 1][0]) <= iso_now() + WAIT + GRACE:
@@ -238,6 +233,12 @@ class MeetingCoordinator:
         except FAILURES as error:
             audit(row, "probe-or-registration", type(error).__name__)
             return f"{row['id']} の打診または期限登録を確認できませんでした。招待せず、自動再送もしません。"
+        try:
+            await self.deadline.register(waiting)
+        except FAILURES as error:
+            audit(row, "deadline-registration-failed", type(error).__name__)
+            return (f"{row['id']} の打診は送信しましたが、期限の起動は確認できませんでした。"
+                    "登録の成否が不明なため、自動再送せず、招待の結果を確認してください。")
         await self.record(row, "deadline-registered")
         return (
             f"{row['id']} の打診を Teams で送信しました。送信確認から3分後に返信を確認します。"
@@ -271,7 +272,6 @@ class MeetingCoordinator:
                 and found[0]["agent"] == graph.agent and iso_now() <= moment(found[0]["expires"])):
             return ""
         row, etag = found
-        await self.require_timer()
         await graph.verify_chat(activity.conversation.id, requester.id)
         return await self.resolve_proposal(graph, graph_token, row, etag, query)
 
@@ -312,7 +312,6 @@ class MeetingCoordinator:
             return "今回の依頼で生成した会議用画像を取得できませんでした。資料なしで打診・招待はしません。"
         if len(images) > 3:
             raise ValueError("At most three generated meeting images can be carried forward.")
-        await self.require_timer()
         await graph.verify_chat(chat, requester.id)
         start, end = params.start.astimezone(timezone.utc), params.end.astimezone(timezone.utc)
         zone_info = ZoneInfo(zone)
@@ -395,7 +394,7 @@ class MeetingCoordinator:
         await self.record(row, "proposed")
         return offer(row)
 
-    async def claim(self, key: str, token: str, chat: str, agent: str) -> dict | None:
+    async def pending_deadline(self, key: str, token: str) -> tuple[dict, str] | None:
         if not re.fullmatch(r"[0-9a-f]{64}", key) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
             return None
         found = await self.state.read(key)
@@ -403,8 +402,16 @@ class MeetingCoordinator:
             return None
         row, etag = found
         if (row["stage"] != "waiting" or not secrets.compare_digest(row["run_token"], token)
-                or row["agent"] != agent or row["reference"]["conversation"]["id"] != chat
                 or iso_now() < moment(row["next_run"])):
+            return None
+        return row, etag
+
+    async def claim(self, key: str, token: str, chat: str, agent: str) -> dict | None:
+        found = await self.pending_deadline(key, token)
+        if not found:
+            return None
+        row, etag = found
+        if row["agent"] != agent or row["reference"]["conversation"]["id"] != chat:
             return None
         claimed = {**row, "stage": "booking", "next_run": None}
         return row if await self.state.save(key, claimed, etag) else None
@@ -434,6 +441,8 @@ class MeetingCoordinator:
         if (await graph.replies(row) != replies or start <= iso_now()
                 or set(await graph.free(row["addresses"], start, end)) != {"0"}):
             return "conditions-changed", "相手からの返信または時刻の条件が変わったため、招待していません。", ""
+        if iso_now() > moment(row["next_run"]) + GRACE:
+            return "timer-late", "期限後の実行が遅れたため、自動招待していません。", ""
         event_id = await graph.invite(row, start, end, links)
         return "invite-verified", (
             f"候補{choice}で、依頼者と相手の2名への会議招待を作成し、予定表から読み戻しました。"
