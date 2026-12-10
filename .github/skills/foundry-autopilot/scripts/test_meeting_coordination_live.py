@@ -79,7 +79,6 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     agent_address = test.env["AGENT_UPN"].casefold()
     owner_address = test.env["AGENT_OWNER_UPN"].casefold()
     subject = f"Synthetic meeting {uuid.uuid4().hex[:12]}"
-    owner_messages = f"{GRAPH}/chats/{quote(test.chat, safe='')}/messages"
 
     def messages(session, url, after):
         return [
@@ -97,13 +96,16 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
             "$filter": "chatType eq 'oneOnOne'", "$expand": "members", "$top": 25,
         })
 
+    participant_chats()  # Check the peer's delegated Chat.Read before any Teams writes.
+    require(not calendar_events(test.graph) and not calendar_events(peer),
+            "A test event already matches the synthetic subject.")
+    test.connect(require_skills=False)
+    owner_messages = f"{GRAPH}/chats/{quote(test.chat, safe='')}/messages"
+
     def send(text):
         return test.request(test.graph, "POST", owner_messages,
                             json={"body": {"contentType": "text", "content": text}})
 
-    participant_chats()  # Check the peer's delegated Chat.Read before any Teams writes.
-    require(not calendar_events(test.graph) and not calendar_events(peer),
-            "A test event already matches the synthetic subject.")
     print(f"Synthetic fixture subject={subject}", flush=True)
     since = datetime.now(timezone.utc)
     sent = send(
@@ -266,7 +268,6 @@ def main() -> int:
                     and identity not in {env["AGENTIC_USER_ID"], env["AGENT_OWNER_ID"]}
                     and address == peer_config["MEETING_E2E_PARTICIPANT_EMAIL"].casefold(),
                     "The signed-in participant is not the separately approved internal test account.")
-            test.connect(require_skills=False)
             print(json.dumps(run(test, peer, identity, participant["displayName"], address, version)))
     except (RequestException, KeyError, ValueError, TimeoutError) as error:
         response = error.response if isinstance(error, RequestException) else None

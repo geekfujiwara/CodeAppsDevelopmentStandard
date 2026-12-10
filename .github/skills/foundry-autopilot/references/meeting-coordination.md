@@ -12,7 +12,7 @@ Scaffold は専用ランタイム、会議スキル、実 Teams 受入スクリ�
 python scripts/test_meeting_coordination_live.py --target . --participant-env <local-env-file> --confirm-test-participants --execute
 ```
 
-参加者のローカル設定ファイルには本人だけに付与した別の `TEAMS_E2E_GRAPH_CLIENT_ID`、`MEETING_E2E_PARTICIPANT_ID`、`MEETING_E2E_PARTICIPANT_EMAIL` を指定する。認証は両者が共通認証ヘルパーで済ませた別キャッシュを使う。検証前に、テスト件名の招待を Mol 名義で取り消し、専用 OneDrive ファイルとテスト投稿を削除できる担当者・手段を確認する。試験用の件名以外には触らない。
+参加者のローカル設定ファイルには本人だけに付与した別の `TEAMS_E2E_GRAPH_CLIENT_ID`、`MEETING_E2E_PARTICIPANT_ID`、`MEETING_E2E_PARTICIPANT_EMAIL` を指定する。参加者の委任スコープは `User.Read`、`Chat.Read`、`Calendars.Read`（招待本文を読むため `Calendars.ReadBasic` では不足）、`Files.ReadWrite`（[Graph の共有項目取得](https://learn.microsoft.com/graph/api/shares-get) の要件）。認証は両者が共通認証ヘルパーで済ませた別キャッシュを使う。検証前に、テスト件名の招待をエージェント名義で取り消し、専用 OneDrive ファイルとテスト投稿を削除できる担当者・手段を確認する。試験用の件名以外には触らない。
 
 実テストでは参加者側の Teams の送信者と送信時刻、Outlook の招待作成が送信後180〜300秒にあること、双方への招待、双方が同じ画像を読めること、Application Insights と Hub の依頼ID・ランタイムを照合する。終了コード2は未計測。合成テストだけを実テナントの合格としない。
 
