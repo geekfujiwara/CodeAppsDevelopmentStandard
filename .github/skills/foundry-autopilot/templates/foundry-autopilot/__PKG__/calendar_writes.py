@@ -120,30 +120,30 @@ async def work_iq_payload(
                 identity = await session.call_tool("fetch", {"entityUrls": ["/me?$select=id"]})
                 identity_payload = identity.structured_content or {}
                 rows = identity_payload.get("results") if isinstance(identity_payload, dict) else None
-                if (
-                    identity.is_error
-                    or not isinstance(rows, list)
-                    or len(rows) != 1
-                    or rows[0].get("statusCode") != 200
-                    or (rows[0].get("data") or {}).get("id") != agent
-                ):
-                    raise CalendarWriteBlocked(
-                        "workiq-agent-identity", "Work IQ did not verify the hired agent identity."
-                    )
-                result = await session.call_tool(tool, arguments)
-                payload = result.structured_content
-                if result.is_error or not isinstance(payload, dict):
-                    raise CalendarWriteBlocked(
-                        "workiq-policy-denied", "Work IQ did not authorize the approved calendar write."
-                    )
-                status = payload.get("statusCode")
-                if isinstance(status, int) and status >= 400:
-                    if status in {401, 403}:
-                        code = f"workiq-http-{status}"
-                    else:
-                        code = "workiq-invalid-result"
-                    raise CalendarWriteBlocked(code, "Work IQ did not complete the approved calendar write.")
-                return payload
+                verified = (
+                    not identity.is_error and isinstance(rows, list) and len(rows) == 1
+                    and isinstance(rows[0], dict) and rows[0].get("statusCode") == 200
+                    and isinstance(rows[0].get("data"), dict) and rows[0]["data"].get("id") == agent
+                )
+                result = await session.call_tool(tool, arguments) if verified else None
+    if result is None:
+        raise CalendarWriteBlocked("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+    payload = result.structured_content
+    status = payload.get("statusCode") if isinstance(payload, dict) else None
+    if type(status) is int and status >= 400:
+        raise CalendarWriteBlocked(f"workiq-http-{status}", "Work IQ reported a downstream failure.")
+    if result.is_error:
+        denied = any(
+            getattr(item, "text", "").strip().casefold() == "path is not in the policy allowlist."
+            for item in result.content
+        )
+        raise CalendarWriteBlocked(
+            "workiq-policy-denied" if denied else "workiq-tool-error",
+            "Work IQ rejected the operation or returned an unverified outcome.",
+        )
+    if not isinstance(payload, dict):
+        raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ returned no structured result.")
+    return payload
 
 
 async def create_with_graph(

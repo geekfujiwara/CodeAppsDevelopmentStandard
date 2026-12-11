@@ -17,6 +17,7 @@ from copilot.tools import ToolResult
 from mcp.shared.exceptions import MCPError
 from pydantic import AwareDatetime, BaseModel, Field
 
+from .calendar_writes import CalendarWriteBlocked
 from .meeting_graph import INTERVAL, MeetingGraph, moment
 from .meeting_state import bucket_key
 from .teams_notice import resolve_requester
@@ -92,6 +93,10 @@ def audit(row: dict, stage: str, outcome: str = "verified") -> None:
                 row["id"], os.getenv("FOUNDRY_AGENT_VERSION", ""), stage, outcome)
 
 
+def meeting_failure_code(error: Exception) -> str:
+    return error.code if isinstance(error, CalendarWriteBlocked) else type(error).__name__
+
+
 def offer(row: dict) -> str:
     zone = ZoneInfo(row["zone"])
     formatted = [
@@ -135,9 +140,18 @@ class MeetingCoordinator:
             )
 
     @staticmethod
-    def graph(client, token: str) -> MeetingGraph:
-        return MeetingGraph(client, token, os.environ["AGENTIC_USER_ID"],
-                            os.environ["CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID"])
+    async def graph(client, graph_token) -> MeetingGraph:
+        token = await graph_token(GRAPH_SCOPE)
+        if not token:
+            raise ValueError("The agent's delegated Graph token is unavailable.")
+        work_iq = await graph_token(WORK_IQ_SCOPE)
+        if not work_iq:
+            raise CalendarWriteBlocked("workiq-consent", "The agent's delegated Work IQ token is unavailable.")
+        return MeetingGraph(
+            client, token, os.environ["AGENTIC_USER_ID"],
+            os.environ["CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID"], work_iq,
+            graph_assist=os.getenv("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true",
+        )
 
     async def followup(self, activity, graph_token) -> str:
         text = activity.text or ""
@@ -153,17 +167,14 @@ class MeetingCoordinator:
             found = await self.state.read(bucket_key(sender, chat))
             if not found or (not supplied and found[0]["stage"] != "needs-participant"):
                 return "このチャットに承認できる候補がありません。送信していません。" if supplied else ""
-            token = await graph_token(GRAPH_SCOPE)
-            if not token:
-                raise ValueError("The agent's delegated Graph token is unavailable.")
             async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
-                graph = self.graph(client, token)
+                graph = await self.graph(client, graph_token)
                 user = await self.requester(graph, activity)
                 if supplied:
                     return await self.on_message(graph, activity, user)
-                return await self.resolve_pending(graph, activity, user, graph_token)
+                return await self.resolve_pending(graph, activity, user)
         except FAILURES as error:
-            logger.warning("Meeting followup stopped: outcome=%s", type(error).__name__)
+            logger.warning("Meeting followup stopped: outcome=%s", meeting_failure_code(error))
             return "会議の確認処理結果を検証できませんでした。自動再送はしません。"
 
     @staticmethod
@@ -176,15 +187,12 @@ class MeetingCoordinator:
     def tool(self, activity, graph_token, images: list, zone: str):
         async def handler(params: PrepareMeeting, _invocation):
             try:
-                token = await graph_token(GRAPH_SCOPE)
-                if not token:
-                    raise ValueError("The agent's delegated Graph token is unavailable.")
                 async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-                    graph = self.graph(client, token)
+                    graph = await self.graph(client, graph_token)
                     user = await self.requester(graph, activity)
-                    return await self.prepare_tool_call(graph, activity, user, graph_token, images, zone, params)
+                    return await self.prepare_tool_call(graph, activity, user, images, zone, params)
             except FAILURES as error:
-                logger.warning("Meeting requester verification failed: outcome=%s", type(error).__name__)
+                logger.warning("Meeting requester verification failed: outcome=%s", meeting_failure_code(error))
                 return ToolResult(text_result_for_llm="本人の委任認証に失敗しました。打診・招待は未実施です。",
                                   result_type="failure", error="meeting-requester")
 
@@ -205,6 +213,8 @@ class MeetingCoordinator:
             return f"{row['id']} の候補は直前すぎるため、打診は送信していません。"
         if fallback and moment(row["slots"][fallback - 1][0]) <= iso_now() + WAIT + GRACE:
             return f"{row['id']} の指定候補は直前すぎるため、打診は送信していません。"
+        if row["graph_assist"] != graph.graph_assist:
+            return f"{row['id']} は実行設定が変わったため、打診は送信していません。候補を取り直してください。"
         await graph.verify_chat(row["reference"]["conversation"]["id"], row["owner_id"])
         claimed = {**row, "stage": "sending", "approval_activity": activity_id}
         if not await self.state.save(key, claimed, etag):
@@ -221,7 +231,7 @@ class MeetingCoordinator:
                      f"都合のよい候補があれば、3分以内に「{row['id']} 1」の形式で返信してください。"
                      "数字は候補番号です。難しい場合はその旨を返信してください。",
             )
-            audit(row, "probe-sent")
+            audit(row, "workiq-probe-sent")
             latest = await self.state.read(key)
             waiting = {
                 **claimed, "stage": "waiting", "fallback": fallback, "target_chat": chat,
@@ -231,7 +241,7 @@ class MeetingCoordinator:
             if not latest or latest[0] != claimed or not await self.state.save(key, waiting, latest[1]):
                 raise RuntimeError("The confirmed probe could not be scheduled.")
         except FAILURES as error:
-            audit(row, "probe-or-registration", type(error).__name__)
+            audit(row, "probe-or-registration", meeting_failure_code(error))
             return f"{row['id']} の打診または期限登録を確認できませんでした。招待せず、自動再送もしません。"
         try:
             await self.deadline.register(waiting)
@@ -264,7 +274,7 @@ class MeetingCoordinator:
             return "会議の識別子がこのチャットの候補と一致しません。送信していません。"
         return ""
 
-    async def resolve_pending(self, graph: MeetingGraph, activity, requester, graph_token) -> str:
+    async def resolve_pending(self, graph: MeetingGraph, activity, requester) -> str:
         key = bucket_key(requester.id, activity.conversation.id)
         found = await self.state.read(key)
         query = (activity.text or "").strip().rstrip("。").removesuffix("です").strip()
@@ -273,25 +283,25 @@ class MeetingCoordinator:
             return ""
         row, etag = found
         await graph.verify_chat(activity.conversation.id, requester.id)
-        return await self.resolve_proposal(graph, graph_token, row, etag, query)
+        return await self.resolve_proposal(graph, row, etag, query)
 
-    async def prepare_tool_call(self, graph: MeetingGraph, activity, requester, graph_token,
+    async def prepare_tool_call(self, graph: MeetingGraph, activity, requester,
                                 images: list, zone: str, params: PrepareMeeting) -> str | ToolResult:
         try:
-            return await self.prepare(graph, activity, requester, graph_token, images, zone, params)
+            return await self.prepare(graph, activity, requester, images, zone, params)
         except BaseExceptionGroup as errors:
             if errors.subgroup(lambda exc: not isinstance(exc, (BaseExceptionGroup, *FAILURES))):
                 raise
             code = "directory-transport"
         except FAILURES as error:
-            code = type(error).__name__
+            code = meeting_failure_code(error)
         logger.warning("Meeting proposal could not be prepared: outcome=%s", code)
         return ToolResult(
             result_type="failure", error=code,
             text_result_for_llm="会議の候補を検証できませんでした。誰にも打診も招待もしていません。",
         )
 
-    async def prepare(self, graph: MeetingGraph, activity, requester, graph_token, images: list,
+    async def prepare(self, graph: MeetingGraph, activity, requester, images: list,
                       zone: str, params: PrepareMeeting) -> str:
         text, chat = activity.text or "", activity.conversation.id
         query = params.person.strip()
@@ -310,6 +320,9 @@ class MeetingCoordinator:
             return f"{found[0]['id']} が処理中です。新たな打診は送信していません。"
         if requires_material(text) and not images:
             return "今回の依頼で生成した会議用画像を取得できませんでした。資料なしで打診・招待はしません。"
+        if images and not graph.graph_assist:
+            logger.warning("Meeting materials blocked: outcome=graph-assist-disabled")
+            return "会議資料の保存・共有に必要な Graph 併用が無効です。資料を外して打診・招待することはしません。"
         if len(images) > 3:
             raise ValueError("At most three generated meeting images can be carried forward.")
         await graph.verify_chat(chat, requester.id)
@@ -324,7 +337,7 @@ class MeetingCoordinator:
         row = {
             "id": request_id, "key": key, "stage": "preparing", "agent": graph.agent,
             "owner_id": requester.id, "owner_email": requester.email, "subject": params.subject.strip(),
-            "online": params.online, "zone": zone, "activity_id": activity.id,
+            "online": params.online, "zone": zone, "activity_id": activity.id, "graph_assist": graph.graph_assist,
             "natural_approval": not bool(found),
             "search_start": start.isoformat(), "search_end": end.isoformat(), "duration": params.duration_minutes // 5,
             "reference": activity.get_conversation_reference().model_dump(mode="json", by_alias=True, exclude_none=True),
@@ -349,14 +362,13 @@ class MeetingCoordinator:
         confirmed = await self.state.read(key)
         if not confirmed or confirmed[0] != pending:
             raise ValueError("The pending meeting draft could not be verified.")
-        return await self.resolve_proposal(graph, graph_token, pending, confirmed[1], query)
+        return await self.resolve_proposal(graph, pending, confirmed[1], query)
 
-    async def resolve_proposal(self, graph, graph_token, row: dict, etag: str, query: str) -> str:
-        token = await graph_token(WORK_IQ_SCOPE)
-        if not token:
-            raise ValueError("Work IQ delegated directory access is unavailable.")
+    async def resolve_proposal(self, graph: MeetingGraph, row: dict, etag: str, query: str) -> str:
+        if row["graph_assist"] != graph.graph_assist:
+            raise ValueError("Meeting execution settings changed since preparation.")
         try:
-                people = await search_internal_people(token, graph.agent, query, 10, require_complete=True)
+            people = await search_internal_people(graph.work_iq_token, graph.agent, query, 10, require_complete=True)
         except BaseExceptionGroup as errors:
             if errors.subgroup(lambda exc: not isinstance(exc, (BaseExceptionGroup, *FAILURES))):
                 raise
@@ -391,6 +403,7 @@ class MeetingCoordinator:
         if not await self.state.save(row["key"], row, etag):
             raise ValueError("The meeting proposal was changed before it could be saved.")
         audit(row, "both-available")
+        audit(row, "graph-free-busy-verified" if graph.graph_assist else "workiq-free-busy-verified")
         await self.record(row, "proposed")
         return offer(row)
 
@@ -419,9 +432,12 @@ class MeetingCoordinator:
     async def complete(self, graph: MeetingGraph, row: dict) -> tuple[str, str, str]:
         if iso_now() > moment(row["next_run"]) + GRACE:
             return "timer-late", "期限後の実行が遅れたため、自動招待していません。", ""
+        if row["graph_assist"] != graph.graph_assist:
+            return "route-changed", "実行設定が変わったため、自動招待していません。", ""
         await graph.verify_chat(row["reference"]["conversation"]["id"], row["owner_id"])
         await graph.verify_chat(row["target_chat"], row["participant"])
         replies = await graph.replies(row)
+        audit(row, "workiq-replies-verified")
         if len(replies) > 1 or None in replies:
             return "reply-needs-review", "相手の返信がありました。候補が確定できないため、自動招待していません。", ""
         choice = next(iter(replies)) if replies else row["fallback"]
@@ -444,8 +460,9 @@ class MeetingCoordinator:
         if iso_now() > moment(row["next_run"]) + GRACE:
             return "timer-late", "期限後の実行が遅れたため、自動招待していません。", ""
         event_id = await graph.invite(row, start, end, links)
+        audit(row, "workiq-invite-verified")
         return "invite-verified", (
-            f"候補{choice}で、依頼者と相手の2名への会議招待を作成し、予定表から読み戻しました。"
+            f"候補{choice}で、依頼者と相手の2名への会議招待を Work IQ で作成・確認しました。"
             + ("相手の出欠は未回答です。" if not replies else "Teams での候補回答と招待への出欠は別です。")
             + (f"参加者限定の資料リンク {len(links)} 件は招待本文にあります。" if links else "")
         ), event_id

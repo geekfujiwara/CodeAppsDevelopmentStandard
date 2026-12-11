@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -47,24 +48,37 @@ class CompareAndSet:
 
 
 class MeetingStateBoundaryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_untrusted_or_expired_state_write_is_rejected_without_storage_access(self):
-        state = state_module.MeetingState(None, bytes(range(32)))
+    async def test_create_and_update_conflicts_use_the_real_sdk_error_types(self):
+        from azure.ai.agentserver.core.storage import FoundryStorageConflictError, FoundryStoragePreconditionError
+
+        with patch.dict(os.environ, {"FOUNDRY_HOSTING_ENVIRONMENT": "hosted"}):
+            state = state_module.MeetingState(None)
         self.addAsyncCleanup(state.close)
         bucket = state_module.bucket_key(OWNER, CHAT)
-        now = int(NOW.timestamp())
-        payload = {"bucket": bucket, "op": "save", "stamp": now, "value": {"stage": "waiting"}}
-        proof = state_module.signature(state.key, payload)
+        waiting, booking = {"stage": "waiting"}, {"stage": "booking"}
+        store = types.SimpleNamespace(
+            create_item=AsyncMock(side_effect=[None, FoundryStorageConflictError("duplicate")]),
+            get_item=AsyncMock(side_effect=[
+                types.SimpleNamespace(value=waiting, etag="v1"),
+                types.SimpleNamespace(value=booking, etag=""),
+            ]),
+            set_item=AsyncMock(side_effect=[None, FoundryStoragePreconditionError("stale")]),
+        )
+        with patch.object(state.rows, "_get", new=AsyncMock(return_value=store)):
+            self.assertTrue(await state.save(bucket, waiting, None))
+            self.assertFalse(await state.save(bucket, waiting, None))
+            row, etag = await state.read(bucket)
+            self.assertEqual(row, waiting)
+            self.assertTrue(await state.save(bucket, booking, etag))
+            self.assertFalse(await state.save(bucket, booking, etag))
+            store.set_item.assert_awaited_with(bucket, booking, if_match="v1")
+            with self.assertRaisesRegex(RuntimeError, "concurrency token"):
+                await state.read(bucket)
 
-        with patch.object(state_module.time, "time", return_value=now), \
-                patch.object(state.rows, "create", new_callable=AsyncMock) as create:
-            tampered = {**payload, "value": {"stage": "booking"}}
-            self.assertEqual((await state.serve({"payload": tampered, "proof": proof}))[1], 403)
-            stale = {**payload, "stamp": now - 121}
-            stale_proof = state_module.signature(state.key, stale)
-            self.assertEqual((await state.serve({"payload": stale, "proof": stale_proof}))[1], 403)
-            create.assert_not_awaited()
-            self.assertEqual(await state.serve({"payload": payload, "proof": proof}), ({"saved": True}, 200))
-            create.assert_awaited_once_with(bucket, {"stage": "waiting"})
+    def test_unhosted_runtime_cannot_use_ephemeral_sdk_storage(self):
+        with patch.dict(os.environ, {"FOUNDRY_HOSTING_ENVIRONMENT": ""}), \
+                self.assertRaisesRegex(RuntimeError, "hosted state storage"):
+            state_module.MeetingState(None)
 
 
 class MeetingTimerTests(unittest.TestCase):
@@ -168,12 +182,15 @@ class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
         host_module.register_schedule_routes(app, host)
         _, invocations = app.router.add_post.call_args.args
         request = types.SimpleNamespace(json=AsyncMock(side_effect=[
+            {"type": "meeting_state", "payload": {"op": "save"}},
             {"type": state_module.WAKE_TYPE, "key": key, "token": "y" * 32},
             {"type": state_module.WAKE_TYPE, "key": key, "token": token},
         ]))
         with patch.object(host_module, "OP_IDLE_SECONDS", 0), \
                 patch.object(host_module, "stop_own_session", new_callable=AsyncMock), \
                 patch.object(host_module, "post_run_event", new_callable=AsyncMock) as send:
+            self.assertEqual((await invocations(request)).status, 400)
+            pending.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 409)
             send.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 200)
@@ -215,13 +232,60 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.conflict = False
         self.invalid_permission = False
         self.sender = AGENT
+        self.next_page = False
+        self.work_iq_calls = []
+        self.invalid_invite = False
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         self.addAsyncCleanup(self.client.aclose)
-        self.graph = graph_module.MeetingGraph(self.client, "delegated-agent-token", AGENT, TENANT)
+        patch.object(graph_module, "work_iq_payload", self.work_iq).start()
+        self.graph = graph_module.MeetingGraph(
+            self.client, "delegated-agent-token", AGENT, TENANT, "work-iq-agent-token", graph_assist=True,
+        )
+
+    async def work_iq(self, token, agent, tool, args):
+        self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
+        path = args["entityUrls"][0] if tool == "fetch" else args.get("parentUrl", args.get("actionUrl"))
+        self.work_iq_calls.append((tool, path))
+        if tool == "create_entity":
+            body = json.loads(args["jsonBody"])
+            if path == "/chats":
+                self.assertEqual({row["user@odata.bind"].split("'")[1] for row in body["members"]}, {AGENT, PARTICIPANT})
+                data = {"id": TARGET}
+            elif path == f"/chats/{TARGET}/messages":
+                self.posted.append(body)
+                data = {"id": "probe", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}}}
+            elif path == "/me/events":
+                self.events.append(body)
+                data = {} if self.invalid_invite else {"id": "event"}
+            else:
+                self.fail(f"unexpected Work IQ create {path}")
+            return {"statusCode": 201, "data": data}
+        if tool == "do_action" and path == "/me/calendar/getSchedule":
+            return {"statusCode": 200, "data": self.schedule(json.loads(args["jsonBody"]))}
+        if tool == "fetch" and path == f"/me/chats/{TARGET}/messages?$orderby=createdDateTime%20desc&$top=10":
+            rows = self.replies + ([] if self.lost_history else [{
+                "id": "probe", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}},
+            }])
+            data = {"value": sorted(rows, key=lambda message: message["createdDateTime"], reverse=True)}
+            if self.next_page:
+                data["@odata.nextLink"] = "https://graph.microsoft.com/example?skiptoken=test"
+        elif tool == "fetch" and path == "/me/events/event":
+            data = {**self.events[-1], "id": "event", "onlineMeeting": {"joinUrl": "https://example.invalid/join"},
+                    "isOrganizer": True, "isCancelled": False}
+        else:
+            self.fail(f"unexpected Work IQ call {tool} {path}")
+        return {"results": [{"data": data, "statusCode": 200}]}
+
+    def schedule(self, body):
+        self.assertEqual(body["schedules"], MAILS)
+        count = int((datetime.fromisoformat(body["endTime"]["dateTime"]) -
+                     datetime.fromisoformat(body["startTime"]["dateTime"])).total_seconds() // 300)
+        views = ["0" * count, ("2" if self.conflict else "0") * count]
+        return {"value": [
+            {"scheduleId": address, "availabilityView": view} for address, view in zip(MAILS, views)
+        ]}
 
     def handle(self, request):
-        import json
-
         self.assertEqual(request.headers["Authorization"], "Bearer delegated-agent-token")
         relative = request.url.path.removeprefix("/v1.0")
         body = json.loads(request.content) if request.content and request.method != "PUT" else {}
@@ -235,27 +299,11 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
                 for user in (AGENT, OWNER if CHAT in relative else PARTICIPANT)
             ]})
         if relative.endswith("/getSchedule"):
-            self.assertEqual(body["schedules"], MAILS)
-            count = int((datetime.fromisoformat(body["endTime"]["dateTime"]) -
-                         datetime.fromisoformat(body["startTime"]["dateTime"])).total_seconds() // 300)
-            views = ["0" * count, ("2" if self.conflict else "0") * count]
-            return httpx.Response(200, json={"value": [
-                {"scheduleId": address, "availabilityView": view} for address, view in zip(MAILS, views)
-            ]})
+            self.assertTrue(self.graph.graph_assist)
+            return httpx.Response(200, json=self.schedule(body))
         if request.method == "PUT":
             self.files.append(request.content)
             return httpx.Response(201, json={"id": "material", "size": len(request.content)})
-        if relative == "/chats":
-            self.assertEqual({row["user@odata.bind"].split("'")[1] for row in body["members"]}, {AGENT, PARTICIPANT})
-            return httpx.Response(201, json={"id": TARGET})
-        if relative.endswith("/messages"):
-            if request.method == "POST":
-                self.posted.append(body)
-                return httpx.Response(201, json={"id": "probe", "createdDateTime": NOW.isoformat()})
-            self.assertEqual(request.url.params["$orderby"], "createdDateTime desc")
-            return httpx.Response(200, json={"value": self.replies + ([] if self.lost_history else [{
-                "id": "probe", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}},
-            }])})
         if relative.endswith("/createLink"):
             self.assertEqual(body, {"type": "view", "scope": "users"})
             return httpx.Response(201, json={"link": {"scope": "users", "webUrl": "https://example.invalid/material"}})
@@ -267,21 +315,11 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
             if relative.endswith("/grant"):
                 self.assertEqual({entry["objectId"] for entry in body["recipients"]}, {OWNER, PARTICIPANT})
             return httpx.Response(200, json=permission if relative.endswith("/share") else {"value": [permission]})
-        if relative == "/me/events" and request.method == "POST":
-            self.events.append(body)
-            return httpx.Response(201, json={"id": "event"})
-        if relative == "/me/events/event":
-            return httpx.Response(200, json={**self.events[-1], "id": "event",
-                                            "onlineMeeting": {"joinUrl": "https://example.invalid/join"},
-                                            "isOrganizer": True, "isCancelled": False})
         self.fail(f"unexpected Graph request {request.method} {relative}")
 
     async def propose_and_probe(self, *, material=False, fallback=1):
-        async def token(_scope):
-            return "work-iq-agent-token"
-
-        async def find(_token, agent, query, _limit, **kwargs):
-            self.assertEqual(agent, AGENT)
+        async def find(token, agent, query, _limit, **kwargs):
+            self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
             return ([{"id": PARTICIPANT, "displayName": "Test Participant", "mail": MAILS[1]}]
                     if query == "participant" else [])
 
@@ -292,12 +330,12 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
             )
             text = "姓との会議を調整。画像を添付" if material else "姓との会議を調整"
             no_match = await self.meeting.prepare(
-                self.graph, activity(text, "origin"), self.owner, token,
+                self.graph, activity(text, "origin"), self.owner,
                 [(b"synthetic-image", "image/png")] if material else [], "UTC", params,
             )
             self.assertIn("一意に確認できません", no_match)
             proposal = await self.meeting.resolve_pending(
-                self.graph, activity("participant", "clarification"), self.owner, token,
+                self.graph, activity("participant", "clarification"), self.owner,
             )
         row, _ = await self.state.read(self.key)
         self.assertIn(row["id"], proposal)
@@ -372,6 +410,30 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "intended recipients"):
             await self.meeting.complete(self.graph, row)
         self.assertEqual(self.events, [])
+
+    async def test_capped_work_iq_page_needs_a_timestamp_strictly_before_the_probe(self):
+        row = await self.propose_and_probe()
+        self.clock = NOW + timedelta(minutes=3)
+        self.next_page = True
+        self.replies = [{"id": f"own-{index}", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}}}
+                        for index in range(9)]
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            await self.meeting.complete(self.graph, row)
+        self.assertEqual(self.events, [])
+        self.replies[-1]["createdDateTime"] = (NOW - timedelta(seconds=1)).isoformat()
+        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "invite-verified")
+
+    async def test_strict_work_iq_route_never_retries_an_unverified_create_on_graph(self):
+        self.graph.graph_assist = False
+        row = await self.propose_and_probe()
+        self.clock = NOW + timedelta(minutes=3)
+        self.invalid_invite = True
+        with self.assertRaisesRegex(ValueError, "created calendar event ID"):
+            await self.meeting.complete(self.graph, row)
+        self.assertIn(("do_action", "/me/calendar/getSchedule"), self.work_iq_calls)
+        self.assertEqual(self.work_iq_calls.count(("create_entity", "/me/events")), 1)
+        self.assertEqual(len(self.events), 1)
+        self.assertNotIn(("fetch", "/me/events/event"), self.work_iq_calls)
 
     async def test_explicit_response_selects_slot_even_without_no_reply_permission(self):
         row = await self.propose_and_probe(fallback=0)

@@ -185,13 +185,11 @@ class StateStoreRows:
         return self._store
 
     async def create(self, key: str, value: dict[str, Any]) -> None:
-        from azure.core.exceptions import HttpResponseError
+        from azure.ai.agentserver.core.storage import FoundryStorageConflictError
 
         try:
             await (await self._get()).create_item(key, value)
-        except HttpResponseError as error:
-            if error.status_code != 409:
-                raise
+        except FoundryStorageConflictError:
             raise Conflict(key) from None
 
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None:

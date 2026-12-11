@@ -379,10 +379,9 @@ class TeammateAgent(AgentInterface):
 
             if self.schedule_client is None or not isinstance(self._credential, ManagedIdentityCredential):
                 raise ValueError("Meeting coordination requires Invocations and the hosted agent's managed identity.")
-            key = await meeting_state.load_signing_key(self._credential)
-            self.meeting_state = meeting_state.MeetingState(self._credential, key)
+            self.meeting_state = meeting_state.MeetingState(self._credential)
             self.meeting_coordinator = MeetingCoordinator(
-                meeting_state.RemoteMeetingState(self.schedule_client, key),
+                self.meeting_state,
                 deadline=meeting_state.MeetingDeadline(self._credential), mirror=self._turn_mirror,
             )
         logger.info("Agent initialized (schedules=%s, email=%s)", bool(self.schedule_book), email_enabled())
@@ -1022,7 +1021,7 @@ class TeammateAgent(AgentInterface):
         return tools
 
     async def on_meeting_deadline(self, context, auth, auth_handler_name) -> None:
-        from .meeting_coordinator import FAILURES, audit
+        from .meeting_coordinator import FAILURES, audit, meeting_failure_code
 
         meeting = self.meeting_coordinator
         if meeting is None:
@@ -1040,15 +1039,13 @@ class TeammateAgent(AgentInterface):
         try:
             if not auth or not auth_handler_name:
                 raise ValueError("Delegated meeting authentication is unavailable.")
-            token = await self._acquire_mcp_token(
-                auth, auth_handler_name, context, scope="https://graph.microsoft.com/.default",
-            )
-            if not token:
-                raise ValueError("The hired agent's delegated calendar token is unavailable.")
+            async def graph_token(scope: str) -> str | None:
+                return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
+
             async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
-                stage, detail, event_id = await meeting.complete(meeting.graph(client, token), row)
+                stage, detail, event_id = await meeting.complete(await meeting.graph(client, graph_token), row)
         except FAILURES as error:
-            audit(row, stage, type(error).__name__)
+            audit(row, stage, meeting_failure_code(error))
             detail = "返信確認または会議招待の読み戻しに失敗しました。状態を確認するまで自動再試行しません。"
         try:
             await meeting.finish(row, stage, event_id)

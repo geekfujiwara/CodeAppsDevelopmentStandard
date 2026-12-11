@@ -460,11 +460,8 @@ def check_meeting_deadline(arm) -> None:
         return
     import provision_meeting_deadline as deadline
 
-    secret_uri = os.environ.get("MEETING_STATE_SECRET_URI", "")
     if not schedules_enabled():
         raise PreflightError("会議調整には SCHEDULE_ENABLED=true（Invocations）が必要です。")
-    if not re.fullmatch(r"https://[a-z0-9-]+\.vault\.azure\.net/secrets/[a-zA-Z0-9-]+/[0-9a-f]{32}", secret_uri):
-        raise PreflightError("MEETING_STATE_SECRET_URI にバージョン付きの Key Vault secret URI を指定してください。")
     if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
         raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
     base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
@@ -543,7 +540,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
-        "MEETING_COORDINATION_ENABLED", "MEETING_STATE_SECRET_URI", "MEETING_DEADLINE_URL",
+        "MEETING_COORDINATION_ENABLED", "MEETING_GRAPH_ASSIST_ENABLED", "MEETING_DEADLINE_URL",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:

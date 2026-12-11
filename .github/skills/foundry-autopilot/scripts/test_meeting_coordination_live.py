@@ -74,7 +74,8 @@ def event_slot(event: dict) -> tuple[datetime, datetime]:
     return result[0], result[1]
 
 
-def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, active: str) -> dict:
+def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, active: str,
+        *, materials: bool) -> dict:
     start, end = fixture_window()
     agent_address = test.env["AGENT_UPN"].casefold()
     owner_address = test.env["AGENT_OWNER_UPN"].casefold()
@@ -111,7 +112,7 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     sent = send(
         f"{peer_name} さんとの30分の Teams 会議を調整してください。件名は「{subject}」。"
         f"候補の範囲は {start:%Y-%m-%d %H:%M}〜{end:%H:%M} UTC です。"
-        "青い円と白い背景だけの検証用画像を生成し、会議資料として添付してください。"
+        + ("青い円と白い背景だけの検証用画像を生成し、会議資料として添付してください。" if materials else "")
     )
     proposed = wait_for(lambda: next((
         item for item in messages(test.graph, owner_messages, since)
@@ -121,7 +122,7 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     request_id = re.search(r"打診\s+(m-[0-9a-f]{12})", proposed_text)[1]
     require(subject in proposed_text, "The proposal does not identify this test's synthetic subject.")
     print(f"Synthetic fixture subject={subject} request={request_id}", flush=True)
-    image = test.image(sent["createdDateTime"], proposed)
+    image = test.image(sent["createdDateTime"], proposed) if materials else None
 
     def peer_probe(after):
         chat = find_single([
@@ -168,21 +169,22 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     require(event_slot(event) == slot == event_slot(owner_event) and event["iCalUId"] == owner_event["iCalUId"],
             "The two Outlook copies do not refer to the same invite for candidate 1.")
     links = onedrive_links(event)
-    require(len(links) == 1, "The verified calendar event must contain one OneDrive material link.")
-    share = "u!" + base64.urlsafe_b64encode(links[0][1].encode()).decode().rstrip("=")
-    for session in (test.graph, peer):
-        item = test.request(session, "GET", f"{GRAPH}/shares/{share}/driveItem",
-                            headers={"Prefer": "redeemSharingLinkIfNecessary"})
-        require(item.get("name", "").startswith(f"meeting-{request_id}-"), "The linked file is not bound to this run.")
-        download = item["@microsoft.graph.downloadUrl"]
-        host = urlsplit(download)
-        require(host.scheme == "https" and bool(host.hostname) and host.hostname.endswith(".sharepoint.com"),
-                "The material download URL is not a trusted OneDrive host.")
-        with Session() as anonymous_download:
-            response = anonymous_download.get(download, allow_redirects=False, timeout=60)
-            response.raise_for_status()
-            require(response.status_code == 200 and hashlib.sha256(response.content).hexdigest() == image["sha256"],
-                    "The participant did not retrieve the exact image bytes shown in Teams.")
+    require(len(links) == int(materials), "The number of OneDrive material links does not match the test.")
+    if image is not None:
+        share = "u!" + base64.urlsafe_b64encode(links[0][1].encode()).decode().rstrip("=")
+        for session in (test.graph, peer):
+            item = test.request(session, "GET", f"{GRAPH}/shares/{share}/driveItem",
+                                headers={"Prefer": "redeemSharingLinkIfNecessary"})
+            require(item.get("name", "").startswith(f"meeting-{request_id}-"), "The linked file is not bound to this run.")
+            download = item["@microsoft.graph.downloadUrl"]
+            host = urlsplit(download)
+            require(host.scheme == "https" and bool(host.hostname) and host.hostname.endswith(".sharepoint.com"),
+                    "The material download URL is not a trusted OneDrive host.")
+            with Session() as anonymous_download:
+                response = anonymous_download.get(download, allow_redirects=False, timeout=60)
+                response.raise_for_status()
+                require(response.status_code == 200 and hashlib.sha256(response.content).hexdigest() == image["sha256"],
+                        "The participant did not retrieve the exact image bytes shown in Teams.")
     require(bool(peer_probe(approved_at)), "The final Teams read-back lost the original probe.")
 
     def stages():
@@ -194,8 +196,10 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
         with test.auth.get_session(f"{LOGS}/.default") as logs:
             body = test.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace}/query", params={"query": query})
         require(not body.get("error"), "Application Insights returned a partial response.")
-        required = {"both-available", "proposed", "approved", "probe-sent", "deadline-registered",
-                    "no-reply-verified", "materials-verified", "invite-verified"}
+        required = {"both-available", "proposed", "approved", "workiq-probe-sent", "deadline-registered",
+                    "workiq-replies-verified", "no-reply-verified",
+                    "workiq-invite-verified", "invite-verified"}
+        required |= ({"graph-free-busy-verified", "materials-verified"} if materials else {"workiq-free-busy-verified"})
         present = {row[0].removeprefix(stem).split()[0].removeprefix("stage=")
                    for row in body["tables"][0]["rows"] if row[0].endswith("outcome=verified")}
         return {"stages": sorted(required)} if required <= present else {}
@@ -216,7 +220,8 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     return {
         **result, **hub_result, "request": request_id, "subject": subject, "runtime": active,
         "secondsAfterProbe": (created - at).total_seconds(),
-        "cleanup": "Cancel the synthetic event from the organizer and remove the named OneDrive material.",
+        "cleanup": "Cancel the synthetic event from the organizer and remove the test posts."
+                   + (" Remove the named OneDrive material." if materials else ""),
     }
 
 
@@ -225,11 +230,14 @@ def main() -> int:
     parser.add_argument("--target", type=Path, default=Path.cwd())
     parser.add_argument("--env", type=Path)
     parser.add_argument("--participant-env", type=Path, help="Local env for the separately consenting test participant.")
+    parser.add_argument("--without-materials", action="store_true", help="Require Work IQ free/busy with no Graph assistance.")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--confirm-test-participants", action="store_true")
     args = parser.parse_args()
+    materials = not args.without_materials
     if not args.execute:
-        print("Plan only: verify synthetic Teams probe, 180–300 s invite, two participant copies, image and telemetry.")
+        mode = "approved Graph-assisted free/busy and materials" if materials else "Work IQ free/busy without materials"
+        print(f"Plan only: verify Work IQ probe, reply check and 180–300 s invite with {mode}.")
         return 0
     try:
         require(bool(args.confirm_test_participants and args.participant_env),
@@ -241,6 +249,8 @@ def main() -> int:
         env = load_dotenv(args.env or args.target / ".env")
         peer_config = load_dotenv(args.participant_env)
         require(env.get("MEETING_COORDINATION_ENABLED") == "true", "The live meeting route is not enabled.")
+        require((env.get("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true") == materials,
+                "The planned acceptance case does not match the Graph assistance setting.")
         evidence = approval(args.target)
         require(env["AGENTIC_USER_ID"] == evidence["hiredUserId"], "The selected agent is not the hired test target.")
         os.environ.update(env)
@@ -253,9 +263,11 @@ def main() -> int:
         version = str(latest_version_number(base, name, api))
         require(version.isdecimal(), "No active version was found.")
         active = foundry_request("GET", f"{base}/agents/{name}/versions/{version}?api-version={api}")
+        runtime_env = active["definition"]["environment_variables"]
         require(active.get("status") == "active" and active["blueprint"]["client_id"] == evidence["blueprintClientId"]
-                and active["definition"]["environment_variables"].get("MEETING_COORDINATION_ENABLED") == "true",
-                "The active version is not the approved template with meeting coordination enabled.")
+                and runtime_env.get("MEETING_COORDINATION_ENABLED", "").lower() == "true"
+                and (runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true") == materials,
+                "The active template does not match the meeting mode of the acceptance case.")
         test = Acceptance(env, auth_helper)
         with Session() as peer:
             client_id = peer_config["TEAMS_E2E_GRAPH_CLIENT_ID"]
@@ -268,7 +280,7 @@ def main() -> int:
                     and identity not in {env["AGENTIC_USER_ID"], env["AGENT_OWNER_ID"]}
                     and address == peer_config["MEETING_E2E_PARTICIPANT_EMAIL"].casefold(),
                     "The signed-in participant is not the separately approved internal test account.")
-            print(json.dumps(run(test, peer, identity, participant["displayName"], address, version)))
+            print(json.dumps(run(test, peer, identity, participant["displayName"], address, version, materials=materials)))
     except (RequestException, KeyError, ValueError, TimeoutError) as error:
         response = error.response if isinstance(error, RequestException) else None
         detail = (f"HTTP {response.status_code}" if response is not None

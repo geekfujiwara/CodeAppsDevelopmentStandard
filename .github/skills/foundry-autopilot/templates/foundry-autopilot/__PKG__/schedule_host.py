@@ -21,7 +21,7 @@ from typing import Any
 from aiohttp.web import Application, Request, Response, json_response
 from microsoft_agents.activity import Activity, ChannelAccount
 
-from .meeting_state import RUN_EVENT as MEETING_EVENT, STATE_TYPE as MEETING_STATE, WAKE_TYPE as MEETING_WAKE
+from .meeting_state import RUN_EVENT as MEETING_EVENT, WAKE_TYPE as MEETING_WAKE
 from .schedules import (
     OP_TYPE, RUN_EVENT, TICK_TYPE, handle_op, post_run_event, run_due, scheduled_message,
     stop_own_session,
@@ -91,7 +91,7 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         except Exception:
             body = {}
         kind = body.get("type") if isinstance(body, dict) else None
-        if kind not in (TICK_TYPE, OP_TYPE, MEETING_STATE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES):
+        if kind not in (TICK_TYPE, OP_TYPE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES):
             return json_response({"error": "unsupported type"}, status=400)
         agent = host.agent_instance
         if agent is None:
@@ -121,15 +121,6 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             finally:
                 running["release"] = asyncio.create_task(release_later())
             return json_response({"status": "dispatched"}, status=200)
-        if kind == MEETING_STATE:
-            meeting = getattr(agent, "meeting_state", None)
-            if meeting is None:
-                return json_response({"error": "meeting coordination is not enabled"}, status=409)
-            result, status = await meeting.serve(body)
-            if running["release"] is not None:
-                running["release"].cancel()
-            running["release"] = asyncio.create_task(release_later())
-            return json_response(result, status=status)
         if kind == CAPABILITY_TYPE:
             return json_response(
                 capabilities(getattr(agent, "mail_invocation_handler", None))

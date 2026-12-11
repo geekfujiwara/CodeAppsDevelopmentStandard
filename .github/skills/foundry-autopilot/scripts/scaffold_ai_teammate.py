@@ -589,7 +589,7 @@ mcp>=2.0.0
 markdown-it-py>=3.0.0
 Pillow>=10.0.0
 python-pptx>=1.0.2
-# Foundry state store for schedules (B11); only Invocations sessions use it.
+# Foundry state store for schedules and meeting coordination.
 azure-ai-agentserver-core==2.2.0
 azure-keyvault-secrets>=4.8.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
@@ -709,6 +709,8 @@ def validate_host_patches(path: Path) -> bool:
         and required_calls <= calls
         and "work_iq_gateway_call" not in content
         and "help_handler" in function_names
+        and "Failed to log incoming request body" not in content
+        and "body_repr" not in content
         and all(fragment in content for fragment in required_fragments)
     )
 
@@ -953,17 +955,44 @@ JWT_BYPASS_ANCHOR = re.compile(
     r'(?P=indent)[ \t]+return await handler\(request\)\n',
     re.MULTILINE,
 )
+ACTIVITY_BODY_LOG = re.compile(
+    r"(?ms)^(?P<indent>[ \t]+)(?:private_visualization = False\n(?P=indent))?try:\n"
+    r'(?P=indent)    body_bytes = await req\.read\(\)\n.*?'
+    r"^(?P=indent)except Exception as ex:\n"
+    r'(?P=indent)    logger\.warning\("Failed to log incoming request body: %s", ex\)\n',
+)
 
 
 def patch_schedule_routes(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    patched = ACTIVITY_BODY_LOG.sub(
+        r'\g<indent>logger.info("Received Activity request: content-length=%s", req.content_length)' + "\n",
+        content, count=1,
+    )
+    if "Failed to log incoming request body" in patched or "body_repr" in patched:
+        return False
+    patched = patched.replace(
+        '                "POST /activity/messages",\n'
+        '                context=parent_context,\n'
+        '                kind=SpanKind.SERVER,\n'
+        '                attributes={',
+        '                "POST /activity/messages",\n'
+        '                context=parent_context,\n'
+        '                kind=SpanKind.SERVER,\n'
+        '                record_exception=False,\n'
+        '                set_status_on_exception=False,\n'
+        '                attributes={',
+    ).replace(
+        'Status(StatusCode.ERROR, type(ex).__name__ if private_visualization else str(ex))',
+        'Status(StatusCode.ERROR, type(ex).__name__)',
+    ).replace('Status(StatusCode.ERROR, str(ex))', 'Status(StatusCode.ERROR, type(ex).__name__)')
     marker = HOST_PATCH_MARKERS["schedule"]
-    if "register_schedule_routes" in content:
-        if marker not in content:
+    if "register_schedule_routes" in patched:
+        if marker not in patched or patched != content:
             path.write_text(
-                with_host_marker(content, marker),
+                with_host_marker(patched, marker),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -982,7 +1011,7 @@ def patch_schedule_routes(path: Path) -> bool:
         )
         return match.group(0) + "".join(f"{indent}{line}\n" for line in body.splitlines())
 
-    patched, routes = HEALTH_ROUTE_ANCHOR.subn(_route, content, count=1)
+    patched, routes = HEALTH_ROUTE_ANCHOR.subn(_route, patched, count=1)
     patched, bypasses = JWT_BYPASS_ANCHOR.subn(_bypass, patched, count=1)
     if not (routes and bypasses):
         return False
