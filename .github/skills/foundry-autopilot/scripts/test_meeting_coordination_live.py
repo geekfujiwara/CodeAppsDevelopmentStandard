@@ -270,6 +270,18 @@ def manual_slots(text: str) -> list[list[str]]:
     return result
 
 
+def manual_participant_name(participant: dict) -> str:
+    name = str(participant.get("displayName") or "").strip()
+    require(re.fullmatch(r"[\w .'-]{1,80}", name) is not None,
+            "The participant needs a usable directory display name for Work IQ name search.")
+    return name
+
+
+def verify_manual_proposal_participant(text: str, email: str) -> None:
+    require(re.search(rf"（{re.escape(email)}）との共通空き", text, re.IGNORECASE) is not None,
+            "The proposed participant does not match the approved test account.")
+
+
 def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *, resume: bool) -> dict:
     """Two invocations with an actual human reply between them. Never impersonate the participant."""
     from work_iq_readiness import prepare_handoff
@@ -294,7 +306,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
         require(state.get("subject") == state["runId"] + "-manual-proposal", "Invalid synthetic fixture subject.")
     test.connect()
     participant = test.request(test.directory, "GET", f"{GRAPH}/users/{quote(peer_id, safe='')}",
-                               params={"$select": "id,mail,userPrincipalName"})
+                               params={"$select": "id,displayName,mail,userPrincipalName"})
     require(participant.get("id") == peer_id and peer_email in {
         str(participant.get("mail") or "").casefold(),
         str(participant.get("userPrincipalName") or "").casefold(),
@@ -316,6 +328,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
                             json={"body": {"contentType": "text", "content": text}})
 
     if not resume:
+        peer_name = manual_participant_name(participant)
         start, end = fixture_window()
         state.update(runId=test.run_id, subject=test.run_id + "-manual-proposal", chat=test.chat,
                      startedAt=test.started_at.isoformat())
@@ -323,7 +336,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
         save("proposing")
         result = test.case({
             "id": "manual-proposal", "tools": ["prepare_internal_meeting"], "skill": "meeting-coordination",
-            "prompt": f"{peer_email} さんとの30分の Teams 会議を調整してください。件名は「{{marker}}」。"
+            "prompt": f"{peer_name} さんとの30分の Teams 会議を調整してください。件名は「{{marker}}」。"
                       f"範囲は {start:%Y-%m-%d %H:%M}〜{end:%H:%M} UTC。"
                       "資料なし。今は候補提示だけにして、まだ打診も招待もしないでください。",
         })
@@ -331,6 +344,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
         text = turn[f"{test.prefix}_response"]
         request = re.search(r"打診\s+(m-[0-9a-f]{12})", text)
         require(request is not None, "The meeting skill did not return an approval command.")
+        verify_manual_proposal_participant(text, peer_email)
         state.update(request=request[1], slots=manual_slots(text), proposal=result)
         require(all(start <= moment_start < moment_end <= end
                     for moment_start, moment_end in (
