@@ -1,20 +1,19 @@
-"""Work IQ meeting operations and narrowly scoped Graph verification/materials."""
+"""Meeting operations performed with the hired agent's delegated Work IQ."""
 from __future__ import annotations
 
 import html
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx2
 from mcp.shared.exceptions import MCPError
 
 from .calendar_availability import graph_utc
 from .calendar_writes import CalendarWriteBlocked, same_graph_time, work_iq_payload
-from .file_delivery import create_read_link, grant_users_read, save_file
 from .reactions import GRAPH_BASE
-from .teams_notice import read_chat_roster
+from .teams_notice import AgentChatError, Requester
 
 INTERVAL = timedelta(minutes=5)
 
@@ -27,12 +26,13 @@ def moment(value: str) -> datetime:
 
 
 class MeetingGraph:
-    def __init__(self, client, token: str, agent: str, tenant: str, work_iq_token: str,
+    def __init__(self, client, agent: str, tenant: str, work_iq_token: str,
                  *, graph_assist: bool = False) -> None:
-        self.client, self.token, self.agent, self.tenant = client, token, agent, tenant
-        self.headers = {"Authorization": f"Bearer {token}"}
+        if graph_assist:
+            raise ValueError("Meeting coordination requires Work IQ only; Graph assistance is not supported.")
+        self.client, self.agent, self.tenant = client, agent, tenant
         self.work_iq_token = work_iq_token
-        self.graph_assist = graph_assist
+        self.graph_assist = False
 
     async def work_iq(self, tool: str, arguments: dict) -> dict:
         try:
@@ -62,28 +62,40 @@ class MeetingGraph:
             raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ did not confirm the exact read.")
         return rows[0]["data"]
 
-    async def get(self, url: str, **kwargs) -> dict:
-        response = await self.client.get(url, headers=self.headers, **kwargs)
-        response.raise_for_status()
-        return response.json()
-
-    async def post(self, url: str, body: dict, expected: int) -> dict:
-        response = await self.client.post(url, headers=self.headers, json=body)
-        response.raise_for_status()
-        if response.status_code != expected:
-            raise ValueError("The Graph write was not confirmed.")
-        return response.json()
-
-    async def verify_chat(self, chat: str, participant: str) -> None:
-        identity = await self.get(f"{GRAPH_BASE}/me", params={"$select": "id"})
-        kind, members = await read_chat_roster(self.client, self.token, chat)
-        if (identity.get("id") != self.agent or self.agent == participant
-                or kind != "oneOnOne" or len(members) != 2
+    async def verify_chat(self, chat: str, participant: str) -> list[dict]:
+        identity = await self.work_iq_fetch("/me?$select=id")
+        path = f"/chats/{quote(chat, safe='')}"
+        info = await self.work_iq_fetch(path)
+        roster = await self.work_iq_fetch(f"{path}/members")
+        members = roster.get("value")
+        if (str(identity.get("id") or "").casefold() != self.agent.casefold() or self.agent == participant
+                or info.get("id") != chat or info.get("chatType") != "oneOnOne"
+                or not isinstance(members, list) or roster.get("@odata.nextLink")
+                or not all(isinstance(member, dict) for member in members) or len(members) != 2
                 or {member.get("userId") for member in members} != {self.agent, participant}
-                or any(member.get("tenantId") != self.tenant
+                or any(str(member.get("tenantId") or "").casefold() != self.tenant.casefold()
                        or not isinstance(member.get("roles"), list)
                        or not set(member["roles"]) <= {"owner", "member"} for member in members)):
             raise ValueError("The agent identity or internal one-on-one chat was not verified.")
+        return members
+
+    async def requester(self, activity, domains: set[str]) -> Requester:
+        caller = getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
+        conversation = getattr(activity, "conversation", None)
+        chat = getattr(conversation, "id", "") or ""
+        kind = str(getattr(conversation, "conversation_type", "") or "").casefold()
+        if (getattr(activity, "type", None) != "message"
+                or not str(getattr(activity, "channel_id", "") or "").startswith("msteams")
+                or kind not in {"personal", "oneonone"}
+                or not all(re.fullmatch(r"[0-9a-fA-F-]{36}", value) for value in (caller, self.agent, self.tenant))
+                or not chat or not getattr(activity, "id", "") or not domains):
+            raise AgentChatError("requester-context", "A verified private Teams requester is required.")
+        members = await self.verify_chat(chat, caller)
+        profile = next(member for member in members if member.get("userId") == caller)
+        email = str(profile.get("email") or "").strip().casefold()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+", email) or email.rpartition("@")[2] not in domains:
+            raise AgentChatError("requester-not-internal", "The requester is not a verified internal member.")
+        return Requester(caller, str(profile.get("displayName") or email).strip(), email)
 
     async def free(self, addresses: list[str], start: datetime, end: datetime) -> str:
         count, remainder = divmod(end - start, INTERVAL)
@@ -94,8 +106,7 @@ class MeetingGraph:
             "availabilityViewInterval": int(INTERVAL.total_seconds() / 60),
         }
         path = "/me/calendar/getSchedule"
-        data = (await self.post(f"{GRAPH_BASE}{path}", body, 200) if self.graph_assist
-                else await self.work_iq_entity("do_action", "actionUrl", path, body, 200))
+        data = await self.work_iq_entity("do_action", "actionUrl", path, body, 200)
         rows = data.get("value")
         if not isinstance(rows, list) or len(rows) != 2:
             raise ValueError("Exchange did not return both mailboxes.")
@@ -109,16 +120,7 @@ class MeetingGraph:
         return "".join("0" if left == right == "0" else "1" for left, right in zip(*views.values()))
 
     async def store_material(self, request_id: str, index: int, data: bytes, content_type: str) -> str:
-        if not self.graph_assist:
-            raise ValueError("Binary meeting materials require approved Graph assistance.")
-        extensions = {"image/png": "png", "image/jpeg": "jpg"}
-        if not 0 < len(data) <= 8 * 1024 * 1024 or content_type not in extensions:
-            raise ValueError("Only a generated PNG/JPEG up to 8 MiB can be carried into this meeting.")
-        item = await save_file(self.client, self.headers,
-                               f"meeting-{request_id}-{index}.{extensions[content_type]}", data, conflict="fail")
-        if item.get("size") != len(data):
-            raise ValueError("OneDrive did not confirm the expected material size.")
-        return item["id"]
+        raise ValueError("Meeting materials are unavailable on the verified Work IQ route.")
 
     async def ask(self, row: dict, text: str) -> tuple[str, str, datetime]:
         chat = await self.work_iq_entity("create_entity", "parentUrl", "/chats", {
@@ -187,17 +189,7 @@ class MeetingGraph:
         return replies
 
     async def share_material(self, item: str, participants: set[str]) -> str:
-        if not self.graph_assist:
-            raise ValueError("Binary meeting materials require approved Graph assistance.")
-        url = await create_read_link(self.client, self.headers, item, "users")
-        link = await grant_users_read(self.client, self.headers, item, url, participants, strict=True)
-        permissions = await self.get(f"{GRAPH_BASE}/me/drive/items/{quote(item, safe='')}/permissions")
-        if (permissions.get("@odata.nextLink") or not isinstance(permissions.get("value"), list)
-                or any(p.get("link") and p["link"].get("scope") != "users" for p in permissions["value"])):
-            raise ValueError("OneDrive returned an unexpected broader sharing link.")
-        if urlsplit(link).scheme != "https":
-            raise ValueError("OneDrive did not return an HTTPS sharing link.")
-        return link
+        raise ValueError("Meeting materials are unavailable on the verified Work IQ route.")
 
     async def invite(self, row: dict, start: datetime, end: datetime, links: list[str]) -> str:
         addresses = row["addresses"]

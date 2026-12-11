@@ -260,14 +260,13 @@ def main() -> int:
     parser.add_argument("--target", type=Path, default=Path.cwd())
     parser.add_argument("--env", type=Path)
     parser.add_argument("--participant-env", type=Path, help="Local env for the separately consenting test participant.")
-    parser.add_argument("--without-materials", action="store_true", help="Require Work IQ free/busy with no Graph assistance.")
+    parser.add_argument("--without-materials", action="store_true", help="Compatibility flag; materials are not supported.")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--confirm-test-participants", action="store_true")
     args = parser.parse_args()
-    materials = not args.without_materials
+    materials = False
     if not args.execute:
-        mode = "approved Graph-assisted free/busy and materials" if materials else "Work IQ free/busy without materials"
-        print(f"Plan only: verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite with {mode}.")
+        print("Plan only: verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite without materials.")
         return 0
     try:
         require(bool(args.confirm_test_participants and args.participant_env),
@@ -279,8 +278,8 @@ def main() -> int:
         env = load_dotenv(args.env or args.target / ".env")
         peer_config = load_dotenv(args.participant_env)
         require(env.get("MEETING_COORDINATION_ENABLED") == "true", "The live meeting route is not enabled.")
-        require((env.get("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true") == materials,
-                "The planned acceptance case does not match the Graph assistance setting.")
+        require(env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false"},
+                "The meeting runtime must use Work IQ only.")
         evidence = approval(args.target)
         require(env["AGENTIC_USER_ID"] == evidence["hiredUserId"], "The selected agent is not the hired test target.")
         os.environ.update(env)
@@ -296,7 +295,7 @@ def main() -> int:
         runtime_env = active["definition"]["environment_variables"]
         require(active.get("status") == "active" and active["blueprint"]["client_id"] == evidence["blueprintClientId"]
                 and runtime_env.get("MEETING_COORDINATION_ENABLED", "").lower() == "true"
-                and (runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true") == materials,
+                and runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false"},
                 "The active template does not match the meeting mode of the acceptance case.")
         test = Acceptance(env, auth_helper)
         with Session() as peer:

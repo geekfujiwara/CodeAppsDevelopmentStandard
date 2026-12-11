@@ -246,14 +246,13 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.invalid_permission = False
         self.sender = AGENT
         self.next_page = False
+        self.roster_next_page = False
         self.work_iq_calls = []
         self.invalid_invite = False
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         self.addAsyncCleanup(self.client.aclose)
         patch.object(graph_module, "work_iq_payload", self.work_iq).start()
-        self.graph = graph_module.MeetingGraph(
-            self.client, "delegated-agent-token", AGENT, TENANT, "work-iq-agent-token", graph_assist=True,
-        )
+        self.graph = graph_module.MeetingGraph(self.client, AGENT, TENANT, "work-iq-agent-token")
 
     async def work_iq(self, token, agent, tool, args):
         self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
@@ -275,7 +274,18 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
             return {"statusCode": 201, "data": data}
         if tool == "do_action" and path == "/me/calendar/getSchedule":
             return {"statusCode": 200, "data": self.schedule(json.loads(args["jsonBody"]))}
-        if tool == "fetch" and path == f"/me/chats/{TARGET}/messages?$orderby=createdDateTime%20desc&$top=10":
+        if tool == "fetch" and path == "/me?$select=id":
+            data = {"id": self.sender}
+        elif tool == "fetch" and path in {f"/chats/{CHAT}", f"/chats/{TARGET}"}:
+            data = {"id": path.rsplit("/", 1)[-1], "chatType": "oneOnOne"}
+        elif tool == "fetch" and path in {f"/chats/{CHAT}/members", f"/chats/{TARGET}/members"}:
+            data = {"value": [
+                {"userId": user, "tenantId": TENANT, "roles": ["owner"], "email": MAILS[0]}
+                for user in (AGENT, OWNER if CHAT in path else PARTICIPANT)
+            ]}
+            if self.roster_next_page:
+                data["@odata.nextLink"] = "https://example.invalid/next"
+        elif tool == "fetch" and path == f"/me/chats/{TARGET}/messages?$orderby=createdDateTime%20desc&$top=10":
             rows = self.replies + ([] if self.lost_history else [{
                 "id": "probe", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}},
             }])
@@ -299,36 +309,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         ]}
 
     def handle(self, request):
-        self.assertEqual(request.headers["Authorization"], "Bearer delegated-agent-token")
-        relative = request.url.path.removeprefix("/v1.0")
-        body = json.loads(request.content) if request.content and request.method != "PUT" else {}
-        if relative == "/me":
-            return httpx.Response(200, json={"id": self.sender})
-        if relative in {f"/chats/{CHAT}", f"/chats/{TARGET}"}:
-            return httpx.Response(200, json={"id": relative.split("/")[-1], "chatType": "oneOnOne"})
-        if relative.endswith("/members"):
-            return httpx.Response(200, json={"value": [
-                {"userId": user, "tenantId": TENANT, "roles": ["owner"]}
-                for user in (AGENT, OWNER if CHAT in relative else PARTICIPANT)
-            ]})
-        if relative.endswith("/getSchedule"):
-            self.assertTrue(self.graph.graph_assist)
-            return httpx.Response(200, json=self.schedule(body))
-        if request.method == "PUT":
-            self.files.append(request.content)
-            return httpx.Response(201, json={"id": "material", "size": len(request.content)})
-        if relative.endswith("/createLink"):
-            self.assertEqual(body, {"type": "view", "scope": "users"})
-            return httpx.Response(201, json={"link": {"scope": "users", "webUrl": "https://example.invalid/material"}})
-        if "/permission" in relative:
-            permission = {"id": "share", "roles": ["read"], "link": {
-                "scope": "users", "webUrl": "https://example.invalid/material",
-            }, "grantedToIdentitiesV2": [{"user": {"id": user}} for user in
-                                        ([OWNER] if self.invalid_permission else [OWNER, PARTICIPANT])]}
-            if relative.endswith("/grant"):
-                self.assertEqual({entry["objectId"] for entry in body["recipients"]}, {OWNER, PARTICIPANT})
-            return httpx.Response(200, json=permission if relative.endswith("/share") else {"value": [permission]})
-        self.fail(f"unexpected Graph request {request.method} {relative}")
+        self.fail(f"unexpected Graph request {request.method}")
 
     async def propose_and_probe(self, *, material=False, fallback=1, registered=True):
         async def find(token, agent, query, _limit, **kwargs):
@@ -374,9 +355,8 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
     async def claim(self, row):
         return await self.meeting.claim(self.key, row["run_token"], CHAT, AGENT)
 
-    async def test_no_reply_books_once_with_two_participants_and_generated_material(self):
-        row = await self.propose_and_probe(material=True)
-        self.assertEqual(self.files, [b"synthetic-image"])
+    async def test_no_reply_books_once_with_two_participants(self):
+        row = await self.propose_and_probe()
         self.clock += timedelta(minutes=2, seconds=59)
         self.assertIsNone(await self.meeting.pending_routine(self.key, row["id"]))
         self.assertIsNone(await self.meeting.pending_deadline(self.key, row["run_token"]))
@@ -394,7 +374,6 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("出欠は未回答", detail)
         self.assertEqual(len(self.events), 1)
         self.assertEqual(self.events[0]["transactionId"], row["id"])
-        self.assertIn("https://example.invalid/material", self.events[0]["body"]["content"])
         self.assertIsNone(await self.claim(row))
         mirrored = [call.kwargs for call in self.mirror.record.await_args_list]
         self.assertEqual([(entry["source"], entry["response"]) for entry in mirrored],
@@ -425,16 +404,57 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.meeting.complete(self.graph, row))[0], "timer-late")
         self.assertEqual(self.events, [])
 
-    async def test_missing_history_or_unverified_material_blocks_invite(self):
-        row = await self.propose_and_probe(material=True)
+    async def test_missing_history_blocks_invite(self):
+        row = await self.propose_and_probe()
         self.clock = NOW + timedelta(minutes=3)
         self.lost_history = True
         with self.assertRaisesRegex(ValueError, "coverage"):
             await self.meeting.complete(self.graph, row)
-        self.lost_history, self.invalid_permission = False, True
-        with self.assertRaisesRegex(ValueError, "intended recipients"):
-            await self.meeting.complete(self.graph, row)
         self.assertEqual(self.events, [])
+
+    async def test_material_request_does_not_send_or_drop_material(self):
+        params = meeting.PrepareMeeting(
+            person="姓", subject="Synthetic meeting", start=NOW + timedelta(hours=1),
+            end=NOW + timedelta(hours=3),
+        )
+        result = await self.meeting.prepare(
+            self.graph, activity("姓との会議を調整。画像を添付", "origin"), self.owner,
+            [(b"synthetic-image", "image/png")], "UTC", params,
+        )
+        self.assertIn("資料を外して打診・招待することはしません", result)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(self.events, [])
+
+    async def test_work_iq_chat_verification_rejects_wrong_agent_and_incomplete_roster(self):
+        self.sender = OWNER
+        with self.assertRaisesRegex(ValueError, "identity"):
+            await self.graph.verify_chat(CHAT, OWNER)
+        self.sender = AGENT
+        self.roster_next_page = True
+        with self.assertRaisesRegex(ValueError, "identity"):
+            await self.graph.verify_chat(CHAT, OWNER)
+
+    async def test_requester_is_resolved_from_work_iq_roster(self):
+        request = activity("会議を調整", "request")
+        request.type, request.channel_id = "message", "msteams"
+        request.from_property = types.SimpleNamespace(aad_object_id=OWNER)
+        request.conversation.conversation_type = "personal"
+        requester = await self.graph.requester(request, {"example.com"})
+        self.assertEqual((requester.id, requester.email), (OWNER, MAILS[0]))
+        with self.assertRaisesRegex(ValueError, "internal member"):
+            await self.graph.requester(request, {"another.example"})
+
+    async def test_meeting_token_acquisition_never_requests_graph(self):
+        token = AsyncMock(return_value="work-iq-agent-token")
+        with patch.dict(os.environ, {"AGENTIC_USER_ID": AGENT,
+                                     "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID": TENANT,
+                                     "MEETING_GRAPH_ASSIST_ENABLED": "false"}):
+            route = await self.meeting.graph(self.client, token)
+        self.assertEqual(route.agent, AGENT)
+        token.assert_awaited_once_with(meeting.WORK_IQ_SCOPE)
+        with patch.dict(os.environ, {"MEETING_GRAPH_ASSIST_ENABLED": "true"}):
+            with self.assertRaisesRegex(ValueError, "Work IQ only"):
+                await self.meeting.graph(self.client, token)
 
     async def test_capped_work_iq_page_needs_a_timestamp_strictly_before_the_probe(self):
         row = await self.propose_and_probe()
@@ -449,7 +469,6 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.meeting.complete(self.graph, row))[0], "invite-verified")
 
     async def test_strict_work_iq_route_never_retries_an_unverified_create_on_graph(self):
-        self.graph.graph_assist = False
         row = await self.propose_and_probe()
         self.clock = NOW + timedelta(minutes=3)
         self.invalid_invite = True

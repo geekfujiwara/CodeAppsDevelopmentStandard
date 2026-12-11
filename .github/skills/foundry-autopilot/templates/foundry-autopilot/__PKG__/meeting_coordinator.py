@@ -20,15 +20,14 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .calendar_writes import CalendarWriteBlocked
 from .meeting_graph import INTERVAL, MeetingGraph, moment
 from .meeting_state import bucket_key
-from .teams_notice import resolve_requester
-from .work_iq_tools import GRAPH_SCOPE, WORK_IQ_SCOPE, search_internal_people
+from .work_iq_tools import WORK_IQ_SCOPE, search_internal_people
 
 logger = logging.getLogger(__name__)
 TOOL = "prepare_internal_meeting"
 TOOL_DESCRIPTION = (
     "Prepare a verified internal meeting proposal. Call only when the user asks "
     "to coordinate a meeting. Party name must be literal in this request. "
-    "Generate any requested images first. This tool cannot send a probe or invite."
+    "This tool cannot send a probe or invite. Meeting materials are not supported."
 )
 WAIT = timedelta(minutes=3)
 GRACE = timedelta(minutes=2)
@@ -36,7 +35,7 @@ FAILURES = (AzureError, httpx.HTTPError, httpx2.HTTPError, MCPError, KeyError, T
 _COMMAND = re.compile(r"打診\s+(m-[0-9a-f]{12})(?:\s+3分無返信なら候補([1-3]))?[。.]?", re.I)
 PROPOSAL_INSTRUCTIONS = (
     "\n\nこの会議調整には prepare_internal_meeting だけを使います。本人が書いた相手名をそのまま渡し、"
-    "資料画像の生成を先に完了してから、共通空き検索の期間・所要時間・件名・形式を渡してください。"
+    "共通空き検索の期間・所要時間・件名・形式を渡してください。資料付きの会議は未対応と伝えてください。"
     "ツールが返した候補・相手・承認コマンドを省略せず伝えてください。"
     "人物が不明なら、次のメッセージで相手名のみ返すよう案内してください。"
     "打診も予約もまだ行わず、他の作業は続けてください。"
@@ -141,16 +140,14 @@ class MeetingCoordinator:
 
     @staticmethod
     async def graph(client, graph_token) -> MeetingGraph:
-        token = await graph_token(GRAPH_SCOPE)
-        if not token:
-            raise ValueError("The agent's delegated Graph token is unavailable.")
+        if os.getenv("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() not in {"", "false"}:
+            raise ValueError("Meeting coordination requires Work IQ only; Graph assistance is not supported.")
         work_iq = await graph_token(WORK_IQ_SCOPE)
         if not work_iq:
             raise CalendarWriteBlocked("workiq-consent", "The agent's delegated Work IQ token is unavailable.")
         return MeetingGraph(
-            client, token, os.environ["AGENTIC_USER_ID"],
+            client, os.environ["AGENTIC_USER_ID"],
             os.environ["CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID"], work_iq,
-            graph_assist=os.getenv("MEETING_GRAPH_ASSIST_ENABLED", "").lower() == "true",
         )
 
     async def followup(self, activity, graph_token) -> str:
@@ -179,8 +176,8 @@ class MeetingCoordinator:
 
     @staticmethod
     async def requester(graph, activity):
-        return await resolve_requester(
-            graph.client, graph.token, activity, graph.agent, graph.tenant,
+        return await graph.requester(
+            activity,
             {d.strip().casefold() for d in os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if d.strip()},
         )
 
@@ -323,11 +320,9 @@ class MeetingCoordinator:
                       (found[0]["stage"] in {"registering", "waiting"}
                        and iso_now() <= moment(found[0]["next_run"]) + GRACE)):
             return f"{found[0]['id']} が処理中です。新たな打診は送信していません。"
-        if requires_material(text) and not images:
-            return "今回の依頼で生成した会議用画像を取得できませんでした。資料なしで打診・招待はしません。"
-        if images and not graph.graph_assist:
-            logger.warning("Meeting materials blocked: outcome=graph-assist-disabled")
-            return "会議資料の保存・共有に必要な Graph 併用が無効です。資料を外して打診・招待することはしません。"
+        if requires_material(text) or images:
+            logger.warning("Meeting materials blocked: outcome=workiq-materials-unverified")
+            return "会議資料の Work IQ による保存・共有は未対応です。資料を外して打診・招待することはしません。"
         if len(images) > 3:
             raise ValueError("At most three generated meeting images can be carried forward.")
         await graph.verify_chat(chat, requester.id)
@@ -408,7 +403,7 @@ class MeetingCoordinator:
         if not await self.state.save(row["key"], row, etag):
             raise ValueError("The meeting proposal was changed before it could be saved.")
         audit(row, "both-available")
-        audit(row, "graph-free-busy-verified" if graph.graph_assist else "workiq-free-busy-verified")
+        audit(row, "workiq-free-busy-verified")
         await self.record(row, "proposed")
         return offer(row)
 

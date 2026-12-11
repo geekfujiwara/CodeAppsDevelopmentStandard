@@ -508,19 +508,23 @@ class TeammateAgent(AgentInterface):
                 in {"personal", "oneonone"}
                 and getattr(activity, "type", "") == "message"):
             from .teams_notice import AgentChatError, resolve_requester
+            from .meeting_coordinator import FAILURES as MEETING_FAILURES
 
             try:
-                token = await graph_token("https://graph.microsoft.com/.default")
-                if not token:
-                    raise AgentChatError("requester-token", "The agent's delegated Graph token is unavailable.")
                 async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
-                    requester = await resolve_requester(
-                        client, token, activity, os.getenv("AGENTIC_USER_ID", ""),
-                        os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
-                        {domain.strip().casefold() for domain in
-                         os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()},
-                    )
-            except (AgentChatError, httpx.HTTPError, ValueError) as error:
+                    if meeting_request:
+                        requester = await meeting.requester(await meeting.graph(client, graph_token), activity)
+                    else:
+                        token = await graph_token("https://graph.microsoft.com/.default")
+                        if not token:
+                            raise AgentChatError("requester-token", "The agent's delegated Graph token is unavailable.")
+                        requester = await resolve_requester(
+                            client, token, activity, os.getenv("AGENTIC_USER_ID", ""),
+                            os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                            {domain.strip().casefold() for domain in
+                             os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()},
+                        )
+            except MEETING_FAILURES as error:
                 logger.warning("Teams requester verification failed: %s", type(error).__name__)
                 instructions += (
                     "\n\n依頼者の認証済み社内 ID を確認できなかったため、"

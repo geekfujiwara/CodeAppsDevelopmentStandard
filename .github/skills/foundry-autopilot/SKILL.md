@@ -71,6 +71,11 @@ triggers:
 | インスタンス単位 | 同意・写真・Dataverse 登録は**インスタンスごと**。作り直すたびにやり直す |
 | ALM は委譲 | pre-commit・CI/CD・レビューゲート・リリース記録は **`alm` スキル**が担当する |
 
+会議調整は標準機能を優先し、採用 agent user 本人の委任 Work IQ と Foundry の単発 Routines を使う。
+Work IQ の拒否時に別 ID や Graph に切り替えず停止する。資料共有など Work IQ で未検証の操作は
+未対応として扱い、完了と報告しない。実環境での前提と受入は
+[meeting-coordination.md](references/meeting-coordination.md) に従う。
+
 > 前提ツール: Python 3.10+、Azure CLI（`az`）、Agent 365 CLI（`a365`）、.NET 8 SDK、Git。
 > 認証は `standard/scripts/auth_helper.py` のキャッシュを共有し、foundry-autopilot 用に個別ログインしない。
 
@@ -80,7 +85,7 @@ triggers:
 | [self-hosted-agent.md](references/self-hosted-agent.md) | 自己ホストの完全手順（Azure Bot / App Service / `appsettings.json` / ログの読み方） |
 | [foundry-autopilot.md](references/foundry-autopilot.md) | **既定の公開経路**。Foundry hosted agent を Agent template として発行し、インスタンスごとに agent user アカウントを払い出す（前提 / API 契約 / 承認・採用）。`hosting: "foundry-autopilot"` の本体 |
 | [regression-tests.md](references/regression-tests.md) | **デプロイのたびに自動で流す回帰テスト**（不変条件の層 + 振る舞いの層 / キュー経由の理由 / ケースの書き方 / CI 組み込み）。**Step 13 で読む** |
-| [meeting-coordination.md](references/meeting-coordination.md) | 社内会議の打診・3分無返信時の招待・資料共有を採用後に有効化し、参加者側から実測する |
+| [meeting-coordination.md](references/meeting-coordination.md) | Work IQ による社内会議の打診・3分無返信時の招待と単発ルーチンの受入。資料共有は未対応 |
 | [foundry-evaluation.md](references/foundry-evaluation.md) | **Foundry 標準の Evaluations にスコアを出す**（継続評価ルール / hosted agent 向けトレース評価 / 評価器と判定モデル / 費用）。**Step 13 で読む** |
 | [cowork-skills.md](references/cowork-skills.md) | **Agent Skills を持たせる**（配布元 / 同梱する理由 / ホスティング別の置き場所 / 評価ハブへの同期）。**Step 3 で読む** |
 | [feature-blocks.md](references/feature-blocks.md) | **機能ブロックの実装レシピ**（B2/B6/B9〜B17 のコピー・アプリ設定・DI 登録）。**Step 8 で読む** |

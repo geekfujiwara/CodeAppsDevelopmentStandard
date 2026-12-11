@@ -475,11 +475,19 @@ def check_meeting_routine_evidence(foundry, base: str, agent: str, version_creat
 
     routine = read("")
     triggers, action = routine.get("triggers") or {}, routine.get("action") or {}
+    payload = action.get("input")
+    args = payload.get("args") if isinstance(payload, dict) else None
+    owner = args.get("owner_id") if isinstance(args, dict) else None
     if (routine.get("name") != proof or (routine.get("authorization") or {}).get("identity") != "agent"
             or len(triggers) != 1 or action.get("type") != "invoke_agent_invocations_api"
             or action.get("agent_name") != agent or action.get("agent_endpoint_id") or action.get("session_id")
-            or not isinstance(action.get("input"), dict) or not action["input"]):
-        raise PreflightError("対象エージェントの入力付き単発ルーチンを確認できません。")
+            or not isinstance(payload, dict) or set(payload) != {"type", "op", "args"}
+            or payload.get("type") != "schedule_op" or payload.get("op") != "list"
+            or not isinstance(args, dict) or set(args) != {"owner_id"}
+            or not isinstance(owner, str) or not re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", owner
+            )):
+        raise PreflightError("対象エージェントの安全な合成入力付き単発ルーチンを確認できません。")
     trigger_name, trigger = next(iter(triggers.items()))
     at, updated_at = trigger.get("at"), routine.get("updated_at")
     if (trigger.get("type") != "timer" or type(at) is not int or type(updated_at) is not int
@@ -498,6 +506,8 @@ def check_meeting_routine_evidence(foundry, base: str, agent: str, version_creat
 
 
 def check_meeting_deadline() -> None:
+    if (os.environ.get("MEETING_GRAPH_ASSIST_ENABLED") or "").strip().lower() not in {"", "false"}:
+        raise PreflightError("会議調整は Work IQ 専用です。MEETING_GRAPH_ASSIST_ENABLED を無効にしてください。")
     if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
         raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
     base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")

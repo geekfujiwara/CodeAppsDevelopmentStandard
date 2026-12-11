@@ -104,10 +104,19 @@ class VersionBodyTests(unittest.TestCase):
 
 
 class MeetingRoutinePreflightTests(unittest.TestCase):
+    def test_graph_assistance_cannot_be_enabled_for_meetings(self) -> None:
+        for value in ("true", "1", "unexpected"):
+            with self.subTest(value=value), patch.dict(
+                publish.os.environ, {"MEETING_GRAPH_ASSIST_ENABLED": value}, clear=True
+            ):
+                with self.assertRaisesRegex(publish.PreflightError, "Work IQ"):
+                    publish.check_meeting_deadline()
+
     def test_only_a_completed_native_delivery_on_this_agent_is_readiness_evidence(self) -> None:
         proof = "meeting-wire-check"
         action = {"type": "invoke_agent_invocations_api", "agent_name": "teammate",
-                  "input": {"type": "schedule_op", "op": "list"}}
+                  "input": {"type": "schedule_op", "op": "list",
+                            "args": {"owner_id": str(publish.uuid.UUID(int=1, version=4))}}}
         routine = {"name": proof, "updated_at": 200, "authorization": {"identity": "agent"},
                    "triggers": {"deadline": {"type": "timer", "at": 380}}, "action": action}
         run = {"attempt_source": "timer_delivery", "trigger_type": "timer", "trigger_name": "deadline",
@@ -119,6 +128,7 @@ class MeetingRoutinePreflightTests(unittest.TestCase):
             (routine, [{**run, "attempt_source": "manual_dispatch"}], False),
             (routine, [run, run], False),
             ({**routine, "action": {**action, "agent_name": "another-agent"}}, [run], False),
+            ({**routine, "action": {**action, "input": {"type": "schedule_tick"}}}, [run], False),
             ({**routine, "updated_at": 381}, [run], False),
         )
         for definition, runs, allowed in cases:
