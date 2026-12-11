@@ -138,9 +138,12 @@ class WorkIQ:
             "tenantPolicyChanged": False, "tenantWideConsent": False,
         }
 
-    def runtime_catalog(self, arm, ai, *, apply: bool, expected_hash: str | None) -> tuple[str, list[str]] | None:
+    def runtime_catalog(
+        self, arm, ai, *, apply: bool, expected_hash: str | None, disable_approval: bool = False,
+    ) -> tuple[str, list[str]] | None:
         self.check_connection(arm)
-        tool = {**self.tool, "allowed_tools": [], "require_approval": RUNTIME_APPROVAL}
+        approval = "never" if disable_approval else RUNTIME_APPROVAL
+        tool = {**self.tool, "allowed_tools": [], "require_approval": approval}
         response = ai.get(self.runtime_toolbox + API, timeout=60)
         current = None
         if response.status_code != 404:
@@ -154,15 +157,21 @@ class WorkIQ:
             identity = ("type", "server_label", "server_url", "project_connection_id")
             if len(before) != 1 or any(before[0].get(key) != tool[key] for key in identity):
                 raise ValueError("A different runtime toolbox exists; refusing to replace it.")
-            if before[0].get("allowed_tools") or before[0].get("require_approval") != RUNTIME_APPROVAL:
-                if before[0].get("allowed_tools") or before[0].get("require_approval") != "always":
+            current_approval = before[0].get("require_approval")
+            if before[0].get("allowed_tools") or current_approval != approval:
+                supported_prior = (
+                    current_approval in (RUNTIME_APPROVAL, "always")
+                    if disable_approval else current_approval == "always"
+                )
+                if before[0].get("allowed_tools") or not supported_prior:
                     raise ValueError("Unexpected Work IQ approval settings; refusing to override them.")
                 version = None
         if version is None:
             plan = {"toolbox": self.runtime_toolbox, "tool": tool, "prior_default": current}
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
-            print(f"Work IQ full catalog: separate project toolbox, no grants or tenant policy changes; PLAN_HASH={digest}",
-                  flush=True)
+            action = "disable Foundry approval for Work IQ calls" if disable_approval else "stage Work IQ catalog"
+            print(f"Work IQ: {action}; project-scoped toolbox only, no grants or tenant policy changes; "
+                  f"PLAN_HASH={digest}", flush=True)
             if not apply:
                 return None
             if expected_hash != digest:
@@ -253,6 +262,8 @@ def main() -> int:
     parser.add_argument("--expected-hash")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--runtime-catalog", action="store_true", help="Stage and list the separate full Work IQ catalog.")
+    parser.add_argument("--disable-runtime-approval", action="store_true",
+                        help="Set require_approval=never for every tool in the runtime catalog.")
     action.add_argument("--teams-oauth-plan", action="store_true",
                         help="Show the principal-scoped OAuth plan when the Teams channel lacks caller context.")
     parser.add_argument("--check-runtime-pin", action="store_true",
@@ -260,6 +271,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.check_runtime_pin and (not args.runtime_catalog or args.apply):
         parser.error("--check-runtime-pin requires read-only --runtime-catalog.")
+    if args.disable_runtime_approval and not args.runtime_catalog:
+        parser.error("--disable-runtime-approval requires --runtime-catalog.")
     if args.teams_oauth_plan and args.apply:
         parser.error("--teams-oauth-plan never creates apps or grants consent.")
     try:
@@ -282,7 +295,10 @@ def main() -> int:
                 print(json.dumps({**plan, "planHash": hashlib.sha256(canonical.encode()).hexdigest()}, indent=2))
                 return 0
             if args.runtime_catalog:
-                catalog = setup.runtime_catalog(arm, ai, apply=args.apply, expected_hash=args.expected_hash)
+                catalog = setup.runtime_catalog(
+                    arm, ai, apply=args.apply, expected_hash=args.expected_hash,
+                    disable_approval=args.disable_runtime_approval,
+                )
                 if catalog is None:
                     return 2
                 version, names = catalog

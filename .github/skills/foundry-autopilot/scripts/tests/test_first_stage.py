@@ -1081,6 +1081,59 @@ class AcceptanceTests(unittest.TestCase):
         arm.put.assert_not_called()
         ai.post.assert_not_called()
 
+    def test_runtime_catalog_can_disable_foundry_approval_with_a_hash_bound_new_version(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        names = sorted(work_iq.RUNTIME_READ_TOOLS | work_iq.RUNTIME_WRITE_TOOLS)
+
+        class Response:
+            def __init__(self, payload, status=200):
+                self.status_code = status
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+            def raise_for_status(self):
+                return None
+
+        arm, ai = Mock(), Mock()
+        pilot.check_connection = Mock()
+        ai.get.side_effect = [
+            Response({"default_version": "2"}),
+            Response({"tools": [{"type": "mcp", "server_label": "workiq",
+                                 "server_url": work_iq.WORK_IQ_ENDPOINT,
+                                 "project_connection_id": "sample-work-iq", "allowed_tools": [],
+                                 "require_approval": work_iq.RUNTIME_APPROVAL}]}),
+            Response({"tools": [{"type": "mcp", "server_label": "workiq",
+                                 "server_url": work_iq.WORK_IQ_ENDPOINT,
+                                 "project_connection_id": "sample-work-iq", "allowed_tools": [],
+                                 "require_approval": "never"}]}),
+            Response({"default_version": "2"}),
+            Response({"default_version": "3"}),
+        ]
+        ai.post.side_effect = [
+            Response({"version": "3"}),
+            Response({"result": {"tools": [{"name": f"workiq___{name}"} for name in names]}}),
+        ]
+        tool = {**pilot.tool, "allowed_tools": [], "require_approval": "never"}
+        plan = {"toolbox": pilot.runtime_toolbox, "tool": tool, "prior_default": "2"}
+        expected_hash = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+        version, discovered = pilot.runtime_catalog(
+            arm, ai, apply=True, expected_hash=expected_hash, disable_approval=True,
+        )
+
+        self.assertEqual(version, "3")
+        self.assertEqual(discovered, names)
+        self.assertEqual(ai.post.call_args_list[0].kwargs["json"]["tools"], [tool])
+        ai.patch.assert_called_once_with(
+            pilot.runtime_toolbox + work_iq.API, timeout=60, json={"default_version": "3"},
+        )
+
     def test_work_iq_document_requires_the_same_link_and_read_only_file_bytes(self):
         data = b"actual HTML"
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
