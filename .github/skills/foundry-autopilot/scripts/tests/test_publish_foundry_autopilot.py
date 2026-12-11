@@ -94,6 +94,48 @@ class VersionBodyTests(unittest.TestCase):
         self.assertEqual(env_vars["EVAL_JUDGE_DEPLOYMENT"], "gpt-judge")
 
 
+    def test_meeting_routine_exposes_invocations_without_enabling_the_periodic_timer(self) -> None:
+        config = {**BASE_ENV, "MEETING_COORDINATION_ENABLED": "true", "SCHEDULE_ENABLED": "false"}
+        with patch.dict(publish.os.environ, config, clear=True):
+            body = publish.build_version_body()
+        self.assertIn({"protocol": "invocations", "version": "v1"}, body["definition"]["container_protocol_versions"])
+        self.assertIn("invocations", body["agent_endpoint"]["protocol_configuration"])
+        self.assertEqual(body["definition"]["environment_variables"]["SCHEDULE_ENABLED"], "false")
+
+
+class MeetingRoutinePreflightTests(unittest.TestCase):
+    def test_only_a_completed_native_delivery_on_this_agent_is_readiness_evidence(self) -> None:
+        proof = "meeting-wire-check"
+        action = {"type": "invoke_agent_invocations_api", "agent_name": "teammate",
+                  "input": {"type": "schedule_op", "op": "list"}}
+        routine = {"name": proof, "updated_at": 200, "authorization": {"identity": "agent"},
+                   "triggers": {"deadline": {"type": "timer", "at": 380}}, "action": action}
+        run = {"attempt_source": "timer_delivery", "trigger_type": "timer", "trigger_name": "deadline",
+               "scheduled_fire_at": 380, "action_type": action["type"], "phase": "completed"}
+        cases = (
+            (routine, [run], True),
+            (routine, [], False),
+            (routine, [{**run, "phase": "failed", "error_status_code": 400}], False),
+            (routine, [{**run, "attempt_source": "manual_dispatch"}], False),
+            (routine, [run, run], False),
+            ({**routine, "action": {**action, "agent_name": "another-agent"}}, [run], False),
+            ({**routine, "updated_at": 381}, [run], False),
+        )
+        for definition, runs, allowed in cases:
+            with self.subTest(definition=definition, runs=runs):
+                foundry = Mock()
+                foundry.get.side_effect = [
+                    Mock(status_code=200, json=Mock(return_value=definition)),
+                    Mock(status_code=200, json=Mock(return_value={"data": runs})),
+                ]
+                with patch.dict(publish.os.environ, {"MEETING_ROUTINE_VERIFICATION_NAME": proof}):
+                    if allowed:
+                        publish.check_meeting_routine_evidence(foundry, "https://example.test", "teammate", 150)
+                    else:
+                        with self.assertRaises(publish.PreflightError):
+                            publish.check_meeting_routine_evidence(foundry, "https://example.test", "teammate", 150)
+
+
 class ActivityProtocolVersionTests(unittest.TestCase):
     """The declared version decides which container path the gateway posts to (troubleshooting #93)."""
 

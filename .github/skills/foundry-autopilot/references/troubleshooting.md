@@ -3070,12 +3070,13 @@ Code Apps connectorのFile/Image operationを使う場合も、base64 / `$conten
 URLへ正規化し、不正なbase64はUI linkを作る前に拒否する。PDFは既定CSPでframeを広げず、
 download linkへする。
 
-## 138. 会議の単発タイマーを作成できない、または OAuth コールバックを取得できない
+## 138. 会議の Foundry 単発ルーチンが Invocations で失敗する
 
-Consumption の Request で `EnableSchemaValidation` を有効にすると、入力スキーマの `pattern` は
-`TriggerInputSchemaNotSupported` で拒否される。ARM デプロイ全体の validate が成功しても、
-Logic Apps プロバイダー固有の検証とは別。`listCallbackUrl` が返す `api-version` も固定値と仮定しない。
-
-**恒久対策済み**: `provision_meeting_deadline.py` は作成の前に Microsoft.Logic の validate を実行する。
-Request では長さを検査し、ランタイムはキー・トークンの文字種と保存済み単回トークンを照合する。
-読み戻しは返されたサポート対象の `api-version` のみを保持し、SAS 付与や既存定期タイマーへの切り替えは行わない。
+ルーチンの作成・設定の読み戻しが成功し、同じ JSON を直接 Invocations に送ると HTTP 200 でも、単発実行では
+`timer_delivery` が HTTP 400 `unsupported type` で失敗することがある。Routines が送った本文の形は未確定。
+これは発火しなかった場合や Work IQ の拒否とは別なので、エージェント権限の追加や旧 Logic App への切り替えで補わない。
+`publish_foundry_autopilot.py --check` は `MEETING_ROUTINE_VERIFICATION_NAME` の実行履歴1件が正常完了でなければ
+有効化を止める。直接呼び出しや `queued` だけでは合格にしない。ホストのマネージド ID による作成と Activity の本人委任は別途実測する。
+`meeting_state.py` は単発時刻・宛先・エージェント ID・入力を読み戻し、履歴の `timer_delivery` を確認できない場合は
+Teams の期限処理を開始しない。旧 Logic App には切り替えない。ルーチン起動済みでも Activity で採用ユーザーの
+Work IQ 委任が取得できない場合は招待しない。

@@ -82,41 +82,6 @@ class MeetingStateBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MeetingTimerTests(unittest.TestCase):
-    def test_workflow_uses_a_single_authenticated_request_and_original_deadline(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
-        from provision_meeting_deadline import OWNER as MANAGED_BY, TRIGGER, confirm_workflow, workflow_body
-
-        with patch.dict(os.environ, {"FOUNDRY_PROJECT_ENDPOINT": "https://example.com/api/projects/test",
-                                     "AZURE_TENANT_ID": TENANT, "AGENT_NAME": "test-agent"}):
-            expected = workflow_body(AGENT, location="westus3")
-        live = copy.deepcopy(expected)
-        live["identity"]["principalId"] = PARTICIPANT
-        props = live["properties"]
-        self.assertEqual(list(props["definition"]["triggers"]), [TRIGGER])
-        self.assertEqual(props["definition"]["triggers"][TRIGGER]["type"], "Request")
-        self.assertEqual(props["definition"]["actions"]["Wait_until_due"]["inputs"]["until"]["timestamp"],
-                         "@triggerBody()?['due']")
-        self.assertEqual(live["tags"]["managed-by"], MANAGED_BY)
-        confirm_workflow(live, expected)
-        props["accessControl"]["triggers"]["sasAuthenticationPolicy"]["state"] = "Enabled"
-        with self.assertRaisesRegex(ValueError, "OAuth-only"):
-            confirm_workflow(live, expected)
-
-    def test_consumption_callback_uses_the_returned_api_version_without_sas(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
-        from provision_meeting_deadline import TRIGGER, callback_url
-
-        base = f"https://prod-00.westus.logic.azure.com/workflows/{'a' * 32}/triggers/{TRIGGER}/paths/invoke"
-        queries = {"api-version": "2016-06-01"}
-        endpoint = callback_url({"basePath": base, "queries": queries})
-        self.assertEqual(endpoint, f"{base}?api-version=2016-06-01")
-        self.assertTrue(state_module.valid_deadline_url(endpoint))
-        self.assertFalse(state_module.valid_deadline_url(f"{endpoint}&sig=test"))
-        with self.assertRaisesRegex(ValueError, "unexpected callback endpoint"):
-            callback_url({"basePath": base, "queries": {**queries, "sig": "test"}})
-
     def test_regular_schedule_is_unchanged(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
@@ -126,7 +91,7 @@ class MeetingTimerTests(unittest.TestCase):
             timer = workflow_body("eastus", 15, "test-agent")
             self.assertEqual(timer["properties"]["definition"]["triggers"]["Every_tick"]["recurrence"]["interval"], 15)
 
-    def test_scaffolded_provisioner_finds_the_shared_skill_from_an_independent_project(self):
+    def test_scaffolded_acceptance_can_plan_a_routine_from_an_independent_project(self):
         sys.path.insert(0, str(ROOT / "scripts"))
         self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
         from scaffold_ai_teammate import build_plan, copy_first_stage
@@ -138,41 +103,86 @@ class MeetingTimerTests(unittest.TestCase):
             copy_first_stage(ROOT, build_plan(decisions, target), decisions)
             env = {key: value for key, value in os.environ.items()
                    if key not in {"FOUNDRY_AUTOPILOT_SKILL_ROOT", "PYTHONPATH"}}
+            env["PYTHONIOENCODING"] = "utf-8"
             result = subprocess.run(
-                [sys.executable, str(target / "scripts" / "provision_meeting_deadline.py"),
-                 "--agent-principal", AGENT],
-                cwd=target, env=env, capture_output=True, text=True, timeout=30,
+                [sys.executable, str(target / "scripts" / "test_meeting_coordination_live.py"),
+                 "--without-materials"],
+                cwd=target, env=env, capture_output=True, encoding="utf-8", timeout=30,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Plan only:", result.stdout)
+        self.assertIn("one-shot Foundry routine", result.stdout)
 
 
 class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
-    async def test_only_accepted_response_confirms_registration(self):
-        endpoint = (f"https://prod-00.westus.logic.azure.com/workflows/{'a' * 32}"
-                    "/triggers/On_approved_meeting/paths/invoke?api-version=2016-06-01")
+    def setUp(self):
+        self.key, self.request_id = "a" * 64, "m-0123456789ab"
+        self.endpoint = "https://example.services.ai.azure.com/api/projects/test"
+        self.row = {"key": self.key, "id": self.request_id, "subject": "private", "run_token": "x" * 32,
+                    "next_run": NOW.replace(microsecond=200000).isoformat()}
         credential = types.SimpleNamespace(get_token=AsyncMock(return_value=types.SimpleNamespace(token="mi-token")))
-        post = AsyncMock(side_effect=[httpx.Response(202), httpx.Response(403)])
+        with patch.dict(os.environ, {"FOUNDRY_PROJECT_ENDPOINT": self.endpoint, "FOUNDRY_AGENT_NAME": "test-agent"}):
+            self.routine = state_module.MeetingDeadline(credential)
+
+    async def test_registration_reads_back_one_native_timer_and_never_stores_the_activity_token(self):
+        saved = {}
+        drift = False
+        exists = False
+        writes = []
+
+        def service(request):
+            self.assertEqual(str(request.url), f"{self.endpoint}/routines/meeting-deadline-{self.request_id}?api-version=v1")
+            self.assertEqual(request.headers["Authorization"], "Bearer mi-token")
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                writes.append(body)
+                self.assertEqual(body["triggers"], {"deadline": {"type": "timer", "at": int(NOW.timestamp()) + 1}})
+                self.assertEqual(body["authorization"], {"identity": "agent"})
+                self.assertEqual(body["action"], {"type": "invoke_agent_invocations_api", "agent_name": "test-agent",
+                                                 "input": {"type": state_module.WAKE_TYPE, "key": self.key,
+                                                           "request_id": self.request_id}})
+                saved.update(body, name=f"meeting-deadline-{self.request_id}")
+                if drift:
+                    saved["authorization"]["identity"] = "creator"
+                return httpx.Response(200, json=saved)
+            return httpx.Response(200, json=saved) if saved or exists else httpx.Response(404)
+
+        for mode in ("native", "wrong-identity", "existing"):
+            saved.clear()
+            drift, exists = mode == "wrong-identity", mode == "existing"
+            async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+                context = AsyncMock()
+                context.__aenter__.return_value = client
+                with patch.object(state_module.httpx, "AsyncClient", return_value=context):
+                    if drift or exists:
+                        with self.assertRaisesRegex(RuntimeError, "did not match|reserve"):
+                            await self.routine.register(self.row)
+                    else:
+                        await self.routine.register(self.row)
+        self.assertEqual(len(writes), 2)
+
+    async def test_queued_or_manual_attempt_does_not_authorize_activity(self):
+        run = {"attempt_source": "timer_delivery", "trigger_type": "timer", "trigger_name": "deadline",
+               "action_type": state_module.ROUTINE_ACTION, "scheduled_fire_at": int(NOW.timestamp()) + 1}
+        get = AsyncMock(side_effect=[
+            httpx.Response(200, json={"data": [{**run, "phase": "queued"}]}, request=httpx.Request("GET", self.endpoint)),
+            httpx.Response(200, json={"data": [{**run, "phase": "dispatching", "attempt_source": "manual_dispatch"}]},
+                           request=httpx.Request("GET", self.endpoint)),
+            httpx.Response(200, json={"data": [{**run, "phase": "dispatching"}]}, request=httpx.Request("GET", self.endpoint)),
+        ])
         client = AsyncMock()
-        client.__aenter__.return_value = types.SimpleNamespace(post=post)
-        with patch.dict(os.environ, {"MEETING_DEADLINE_URL": endpoint}), \
-                patch.object(state_module.httpx, "AsyncClient", return_value=client):
-            registration = state_module.MeetingDeadline(credential)
-            row = {"key": "a" * 64, "run_token": "x" * 32, "next_run": NOW.isoformat(), "subject": "private"}
-            await registration.register(row)
-            post.assert_awaited_once_with(
-                endpoint, headers={"Authorization": "Bearer mi-token"},
-                json={"key": row["key"], "token": row["run_token"], "due": "2026-12-11T00:00:00Z"},
-            )
-            with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
-                await registration.register(row)
+        client.__aenter__.return_value = types.SimpleNamespace(get=get)
+        with patch.object(state_module.httpx, "AsyncClient", return_value=client):
+            self.assertFalse(await self.routine.verify_dispatch(self.row))
+            self.assertFalse(await self.routine.verify_dispatch(self.row))
+            self.assertTrue(await self.routine.verify_dispatch(self.row))
 
     async def test_invocations_dispatch_only_the_redeemable_meeting(self):
         host_module = importlib.import_module(f"{PACKAGE.__name__}.schedule_host")
-        key, token = "a" * 64, "x" * 32
-        row = {"key": key, "run_token": token}
-        pending = AsyncMock(side_effect=[None, (row, "etag")])
-        coordinator = types.SimpleNamespace(pending_deadline=pending)
+        row = {**self.row, "run_token": "x" * 32}
+        pending = AsyncMock(side_effect=[None, row, row])
+        verify = AsyncMock(side_effect=[False, True])
+        coordinator = types.SimpleNamespace(pending_routine=pending,
+                                            deadline=types.SimpleNamespace(verify_dispatch=verify))
         host = types.SimpleNamespace(
             agent_instance=types.SimpleNamespace(meeting_coordinator=coordinator),
             agent_app=types.SimpleNamespace(activity=Mock(return_value=lambda handler: handler)),
@@ -183,20 +193,23 @@ class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
         _, invocations = app.router.add_post.call_args.args
         request = types.SimpleNamespace(json=AsyncMock(side_effect=[
             {"type": "meeting_state", "payload": {"op": "save"}},
-            {"type": state_module.WAKE_TYPE, "key": key, "token": "y" * 32},
-            {"type": state_module.WAKE_TYPE, "key": key, "token": token},
+            {"type": state_module.WAKE_TYPE, "key": self.key, "token": "x" * 32},
+            *[{"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}] * 3,
         ]))
         with patch.object(host_module, "OP_IDLE_SECONDS", 0), \
                 patch.object(host_module, "stop_own_session", new_callable=AsyncMock), \
                 patch.object(host_module, "post_run_event", new_callable=AsyncMock) as send:
             self.assertEqual((await invocations(request)).status, 400)
+            self.assertEqual((await invocations(request)).status, 400)
             pending.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 409)
+            verify.assert_not_awaited()
+            self.assertEqual((await invocations(request)).status, 503)
             send.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 200)
-            pending.assert_awaited_with(key, token)
+            pending.assert_awaited_with(self.key, self.request_id)
             send.assert_awaited_once()
-            self.assertEqual(send.await_args.args[0], {**row, "id": key})
+            self.assertEqual(send.await_args.args[0], {**row, "id": self.key})
             self.assertEqual(send.await_args.kwargs, {"event": state_module.RUN_EVENT})
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -317,7 +330,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=permission if relative.endswith("/share") else {"value": [permission]})
         self.fail(f"unexpected Graph request {request.method} {relative}")
 
-    async def propose_and_probe(self, *, material=False, fallback=1):
+    async def propose_and_probe(self, *, material=False, fallback=1, registered=True):
         async def find(token, agent, query, _limit, **kwargs):
             self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
             return ([{"id": PARTICIPANT, "displayName": "Test Participant", "mail": MAILS[1]}]
@@ -353,7 +366,8 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(len(self.posted), 1)
         waiting, _ = await self.state.read(self.key)
-        self.deadline.register.assert_awaited_once_with(waiting)
+        self.deadline.register.assert_awaited_once_with({**waiting, "stage": "registering"})
+        self.assertEqual(waiting["stage"], "waiting" if registered else "registering")
         self.assertEqual(graph_module.moment(waiting["next_run"]) - NOW, timedelta(minutes=3))
         return waiting
 
@@ -364,9 +378,12 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         row = await self.propose_and_probe(material=True)
         self.assertEqual(self.files, [b"synthetic-image"])
         self.clock += timedelta(minutes=2, seconds=59)
+        self.assertIsNone(await self.meeting.pending_routine(self.key, row["id"]))
         self.assertIsNone(await self.meeting.pending_deadline(self.key, row["run_token"]))
         self.assertIsNone(await self.claim(row))
         self.clock += timedelta(seconds=1)
+        self.assertIsNone(await self.meeting.pending_routine(self.key, "m-223456789abc"))
+        self.assertEqual(await self.meeting.pending_routine(self.key, row["id"]), row)
         self.assertIsNone(await self.meeting.pending_deadline(self.key, "x" * 32))
         self.assertEqual((await self.meeting.pending_deadline(self.key, row["run_token"]))[0], row)
         claimed = await asyncio.gather(self.claim(row), self.claim(row))
@@ -387,6 +404,14 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(entry["runtime_version"], "test-version")
             self.assertEqual(entry["conversation_id"], CHAT)
             self.assertNotIn(row["subject"], str(entry))
+
+    async def test_uncertain_routine_registration_never_arms_the_meeting(self):
+        self.deadline.register.side_effect = RuntimeError("Unknown routine creation result")
+        row = await self.propose_and_probe(registered=False)
+        self.clock += timedelta(minutes=3)
+        self.assertIsNone(await self.meeting.pending_routine(self.key, row["id"]))
+        self.assertIsNone(await self.claim(row))
+        self.assertEqual(self.events, [])
 
     async def test_unrecognized_reply_conflict_or_late_timer_never_book(self):
         row = await self.propose_and_probe()

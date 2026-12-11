@@ -377,8 +377,8 @@ class TeammateAgent(AgentInterface):
         if meeting_state.enabled():
             from .meeting_coordinator import MeetingCoordinator
 
-            if self.schedule_client is None or not isinstance(self._credential, ManagedIdentityCredential):
-                raise ValueError("Meeting coordination requires Invocations and the hosted agent's managed identity.")
+            if not isinstance(self._credential, ManagedIdentityCredential):
+                raise ValueError("Meeting coordination requires the hosted agent's managed identity.")
             self.meeting_state = meeting_state.MeetingState(self._credential)
             self.meeting_coordinator = MeetingCoordinator(
                 self.meeting_state,

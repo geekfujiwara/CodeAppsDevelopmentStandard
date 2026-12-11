@@ -97,6 +97,10 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         if agent is None:
             return json_response({"error": "agent is not initialized"}, status=409)
         if kind == MEETING_WAKE:
+            if set(body) != {"type", "key", "request_id"} or not all(
+                isinstance(body[field], str) for field in ("key", "request_id")
+            ):
+                return json_response({"error": "invalid meeting routine input"}, status=400)
             coordinator = getattr(agent, "meeting_coordinator", None)
             if coordinator is None:
                 return json_response({"error": "meeting coordination is not enabled"}, status=409)
@@ -107,10 +111,13 @@ def register_schedule_routes(app: Application, host: Any) -> None:
 
             row = None
             try:
-                found = await coordinator.pending_deadline(str(body.get("key") or ""), str(body.get("token") or ""))
-                if not found:
+                row = await coordinator.pending_routine(body["key"], body["request_id"])
+                if row is None:
                     return json_response({"error": "deadline is not redeemable"}, status=409)
-                row, _ = found
+                if not await coordinator.deadline.verify_dispatch(row):
+                    audit(row, "foundry-routine-unverified", "timer-dispatch-not-visible")
+                    return json_response({"error": "Foundry timer dispatch is not verified"}, status=503)
+                audit(row, "foundry-routine-delivered")
                 await post_run_event({**row, "id": row["key"]}, token, event=MEETING_EVENT)
             except FAILURES as error:
                 if row is not None:

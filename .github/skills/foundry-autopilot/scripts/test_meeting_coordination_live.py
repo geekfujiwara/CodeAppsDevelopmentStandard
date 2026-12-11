@@ -74,6 +74,32 @@ def event_slot(event: dict) -> tuple[datetime, datetime]:
     return result[0], result[1]
 
 
+def routine_evidence(test: Acceptance, request_id: str, sent: datetime) -> dict:
+    from publish_foundry_autopilot import FOUNDRY_SCOPE, ROUTINE_HEADERS
+
+    name = f"meeting-deadline-{request_id}"
+    project = test.env["FOUNDRY_PROJECT_ENDPOINT"].rstrip("/")
+    with test.auth.get_session(FOUNDRY_SCOPE) as foundry:
+        body = test.request(foundry, "GET", f"{project}/routines/{name}/runs",
+                            params={"api-version": "v1"}, headers=ROUTINE_HEADERS, allow_redirects=False)
+    require(not body.get("next_link"), "Routine run history is incomplete.")
+    run = find_single(body["data"], "Foundry routine attempts")
+    if not run:
+        return {}
+    due = datetime.fromtimestamp(run["scheduled_fire_at"], timezone.utc)
+    require(run.get("attempt_source") == "timer_delivery" and run.get("trigger_type") == "timer"
+            and run.get("trigger_name") == "deadline" and run.get("action_type") == "invoke_agent_invocations_api"
+            and 180 <= (due - sent).total_seconds() < 181,
+            "The invocation was not the native three-minute timer.")
+    if run.get("phase") == "failed":
+        code = run.get("error_status_code")
+        http_status = f" (HTTP {code})" if type(code) is int and 400 <= code <= 599 else ""
+        raise ValueError(f"The native Foundry timer could not complete its invocation{http_status}.")
+    if run.get("phase") != "completed":
+        return {}
+    return {"routine": name, "foundryRunId": run["id"]}
+
+
 def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, active: str,
         *, materials: bool) -> dict:
     start, end = fixture_window()
@@ -154,6 +180,8 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
             "An invite appeared before the three-minute deadline.")
 
     def invited():
+        if (datetime.now(timezone.utc) >= deadline and not routine_evidence(test, request_id, at)):
+            return {}
         return find_single(calendar_events(peer), "participant calendar invitations")
 
     event = wait_for(invited, 320)
@@ -197,6 +225,7 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
             body = test.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace}/query", params={"query": query})
         require(not body.get("error"), "Application Insights returned a partial response.")
         required = {"both-available", "proposed", "approved", "workiq-probe-sent", "deadline-registered",
+                    "foundry-routine-delivered",
                     "workiq-replies-verified", "no-reply-verified",
                     "workiq-invite-verified", "invite-verified"}
         required |= ({"graph-free-busy-verified", "materials-verified"} if materials else {"workiq-free-busy-verified"})
@@ -204,6 +233,7 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
                    for row in body["tables"][0]["rows"] if row[0].endswith("outcome=verified")}
         return {"stages": sorted(required)} if required <= present else {}
 
+    native_timer = wait_for(lambda: routine_evidence(test, request_id, at), 120)
     result = wait_for(stages, 300)
     def hub_evidence():
         p = test.prefix
@@ -218,9 +248,9 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     require(len(calendar_events(test.graph)) == len(calendar_events(peer)) == 1 and bool(peer_probe(approved_at)),
             "The final read-back did not find exactly one probe and one invite per account.")
     return {
-        **result, **hub_result, "request": request_id, "subject": subject, "runtime": active,
+        **result, **hub_result, **native_timer, "request": request_id, "subject": subject, "runtime": active,
         "secondsAfterProbe": (created - at).total_seconds(),
-        "cleanup": "Cancel the synthetic event from the organizer and remove the test posts."
+        "cleanup": "Cancel the synthetic event, remove the test posts, and delete the test Foundry routine."
                    + (" Remove the named OneDrive material." if materials else ""),
     }
 
@@ -237,7 +267,7 @@ def main() -> int:
     materials = not args.without_materials
     if not args.execute:
         mode = "approved Graph-assisted free/busy and materials" if materials else "Work IQ free/busy without materials"
-        print(f"Plan only: verify Work IQ probe, reply check and 180–300 s invite with {mode}.")
+        print(f"Plan only: verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite with {mode}.")
         return 0
     try:
         require(bool(args.confirm_test_participants and args.participant_env),

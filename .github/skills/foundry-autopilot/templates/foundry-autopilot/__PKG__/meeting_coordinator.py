@@ -233,22 +233,26 @@ class MeetingCoordinator:
             )
             audit(row, "workiq-probe-sent")
             latest = await self.state.read(key)
-            waiting = {
-                **claimed, "stage": "waiting", "fallback": fallback, "target_chat": chat,
+            registering = {
+                **claimed, "stage": "registering", "fallback": fallback, "target_chat": chat,
                 "message_id": message_id, "sent": sent.isoformat(),
                 "next_run": (sent + WAIT).isoformat(), "run_token": secrets.token_urlsafe(24),
             }
-            if not latest or latest[0] != claimed or not await self.state.save(key, waiting, latest[1]):
+            if not latest or latest[0] != claimed or not await self.state.save(key, registering, latest[1]):
                 raise RuntimeError("The confirmed probe could not be scheduled.")
         except FAILURES as error:
             audit(row, "probe-or-registration", meeting_failure_code(error))
             return f"{row['id']} の打診または期限登録を確認できませんでした。招待せず、自動再送もしません。"
         try:
-            await self.deadline.register(waiting)
+            await self.deadline.register(registering)
+            latest = await self.state.read(key)
+            if (not latest or latest[0] != registering
+                    or not await self.state.save(key, {**registering, "stage": "waiting"}, latest[1])):
+                raise RuntimeError("The confirmed routine could not be armed in meeting state.")
         except FAILURES as error:
             audit(row, "deadline-registration-failed", type(error).__name__)
-            return (f"{row['id']} の打診は送信しましたが、期限の起動は確認できませんでした。"
-                    "登録の成否が不明なため、自動再送せず、招待の結果を確認してください。")
+            return (f"{row['id']} の打診は送信しましたが、Foundry ルーチンの登録を確認できませんでした。"
+                    "自動で再登録せず、会議の状態を確認してください。")
         await self.record(row, "deadline-registered")
         return (
             f"{row['id']} の打診を Teams で送信しました。送信確認から3分後に返信を確認します。"
@@ -316,7 +320,8 @@ class MeetingCoordinator:
                 return "この依頼の相手を一意に確認できませんでした。相手名のみ返信してください。"
             return "この会議依頼は処理済みです。"
         if found and (found[0]["stage"] in {"sending", "booking", "preparing"} or
-                      (found[0]["stage"] == "waiting" and iso_now() <= moment(found[0]["next_run"]) + GRACE)):
+                      (found[0]["stage"] in {"registering", "waiting"}
+                       and iso_now() <= moment(found[0]["next_run"]) + GRACE)):
             return f"{found[0]['id']} が処理中です。新たな打診は送信していません。"
         if requires_material(text) and not images:
             return "今回の依頼で生成した会議用画像を取得できませんでした。資料なしで打診・招待はしません。"
@@ -407,17 +412,26 @@ class MeetingCoordinator:
         await self.record(row, "proposed")
         return offer(row)
 
-    async def pending_deadline(self, key: str, token: str) -> tuple[dict, str] | None:
-        if not re.fullmatch(r"[0-9a-f]{64}", key) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+    async def _waiting_deadline(self, key: str) -> tuple[dict, str] | None:
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
             return None
         found = await self.state.read(key)
         if not found:
             return None
         row, etag = found
-        if (row["stage"] != "waiting" or not secrets.compare_digest(row["run_token"], token)
-                or iso_now() < moment(row["next_run"])):
+        if row["stage"] != "waiting" or iso_now() < moment(row["next_run"]):
             return None
         return row, etag
+
+    async def pending_routine(self, key: str, request_id: str) -> dict | None:
+        found = await self._waiting_deadline(key)
+        return found[0] if found and found[0]["id"] == request_id else None
+
+    async def pending_deadline(self, key: str, token: str) -> tuple[dict, str] | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+            return None
+        found = await self._waiting_deadline(key)
+        return found if found and secrets.compare_digest(found[0]["run_token"], token) else None
 
     async def claim(self, key: str, token: str, chat: str, agent: str) -> dict | None:
         found = await self.pending_deadline(key, token)

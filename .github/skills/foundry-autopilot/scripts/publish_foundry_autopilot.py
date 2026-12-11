@@ -78,6 +78,7 @@ def authentication():
 
 # Foundry gates the digital-worker surface behind this preview feature header.
 DIGITAL_WORKER_HEADER = {"Foundry-Features": "DigitalWorker=V1Preview"}
+ROUTINE_HEADERS = {"Foundry-Features": "Routines=V2Preview"}
 
 # All Agent 365 MCP servers (Mail / Calendar / Teams / Word / Excel / OneDrive) live under
 # this single first-party resource app, which is identical in every tenant.
@@ -455,13 +456,48 @@ def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
 
 
-def check_meeting_deadline(arm) -> None:
-    if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() != "true":
-        return
-    import provision_meeting_deadline as deadline
+def meetings_enabled() -> bool:
+    return (os.environ.get("MEETING_COORDINATION_ENABLED") or "").strip().lower() == "true"
 
-    if not schedules_enabled():
-        raise PreflightError("会議調整には SCHEDULE_ENABLED=true（Invocations）が必要です。")
+
+def check_meeting_routine_evidence(foundry, base: str, agent: str, version_created_at: int | None) -> None:
+    proof = (os.environ.get("MEETING_ROUTINE_VERIFICATION_NAME") or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", proof):
+        raise PreflightError("MEETING_ROUTINE_VERIFICATION_NAME に単発ルーチンの成功証跡を指定してください。")
+    url = f"{base}/routines/{proof}"
+
+    def read(suffix: str) -> dict:
+        response = foundry.get(f"{url}{suffix}", params={"api-version": "v1"},
+                               headers=ROUTINE_HEADERS, timeout=30, allow_redirects=False)
+        if response.status_code != 200:
+            raise PreflightError(f"単発ルーチンの成功証跡を取得できません（HTTP {response.status_code}）。")
+        return response.json()
+
+    routine = read("")
+    triggers, action = routine.get("triggers") or {}, routine.get("action") or {}
+    if (routine.get("name") != proof or (routine.get("authorization") or {}).get("identity") != "agent"
+            or len(triggers) != 1 or action.get("type") != "invoke_agent_invocations_api"
+            or action.get("agent_name") != agent or action.get("agent_endpoint_id") or action.get("session_id")
+            or not isinstance(action.get("input"), dict) or not action["input"]):
+        raise PreflightError("対象エージェントの入力付き単発ルーチンを確認できません。")
+    trigger_name, trigger = next(iter(triggers.items()))
+    at, updated_at = trigger.get("at"), routine.get("updated_at")
+    if (trigger.get("type") != "timer" or type(at) is not int or type(updated_at) is not int
+            or type(version_created_at) is not int or not version_created_at <= updated_at <= at):
+        raise PreflightError("現在のバージョンに対応する単発タイマーの時刻を確認できません。")
+    history = read("/runs")
+    runs = history.get("data") or []
+    if history.get("next_link") or len(runs) != 1:
+        raise PreflightError("単発ルーチンの実行履歴が1件ではありません。")
+    run = runs[0]
+    if (run.get("attempt_source") != "timer_delivery" or run.get("trigger_type") != "timer"
+            or run.get("trigger_name") != trigger_name or run.get("scheduled_fire_at") != at
+            or run.get("action_type") != action["type"] or run.get("phase") != "completed"
+            or run.get("error_status_code") is not None):
+        raise PreflightError("Foundry の単発タイマーから Invocations に正常配信できた証跡がありません。")
+
+
+def check_meeting_deadline() -> None:
     if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
         raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
     base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
@@ -475,10 +511,14 @@ def check_meeting_deadline(arm) -> None:
     if (current.get("status") != "active" or current.get("digital_worker_type") != "m365"
             or not (current.get("blueprint") or {}).get("client_id") or not principal):
         raise PreflightError("現在の Autopilot インスタンスのマネージド ID を確認できません。")
-    workflow, expected_url = deadline.read_workflow(arm, principal)
-    if os.getenv("MEETING_DEADLINE_URL") != expected_url:
-        raise PreflightError("MEETING_DEADLINE_URL が Azure の OAuth 専用コールバックと一致しません。")
-    deadline.require_invoker_role(arm, workflow["identity"]["principalId"])
+    agent = foundry_request("GET", f"{base}/agents/{name}?api-version={api_version}")
+    endpoint = agent.get("agent_endpoint") or {}
+    schemes = {scheme.get("type") for scheme in endpoint.get("authorization_schemes") or []}
+    if "invocations" not in (endpoint.get("protocol_configuration") or {}) or not schemes & {"Entra", "AzureRbac"}:
+        raise PreflightError("会議ルーチンには既存の Entra/AzureRbac 認証付き Invocations が必要です。")
+    with authentication().get_session(FOUNDRY_SCOPE) as foundry:
+        check_meeting_routine_evidence(foundry, base, name, current.get("created_at"))
+    print("  OK Foundry Routines / Entra Invocations（単発実行の証跡を確認）")
 
 
 def mail_invocations_enabled() -> bool:
@@ -489,13 +529,12 @@ def mail_invocations_enabled() -> bool:
 
 
 def invocations_enabled() -> bool:
-    return schedules_enabled() or mail_invocations_enabled()
+    return schedules_enabled() or mail_invocations_enabled() or meetings_enabled()
 
 
 def container_protocols() -> list[dict]:
     version = (os.environ.get("ACTIVITY_PROTOCOL_VERSION") or "").strip() or "v1"
     protocols = [{"protocol": "activity_protocol", "version": version}]
-    # Logic Apps schedule and mailbox triggers both use the Invocations route.
     if invocations_enabled():
         protocols.append({"protocol": "invocations", "version": "v1"})
     return protocols
@@ -540,7 +579,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
-        "MEETING_COORDINATION_ENABLED", "MEETING_GRAPH_ASSIST_ENABLED", "MEETING_DEADLINE_URL",
+        "MEETING_COORDINATION_ENABLED", "MEETING_GRAPH_ASSIST_ENABLED",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -1236,9 +1275,8 @@ def main() -> int:
         scopes = preflight(display_name, env_path)
         version_body = build_version_body()
         assert_autopilot_version_body(version_body)
-        if os.environ.get("MEETING_COORDINATION_ENABLED", "").lower() == "true":
-            with authentication().get_session(ARM_SCOPE) as arm:
-                check_meeting_deadline(arm)
+        if meetings_enabled():
+            check_meeting_deadline()
         app_version = os.environ.get("TEAMS_APP_VERSION", "1.0.0")
         if args.bump_version:
             app_version = bump_patch(app_version)
