@@ -356,6 +356,12 @@ class DecisionTests(unittest.TestCase):
             (target / "regression").mkdir()
             plan = scaffold.build_plan(answers(), target)
             scaffold.copy_first_stage(SCRIPTS.parent, plan, answers())
+            diagnostic = subprocess.run(
+                [sys.executable, "-B", str(target / "scripts" / "collect_agent_trace.py"), "--help"],
+                cwd=target, capture_output=True, text=True,
+            )
+            self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
+            self.assertIn("--expected-version", diagnostic.stdout)
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())

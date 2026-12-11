@@ -10,7 +10,13 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))
+SCRIPT_ROOT = Path(__file__).resolve().parent
+if not (SCRIPT_ROOT / "autopilot_monitoring.py").is_file():
+    from run_first_stage import skill_root
+
+    SCRIPT_ROOT = skill_root(SCRIPT_ROOT.parent) / "scripts"
+    sys.path.insert(0, str(SCRIPT_ROOT))
+sys.path.insert(0, str(SCRIPT_ROOT.parents[1] / "standard" / "scripts"))
 
 from autopilot_monitoring import ARM, LOGS, Destination, project_resource_id, select_connection
 from scaffold_ai_teammate import load_dotenv
@@ -72,6 +78,31 @@ def collect(logs, destination: Destination, queries: dict[str, str]) -> dict[str
     return result
 
 
+def verify_request_attribution(result: dict[str, list[dict]], agent: str, version: str) -> None:
+    if not agent.strip() or re.fullmatch(r"[1-9][0-9]*", version) is None:
+        raise ValueError("Expected agent and positive numeric version are required.")
+    observed: set[tuple[str, str]] = set()
+    for row in result["AppRequests"]:
+        properties = row.get("Properties") or {}
+        if isinstance(properties, str):
+            properties = json.loads(properties)
+        if not isinstance(properties, dict):
+            raise ValueError("Invalid request span properties.")
+        name = properties.get("gen_ai.agent.name") or properties.get("azure.ai.agentserver.agent_name")
+        runtime = properties.get("agent.version") or properties.get("gen_ai.agent.version")
+        identifier = str(properties.get("gen_ai.agent.id") or "")
+        if identifier.startswith(agent + ":"):
+            name = name or agent
+            runtime = runtime or identifier.removeprefix(agent + ":")
+        if name and runtime:
+            observed.add((str(name), str(runtime)))
+    if observed != {(agent, version)}:
+        raise ValueError(
+            "Request spans do not unambiguously confirm the expected agent/version. "
+            "Dependency content, quoted request IDs and evaluation-agent history are not attribution."
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
@@ -79,7 +110,11 @@ def main() -> int:
     parser.add_argument("--start", required=True, help="Inclusive ISO 8601 time with timezone.")
     parser.add_argument("--end", required=True, help="Exclusive ISO 8601 time with timezone.")
     parser.add_argument("--raw-output", type=Path, help="New local file for sensitive unredacted telemetry.")
+    parser.add_argument("--expected-agent", help="Require request-span attribution to this deployed agent.")
+    parser.add_argument("--expected-version", help="Require the deployed version, not a quoted history version.")
     args = parser.parse_args()
+    if bool(args.expected_agent) != bool(args.expected_version):
+        parser.error("--expected-agent and --expected-version must be supplied together.")
     env = load_dotenv(args.env)
     for key, value in env.items():
         os.environ.setdefault(key, value)
@@ -103,6 +138,9 @@ def main() -> int:
         print("Unredacted telemetry saved locally; do not publish or share without authorization.")
     for table in TABLES:
         print(f"{table}: {len(result[table])}")
+    if args.expected_agent:
+        verify_request_attribution(result, args.expected_agent, args.expected_version)
+        print("Request spans confirm the expected agent and version; business outcome is still unverified.")
     if not result["AppRequests"]:
         print("Warning: no request span found; agent/version attribution is unverified.", file=sys.stderr)
     print("Counts do not establish root cause, user-visible delivery, or complete telemetry.")

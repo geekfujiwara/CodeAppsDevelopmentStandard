@@ -3098,11 +3098,19 @@ Foundry の Trace タブにある Hosted agent のスパンは、接続された
 別々の証跡と二重計上せず、[公式ガイド](https://learn.microsoft.com/azure/foundry/observability/quickstarts/quickstart-tracing-hosted-agent) と
 [Logs Query API](https://learn.microsoft.com/azure/azure-monitor/logs/api/request-format) に従って、
 同一 `OperationId` の requests・dependencies・traces・exceptions を API で取得する。
+requestId の検索一致が評価用にコピーされた会話や LLM 入力履歴に含まれる場合があるため、
+文字列一致を元のツール実行証跡とは扱わない。`--expected-agent` と `--expected-version` を
+併用して request span の主体・版を照合する。欠落・不一致は終了コード2で停止する。
+この照合は業務操作や配信の成功判定ではない。
+Graph のチャット作成と投稿は別権限の操作だが、API で対応していることは対象テナントでの
+許可を意味しない。Work IQ の policy 拒否を別経路へ自動転送せず、経路変更は組織による
+対象操作の許可と採用エージェント本人の権限を確認した独立の設計判断として扱う。
 
 ```powershell
 python .github/skills/foundry-autopilot/scripts/collect_agent_trace.py `
   --env .env --trace-id <32桁のtrace-id> `
   --start <ISO8601開始時刻> --end <ISO8601終了時刻> `
+  --expected-agent <対象agent名> --expected-version <実行版番号> `
   --raw-output <Git管理外の新規ローカルファイル>
 ```
 

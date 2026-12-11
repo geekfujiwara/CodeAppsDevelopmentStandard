@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from autopilot_monitoring import Destination
-from collect_agent_trace import MAX_ROWS, build_queries, collect, parse_time
+from collect_agent_trace import MAX_ROWS, build_queries, collect, parse_time, verify_request_attribution
 
 
 class Response:
@@ -71,6 +71,37 @@ class CollectAgentTraceTests(unittest.TestCase):
             with self.subTest(responses=len(responses)):
                 with self.assertRaises(ValueError):
                     collect(Logs(responses), self.destination, self.queries)
+
+    def test_quoted_failure_in_evaluation_history_is_not_request_attribution(self):
+        result = {
+            "AppRequests": [],
+            "AppDependencies": [{"Properties": {
+                "gen_ai.agent.name": "evaluation-agent", "gen_ai.agent.version": "8",
+                "gen_ai.input.messages": "Quoted agent: teammate, version: 78, requestId: failure",
+            }}],
+        }
+        with self.assertRaises(ValueError):
+            verify_request_attribution(result, "teammate", "78")
+
+    def test_expected_request_version_and_conflicting_requests(self):
+        correct = {"Properties": {"gen_ai.agent.name": "teammate", "agent.version": "78"}}
+        result = {"AppRequests": [correct]}
+        verify_request_attribution(result, "teammate", "78")
+        with self.assertRaises(ValueError):
+            verify_request_attribution(result, "teammate", "79")
+        result["AppRequests"].append({"Properties": {
+            "gen_ai.agent.name": "evaluation-agent", "gen_ai.agent.version": "8",
+        }})
+        with self.assertRaises(ValueError):
+            verify_request_attribution(result, "teammate", "78")
+
+    def test_request_identity_from_versioned_id_and_serialized_properties(self):
+        result = {"AppRequests": [{"Properties": '{"gen_ai.agent.id":"teammate:78"}'}]}
+        verify_request_attribution(result, "teammate", "78")
+        result["AppRequests"] = [{"Properties": {
+            "azure.ai.agentserver.agent_name": "teammate", "gen_ai.agent.version": "78",
+        }}]
+        verify_request_attribution(result, "teammate", "78")
 
 
 if __name__ == "__main__":
