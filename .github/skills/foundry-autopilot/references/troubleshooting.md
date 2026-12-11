@@ -3080,3 +3080,11 @@ download linkへする。
 `meeting_state.py` は単発時刻・宛先・エージェント ID・入力を読み戻し、履歴の `timer_delivery` を確認できない場合は
 Teams の期限処理を開始しない。旧 Logic App には切り替えない。ルーチン起動済みでも Activity で採用ユーザーの
 Work IQ 委任が取得できない場合は招待しない。
+
+**限定対策**: `/invocations` は直接JSONまたはJSON文字列を処理し、`input`・`payload`・`body`・`data`・`value`
+のうち既知typeを持つwrapperが一意な場合だけ中身を取り出す。複数候補・未知形状は拒否する。
+形状ログには許可したキー名・値の型・その他キー数だけを出し、本文値や要求のContent-Typeは記録しない。
+サーバー側の `aiohttp.web.Request.json()` にクライアント側の `content_type` 引数を渡すと全入力が HTTP 500 になるため、
+実 HTTP リクエストで正常 JSON と不正 JSON を回帰検証する。モックだけでは引数不一致を見逃す。
+読み取り専用の合成入力では `timer_delivery` 正常完了と発行ゲートを実測したが、配送された本文の形は未確定。
+これは原因の証明や会議 E2E の合格ではなく、ホストの ID による登録・Activity の委任と Work IQ は別途検証する。

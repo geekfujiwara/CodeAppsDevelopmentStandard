@@ -15,6 +15,7 @@ event carries only a schedule id and a single-use token; the schedule itself com
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -39,6 +40,58 @@ logger = logging.getLogger(__name__)
 ROUTE = "/invocations"
 # Keep the op session warm briefly for follow-up calls (create then list), then release it.
 OP_IDLE_SECONDS = 60
+
+
+def _payload_shape(value: Any, depth: int = 0) -> str:
+    if isinstance(value, dict):
+        if depth >= 2:
+            return "object"
+        visible = {"type", "input", "payload", "body", "data", "messages", "value"}
+        fields = [
+            f"{key}:{_payload_shape(item, depth + 1)}"
+            for key, item in sorted(value.items())
+            if key in visible
+        ]
+        hidden = len(value) - sum(key in visible for key in value)
+        if hidden:
+            fields.append(f"other:{hidden}")
+        return "object{" + ",".join(fields) + "}"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, str):
+        return "string"
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return type(value).__name__
+
+
+def _normalize_invocation_body(body: Any, supported_types: tuple[str, ...], depth: int = 0) -> Any:
+    if depth >= 3:
+        return body
+    if isinstance(body, str):
+        try:
+            decoded = json.loads(body)
+        except json.JSONDecodeError:
+            return body
+        return _normalize_invocation_body(decoded, supported_types, depth + 1)
+    if not isinstance(body, dict):
+        return body
+    if body.get("type") in supported_types:
+        return body
+    candidates = [
+        _normalize_invocation_body(body[key], supported_types, depth + 1)
+        for key in ("input", "payload", "body", "data", "value")
+        if key in body
+    ]
+    candidates = [
+        candidate for candidate in candidates
+        if isinstance(candidate, dict) and candidate.get("type") in supported_types
+    ]
+    return candidates[0] if len(candidates) == 1 else body
 
 
 def register_schedule_routes(app: Application, host: Any) -> None:
@@ -88,10 +141,18 @@ def register_schedule_routes(app: Application, host: Any) -> None:
     async def invocations(request: Request) -> Response:
         try:
             body = await request.json()
-        except Exception:
-            body = {}
+        except (ValueError, UnicodeError):
+            logger.warning("Rejected Foundry Invocations payload error=invalid_json")
+            return json_response({"error": "invalid JSON invocation"}, status=400)
+        received_body = body
+        supported_types = (TICK_TYPE, OP_TYPE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES)
+        body = _normalize_invocation_body(body, supported_types)
         kind = body.get("type") if isinstance(body, dict) else None
         if kind not in (TICK_TYPE, OP_TYPE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES):
+            logger.warning(
+                "Rejected Foundry Invocations payload shape=%s",
+                _payload_shape(received_body),
+            )
             return json_response({"error": "unsupported type"}, status=400)
         agent = host.agent_instance
         if agent is None:

@@ -123,6 +123,44 @@ class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"FOUNDRY_PROJECT_ENDPOINT": self.endpoint, "FOUNDRY_AGENT_NAME": "test-agent"}):
             self.routine = state_module.MeetingDeadline(credential)
 
+    def test_invocations_normalize_single_json_routine_input_wrapper(self):
+        host_module = importlib.import_module(f"{PACKAGE.__name__}.schedule_host")
+        payload = {"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}
+        supported = (state_module.WAKE_TYPE, "schedule_op", "schedule_tick")
+        wrapped = {"type": state_module.ROUTINE_ACTION, "input": payload}
+
+        self.assertEqual(host_module._normalize_invocation_body(payload, supported), payload)
+        self.assertEqual(host_module._normalize_invocation_body(wrapped, supported), payload)
+        self.assertEqual(host_module._normalize_invocation_body({"input": json.dumps(payload)}, supported), payload)
+        self.assertEqual(host_module._normalize_invocation_body(json.dumps(wrapped), supported), payload)
+        ambiguous = {"input": payload, "payload": payload}
+        self.assertEqual(host_module._normalize_invocation_body(ambiguous, supported), ambiguous)
+
+    async def test_real_http_invocations_accept_json_and_reject_invalid_json(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        host_module = importlib.import_module(f"{PACKAGE.__name__}.schedule_host")
+        book = types.SimpleNamespace(list_for=AsyncMock(return_value=[]))
+        host = types.SimpleNamespace(
+            agent_instance=types.SimpleNamespace(schedule_book=book),
+            agent_app=types.SimpleNamespace(activity=Mock(return_value=lambda handler: handler)),
+            auth_handler_name=None,
+        )
+        app = web.Application()
+        host_module.register_schedule_routes(app, host)
+        with patch.object(host_module, "OP_IDLE_SECONDS", 0), \
+                patch.object(host_module, "stop_own_session", new_callable=AsyncMock):
+            async with TestClient(TestServer(app)) as client:
+                payload = {"type": "schedule_op", "op": "list", "args": {"owner_id": OWNER}}
+                response = await client.post("/invocations", json=payload)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"schedules": []})
+                book.list_for.assert_awaited_once_with(OWNER)
+                response = await client.post("/invocations", data="{", headers={"Content-Type": "application/json"})
+                self.assertEqual(response.status, 400)
+                await asyncio.sleep(0)
+
     async def test_registration_reads_back_one_native_timer_and_never_stores_the_activity_token(self):
         saved = {}
         drift = False
@@ -192,18 +230,37 @@ class MeetingDeadlineTransportTests(unittest.IsolatedAsyncioTestCase):
         host_module.register_schedule_routes(app, host)
         _, invocations = app.router.add_post.call_args.args
         request = types.SimpleNamespace(json=AsyncMock(side_effect=[
+            ValueError("private request body"),
             {"type": "meeting_state", "payload": {"op": "save"}},
+            {"type": state_module.ROUTINE_ACTION,
+             "input": {"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}},
+            {"input": {"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id,
+                       "private": "do-not-log-this"},
+             "payload": {"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}},
             {"type": state_module.WAKE_TYPE, "key": self.key, "token": "x" * 32},
-            *[{"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}] * 3,
-        ]))
+            *[{"type": state_module.WAKE_TYPE, "key": self.key, "request_id": self.request_id}] * 2,
+        ]), content_type="private-content-type")
         with patch.object(host_module, "OP_IDLE_SECONDS", 0), \
                 patch.object(host_module, "stop_own_session", new_callable=AsyncMock), \
                 patch.object(host_module, "post_run_event", new_callable=AsyncMock) as send:
-            self.assertEqual((await invocations(request)).status, 400)
-            self.assertEqual((await invocations(request)).status, 400)
+            with self.assertLogs(host_module.logger, level="WARNING") as captured:
+                self.assertEqual((await invocations(request)).status, 400)
+            self.assertIn("error=invalid_json", captured.output[0])
+            self.assertNotIn("private request body", captured.output[0])
+            self.assertNotIn("private-content-type", captured.output[0])
+            with self.assertLogs(host_module.logger, level="WARNING"):
+                self.assertEqual((await invocations(request)).status, 400)
             pending.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 409)
+            pending.assert_awaited_once_with(self.key, self.request_id)
             verify.assert_not_awaited()
+            with self.assertLogs(host_module.logger, level="WARNING") as captured:
+                self.assertEqual((await invocations(request)).status, 400)
+            self.assertIn("object{input:object{type:string,other:3},payload:object{type:string,other:2}}",
+                          captured.output[0])
+            self.assertNotIn("do-not-log-this", captured.output[0])
+            self.assertNotIn("private-content-type", captured.output[0])
+            self.assertEqual((await invocations(request)).status, 400)
             self.assertEqual((await invocations(request)).status, 503)
             send.assert_not_awaited()
             self.assertEqual((await invocations(request)).status, 200)
