@@ -224,15 +224,15 @@ frontmatter の `triggers` で同じ Skill を読み、履歴が増えても mod
 
 通常経路は Work IQ MCP の全13 tools を公開し、`setup_autopilot_instance.py` が採用済み agent user だけを principal とする
 `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` の管理者同意を作成する。
-M365 管理センターでは **Agents → Tools → Work IQ MCP** の Block 状態、全13 tools の許可、
-同じ詳細パネルの Policy（create / update / replace / delete / action）を読み、必要な場合は
+M365 管理センターでは **Agents → Tools → Work IQ MCP** の使用可否、必要なツールの許可、
+同じ詳細パネルの Policy を別々に読み、必要な場合は
 **AI Administrator**（読み取りは AI Reader／Global Reader、広い代替は Global Administrator）で、
 承認済み plan のみ変更する。書き込みツールのランタイム実行は Teams の明示承認で個別に検査する。
-標準の目標状態は、Work IQ MCP の `Block` を解除し、13 tools を全て Allow、
-Policy の supported mutation を create / partial update / replace / delete / action の各項目で Allow にすること。
+ツールの公開と実効許可は別であり、受入対象に必要なパス・操作だけを許可する。
 `do_action /me/calendar/getSchedule` は読み取りだけだが action カテゴリに属するため、この Policy と
 path allowlist の両方を runtime で確認する。保存後は UI の applied 表示で止めず、保存値を read-back し、
-実 Tools call を送る。ポリシー反映には最大24時間かかる場合がある。
+反映を待って対象ランタイムで検証する。ポリシー反映には最大24時間かかる場合がある。
+予定作成の 403 は [書き込みの切り分け手順](troubleshooting.md#114-work-iq-の-create_entity--delete_entity-が拒否され予定を作成取消できない)に従い、自動再試行しない。
 変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残し、Graph で代替しない。
 Agent 365 Calendar MCP に `getSchedule` が公開されていることや、利用者本人の Work IQ 委任を前提にしない。
 開発者の既存予定表に空きと予定ありの両方がある日を検証に使い、予定を作成しない。予定件名・本文はモデルに渡さない。

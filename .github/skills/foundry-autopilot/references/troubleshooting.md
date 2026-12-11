@@ -2684,9 +2684,16 @@ Skill execution、Calendar evidence、`Acceptance turn completed` はこの関�
 
 **原因**: Work IQ の同意、テナントポリシー、Exchange 権限、対象イベントの照合は別々に失敗する。
 
+**切り分け**:
+
+1. M365 管理センターの **Agents → Tools → Work IQ MCP** で、サーバーの使用可否、ツール制限、対象パスと操作のポリシーを別々に確認する。サーバーが「使用可能」でも書き込みを許可したことにはならない。テナント既定と信頼プラットフォームの設定を区別し、Foundry にホストされているだけで信頼プラットフォームの設定が適用されるとは判断しない。
+2. 承認済みの設定変更後は、保存した値を読み戻す。[Microsoft の案内](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)では、テナントへの適用に最大24時間かかる場合がある。変更直後の 403 だけで設定が無効、または追加権限が必要とは判断しない。反映を待ち、前回の依頼で予定が作成されていないことを受信側で確認してから、新しい一意な合成件名で [単独招待テスト](meeting-coordination.md#単独招待で書き込みだけを検証する) を1回だけ行う。結果不明なら停止し、自動再試行しない。
+3. 実環境では、設定変更直後は 403 が続いたが、時間を置いた後に同じランタイム版の採用エージェントの委任 Work IQ で予定作成に成功し、受信側で招待1件を確認した。どちらのポリシーが適用されたか、403 の厳密な原因は未確認。反映待ち後も拒否される場合は、対象操作の実効ポリシー、OAuth／Exchange 権限と Work IQ の拒否詳細を管理者と確認する。
+
 **対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
 Work IQ の `create_entity` / `delete_entity` だけで実行する。拒否・結果不明は失敗として返し、同じ操作を別経路で再実行しない。
 raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。取消は同じ件名の単一の本人主催イベントに限る。
+`test_first_stage.py` の `work_iq_operation_evidence()` は同一実行版の Work IQ 成功を要求する。保存済みのポリシー表示だけでは合格にしない。
 
 ## 115. Teams の履歴画像は見えるのに、Code Interpreter から原本 JPEG を読めない
 

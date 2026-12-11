@@ -5,7 +5,7 @@ Scaffold は専用ランタイム、会議スキル、実 Teams 受入スクリ�
 通常チャットから使う空き照会・予定作成／取消でも、Work IQ 失敗後は Graph や個別 MCP に切り替えない。
 
 1. 採用ユーザー本人の委任 Work IQ `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` と Microsoft 365 各リソースへの権限を確認する。Work IQ の `/me` と Teams 1対1のメンバー・テナントを照合し、別の ID・ページ途中・照合不能では停止する。会議ランタイムは Graph や検証者のトークンを使わない。
-2. [統合 Work IQ MCP のポリシー](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)を、M365 管理センターの **Agents → Tools → Work IQ MCP → Policy** で確認する。OAuth 同意、ツール公開、パス許可、Exchange/Teams の権限は別。作成・送信はテナントの明示許可が必要で、ポリシー変更はテナント全体に影響するため承認なしでは変更しない。
+2. [統合 Work IQ MCP のポリシー](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)を、M365 管理センターの **Agents → Tools → Work IQ MCP → Policy** で確認する。OAuth 同意、ツール公開、パス許可、Exchange/Teams の権限は別。書き込みは既定で拒否される。予定作成には、適用されるポリシーの「書き込み操作を許可」と「作成を許可」の両方を確認する。ポリシー変更はテナント全体に影響するため承認なしでは変更しない。変更直後の 403 は [反映待ちと実効許可の切り分け](troubleshooting.md#114-work-iq-の-create_entity--delete_entity-が拒否され予定を作成取消できない)に従う。
 3. [Foundry Routines](https://learn.microsoft.com/azure/foundry/agents/how-to/use-routines) で、現行の採用済みエージェントに読み取り専用の合成入力を送る単発タイマーを作る。`authorization.identity=agent` と `invoke_agent_invocations_api` を指定し、直接 Invocations で同じ JSON が通ることと、ネイティブの `timer_delivery` が1件だけ完了することを別々に確認する。Invocations は直接JSON / JSON文字列のほか、`input`・`payload`・`body`・`data`・`value` のいずれか1つだけに入った既知typeのwrapperを扱う。複数候補・未知形状は拒否し、診断ログに本文値を出さない。既存の B11 が有効なら、存在しない合成ユーザー ID に対する `{"type":"schedule_op","op":"list","args":{"owner_id":"<synthetic-uuid>"}}` を使える。実データを返さない入力を選び、試験ルーチン名を `MEETING_ROUTINE_VERIFICATION_NAME` に設定する。`publish_foundry_autopilot.py --check` は対象エージェントの Entra/AzureRbac Invocations と完了履歴を読み戻す。発行確認後は試験ルーチンを削除する。会議のタイマーは承認済み打診の送信後、ホストのマネージド ID（プロジェクト範囲の `Foundry User`）で作る。会議専用 Logic App、コールバック URL、シークレット、タイマー専用 ID の RBAC は不要。既存の B11 定期実行は変更しない。
 4. `MEETING_COORDINATION_ENABLED=true` で発行する。ルーチンは `timer` で打診の送信時刻から3分後に一度だけ起動し、エージェント ID で `invoke_agent_invocations_api` を呼ぶ。ルーチンに保存する入力は照合用のキーと依頼 ID のみ。期限に対応する `timer_delivery` の実行履歴を確認し、保存済み Teams Activity に引き渡す。[Foundry Durable State Store](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-state-store) と ETag で一度だけ処理する。ルーチンのエージェント ID は Teams Activity の本人委任と同じではない。合成依頼で状態共有と採用ユーザー本人の Work IQ 委任を確認できるまで、実業務には使わない。
 5. 1対1で目的、相手、会議時間、必要な画像を依頼する。候補の確定前に不明な相手名を補足できる。提案の `打診 <依頼ID>` は打診のみ、`打診 <依頼ID> 3分無返信なら候補1` はその候補に限る無返信条件。候補は15分で失効し、同じ1対1の別依頼に古い承認を流用しない。
@@ -26,3 +26,7 @@ Work IQ の `do_action /me/calendar/getSchedule` から完全な共通空きが�
 [Work IQ の構造化ツール](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/tool-reference)で、許可された Teams チャットの作成・打診、最新10件の返信確認、`/me/events` の作成と読み戻しを行う。チャット作成・送信のパスが対象テナントで許可されることは実測が必要。無返信の起点は打診の作成結果の送信時刻。通常時の会議ポーリングは行わない。元の打診と対象時間帯を覆えない場合、誤差・返信の曖昧さ・空き競合・資料権限不一致・作成結果不明では停止し、自動再送しない。画像は参加者限定の会議本文リンクで、Exchange のファイル添付ではない。
 
 停止時は会議機能を無効にし、対象の保留ルーチンを Foundry の **Routines** で確認して個別に無効化する。完了したルーチンは必要な実行履歴を確認してから個別に削除できる。既存の定期実行には触れない。
+
+## 単独招待で書き込みだけを検証する
+
+会議調整機能を有効にせず、通常の Teams 1対1で、同意済みの検証者1名だけを招待する日時・一意な合成件名を明示して承認し、`create_calendar_event` を1回試す。同じターンと実行バージョンの Work IQ 作成成功を評価Hub・Application Insights で確認し、受信側で件名・日時・主催者（採用エージェント）・参加者が一致する招待1件を確認する。検証者の Graph はテスト依頼と独立した読み取りに限り、代理作成には使わない。この成功は共通空き・打診・返信確認・Routine を含む会議調整全体の合格ではない。
