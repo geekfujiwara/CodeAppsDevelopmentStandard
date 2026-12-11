@@ -2690,6 +2690,7 @@ Skill execution、Calendar evidence、`Acceptance turn completed` はこの関�
 2. 承認済みの設定変更後は、保存した値を読み戻す。[Microsoft の案内](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)では、テナントへの適用に最大24時間かかる場合がある。変更直後の 403 だけで設定が無効、または追加権限が必要とは判断しない。反映を待ち、前回の依頼で予定が作成されていないことを受信側で確認してから、新しい一意な合成件名で [単独招待テスト](meeting-coordination.md#単独招待で書き込みだけを検証する) を1回だけ行う。結果不明なら停止し、自動再試行しない。
 3. 実環境では、設定変更直後は 403 が続いたが、時間を置いた後に同じランタイム版の採用エージェントの委任 Work IQ で予定作成に成功し、受信側で招待1件を確認した。どちらのポリシーが適用されたか、403 の厳密な原因は未確認。反映待ち後も拒否される場合は、対象操作の実効ポリシー、OAuth／Exchange 権限と Work IQ の拒否詳細を管理者と確認する。
 4. Teams ではチャット作成とメッセージ投稿を別々に照合する。`create_entity /chats` が成功しても、続く `/chats/{id}/messages` が `Access denied by WorkIQ policy` で拒否される場合がある。同じターンの評価Hubと Application Insights を照合し、どの操作が成功・拒否されたかを区別する。通知や予定の再送前には既存の結果を確認し、結果不明なら停止する。拒否文だけで設定項目や適用ポリシーを断定せず、管理者へ実効設定と拒否理由の確認を依頼する。
+5. 本人の承認チェックでツール呼び出し前に止まった場合と、Work IQ が返した 403 を分ける。「試してくれる？」や拒否・許可を尋ねる文は送信承認として扱わない。曖昧なら対象と内容を明示して再確認する。承認を得ても Work IQ の拒否が解消するとは限らない。対応可能な場合は `get_schema` 等の読み取り専用ツールで対象操作を調査し、前回の結果と設定の反映を確認する。`/messages/{id}/replies` の[公開不具合報告](https://github.com/microsoft/work-iq/issues/227)は通常の `/messages` とは別のパスであり、同一原因とは扱わない。
 
 **対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
 Work IQ の `create_entity` / `delete_entity` だけで実行する。拒否・結果不明は失敗として返し、同じ操作を別経路で再実行しない。

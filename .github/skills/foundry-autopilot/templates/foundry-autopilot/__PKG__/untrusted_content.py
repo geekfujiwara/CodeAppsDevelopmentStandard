@@ -150,6 +150,13 @@ _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
     r"|I approve|approved|please send|please create|please update|please delete|confirm",
     re.IGNORECASE,
 )
+_WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
+    r"(?:承認|実行|送信|投稿|共有|作成|更新|削除|取消|招待)"
+    r"(?:しない|しません|しなくて|していない|してはいけ|してはなら|してほしくな"
+    r"|しても?(?:いい|良い|よい)(?:です)?[か?？])"
+    r"|\b(?:do not|don't|never)\s+(?:approve|confirm|send|create|update|delete)\b",
+    re.IGNORECASE,
+)
 _FEEDBACK_SHORT_APPROVAL = re.compile(
     r"^\s*(?:OK|はい|了解(?:です)?|お願い(?:します)?|そのまま登録して"
     r"(?:ください)?|登録して(?:ください)?)\s*[.!。！]?\s*$",
@@ -192,7 +199,7 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
     if name == "record-feedback":
         approval = (approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
                     or _FEEDBACK_DIRECT_REQUEST.search(message))
-    if not approval:
+    if not approval or _WORK_IQ_REFUSAL_OR_QUESTION.search(message):
         return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
     return None
 
