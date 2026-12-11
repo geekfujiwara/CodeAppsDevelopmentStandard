@@ -521,6 +521,12 @@ def check_meeting_deadline() -> None:
     if (current.get("status") != "active" or current.get("digital_worker_type") != "m365"
             or not (current.get("blueprint") or {}).get("client_id") or not principal):
         raise PreflightError("現在の Autopilot インスタンスのマネージド ID を確認できません。")
+    manual = (os.environ.get("MEETING_COORDINATION_MANUAL_ONLY") or "").strip().lower()
+    if manual not in {"", "false", "true"}:
+        raise PreflightError("MEETING_COORDINATION_MANUAL_ONLY は true / false を指定してください。")
+    if manual == "true":
+        print("  OK 手動確認専用の会議調整（Foundry Routine・無返信招待は無効）")
+        return
     agent = foundry_request("GET", f"{base}/agents/{name}?api-version={api_version}")
     endpoint = agent.get("agent_endpoint") or {}
     schemes = {scheme.get("type") for scheme in endpoint.get("authorization_schemes") or []}
@@ -606,7 +612,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
-        "MEETING_COORDINATION_ENABLED", "MEETING_GRAPH_ASSIST_ENABLED",
+        "MEETING_COORDINATION_ENABLED", "MEETING_COORDINATION_MANUAL_ONLY", "MEETING_GRAPH_ASSIST_ENABLED",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:

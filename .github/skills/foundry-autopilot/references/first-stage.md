@@ -222,6 +222,52 @@ frontmatter の `triggers` で同じ Skill を読み、履歴が増えても mod
 長時間の full E2E は 401 のときだけ共有 token をサイレント再取得して1回再送し、
 対話認証や測定漏れを成功に置き換えない。
 
+### Work IQ の設定を scaffold と並行して先行する
+
+`run_first_stage.py` は基盤の作成前に `.mcp/work-iq-readiness.json` を Git 除外して生成し、
+管理者への設定依頼と全13ツールのレビュー項目を渡す。既存の記録は再開時も維持する。
+管理者はその時点から承認済みの設定を保存し、開発者は反映を待たずに基盤構築・scaffold・発行を進める。
+管理者待ちだけを理由に独立した開発を停止しない。
+
+[MCP 管理の公式手順](https://learn.microsoft.com/microsoft-agent-365/admin/manage-plugins-skills-mcp-servers#review-and-approve-mcp-requests)
+では `AI Administrator` が Tools 管理と MCP 承認に対応する。Work IQ のポリシー記事そのものは最小ロール名を
+明記していないため、対象テナントで現在有効なロール（PIM の eligible のみでは不可）と実際の保存権限を確認する。
+管理者同意・agent user の Work IQ 委任・Exchange/Teams の権限は別工程。
+ロールをエージェント自身に付けたり、Global Administrator を既定で要求したりしない。
+
+保存した UTC 時刻と読み戻した値をローカル記録に残す。デプロイに時間がかかっても、
+経過時間から有効化済みとは判定しない。最大24時間の反映は上限の案内で、デプロイ完了時の有効化を保証しない。
+この生成処理は管理 API を呼ばず、設定を変更しない。Work IQ Policy の private API 契約が未観測なら、
+管理者のポータル操作で先行し、推測の endpoint や payload で自動適用しない。
+観測できた環境でのみ admin の plan → hash承認 → apply → read-back を使う。
+
+### 全ツールと CRUD のレビュー
+
+同じローカル記録の `tools` には全13ツールの実行目的・操作種別・読み戻し条件を生成する。
+`tools/list` の可視性だけでは合格にせず、各項目を `unmeasured` から個別に評価する。
+本人照合（Work IQ `/me`）、同じ実行版、Hub の成功した tool completion、実リソースの
+読み戻しを揃えて初めて合格とする。API エラー、未対応、ポリシー拒否はそのまま残す。
+
+| レビュー群 | 対象ツール | 合格の根拠 |
+|---|---|---|
+| 調査・検索 | `ask`, `discover`, `search_paths`, `retrieve` | 合成資料の一意な確認値・出典・対象範囲の一致。部分回答は未合格 |
+| スキーマ・機能 | `get_schema`, `call_function`, `list_agents` | 実スキーマ／関数の実結果。`list_agents` は社員検索ではない |
+| 読取 | `fetch`, `fetch_blob` | 採用ユーザー ID、合成データの値、ファイル SHA-256 |
+| 作成 | `create_entity` | 合成の本人主催予定1件、ID・件名・日時・参加者一致 |
+| 更新 | `update_entity` | 作成済み合成 fixture だけを更新し、変更対象と維持する値を再取得。未対応なら blocked |
+| 削除 | `delete_entity` | 合成 fixture の ID に限定し、不在と必要な取消通知を確認 |
+| action | `do_action` | 双方の共通空きが完全に一致。送信系 action は別の明示承認で試す |
+
+全リソースの CRUD を一括実行しない。作成 → 読取 → 更新 → 読取 → 削除 → 不在確認の順で、
+対象パスと ID を記録した使い捨て fixture のみを使う。更新・削除もテナント許可と本人の実行承認が必要。
+replace は独立ツール名ではない。現行スキーマに対応操作がある場合だけ別項目として承認・検証する。
+カレンダーの専用ガードで拒否される更新などを迂回しない。レビュー項目の生成は各ツールの実機合格ではない。
+
+初回の会議スキルは [人の回答によるタイマーなし E2E](meeting-coordination.md)
+を使う。協力者が Teams で手動回答してから再開し、テスト側でその人を代理操作しない。
+作成／取消だけの自動チェックは既存 `test_first_stage.py` の `meeting-create` / `meeting-cancel` が
+同じ版の Work IQ 作成・削除と受信を照合する。これだけで全13ツールや CRUD 全体を合格にしない。
+
 通常経路は Work IQ MCP の全13 tools を公開し、`setup_autopilot_instance.py` が採用済み agent user だけを principal とする
 `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` の管理者同意を作成する。
 M365 管理センターでは **Agents → Tools → Work IQ MCP** の使用可否、必要なツールの許可、

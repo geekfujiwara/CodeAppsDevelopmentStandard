@@ -30,3 +30,31 @@ Work IQ の `do_action /me/calendar/getSchedule` から完全な共通空きが�
 ## 単独招待で書き込みだけを検証する
 
 会議調整機能を有効にせず、通常の Teams 1対1で、同意済みの検証者1名だけを招待する日時・一意な合成件名を明示して承認し、`create_calendar_event` を1回試す。同じターンと実行バージョンの Work IQ 作成成功を評価Hub・Application Insights で確認し、受信側で件名・日時・主催者（採用エージェント）・参加者が一致する招待1件を確認する。検証者の Graph はテスト依頼と独立した読み取りに限り、代理作成には使わない。この成功は共通空き・打診・返信確認・Routine を含む会議調整全体の合格ではない。
+
+## 人の回答で会議スキルを E2E 検証する（タイマーなし）
+
+初回の会議スキル受入はこちらを使う。`MEETING_COORDINATION_ENABLED=true` と
+`MEETING_COORDINATION_MANUAL_ONLY=true` を設定し、発行前チェック後に既存の検証済み Autopilot を更新する。
+採用済み主体・社内ドメイン・Work IQ 専用のゲートは維持し、このモードだけ Routine 成功証跡は不要。
+通常のタイマー付きモードを有効にしたことにはならない。実環境に無断でフラグを設定しない。
+
+```powershell
+python scripts\test_meeting_coordination_live.py --target . --participant-env <local-env-file> --manual-response --confirm-test-participants --execute
+# 相手本人が Teams の打診へ「m-xxxxxxxxxxxx 1」と回答してから再開
+python scripts\test_meeting_coordination_live.py --target . --participant-env <local-env-file> --manual-response --confirm-test-participants --execute --resume
+```
+
+参加者設定は `MEETING_E2E_PARTICIPANT_ID` と `MEETING_E2E_PARTICIPANT_EMAIL` のみでよい。
+相手のトークンや Graph アプリは不要。相手には事前に協力を依頼し、打診先のエージェントとの1対1で
+自分の都合に合う候補番号を本人が回答する。依頼者の「相手は OK と言った」で代用しない。
+候補は提案から15分で失効するが、3分の無返信制限・Foundry Routine は使用しない。
+
+最初の実行は Skill の発火、Work IQ の共通空き、承認前に招待がないこと、手動モードの打診確認後に
+`awaiting-participant`（終了コード2）で終了する。再開時は同じ採用ユーザー・依頼者・相手・実行版・
+チャットを束縛し、`返信確認 <依頼ID>` で実返信と共通空きを確認する。受信側の Graph 読み取りで
+主催者・参加者・候補日時・招待1件と、同じ版の Application Insights／評価Hub の各段階を照合する。
+相手側の招待表示・出欠操作は本人による手動確認として別に記録する。
+
+状態は Git 除外の `.mcp/meeting-manual-e2e.json`。送信前に処理中状態を保存し、
+送信結果不明・版変更・作成済み・完了済みでは再送しない。失敗時は既存の招待とログを調査し、
+状態ファイルを消して繰り返さない。投稿は明示承認なく削除しない。後片付けは同じ合成招待の ID に限定する。

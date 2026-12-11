@@ -72,6 +72,8 @@ triggers:
 | ALM は委譲 | pre-commit・CI/CD・レビューゲート・リリース記録は **`alm` スキル**が担当する |
 
 会議調整は標準機能を優先し、採用 agent user 本人の委任 Work IQ と Foundry の単発 Routines を使う。
+初期の Work IQ ポリシー準備は scaffold と並行して管理者へ依頼する。
+初回の会議スキル受入は人が Teams で回答する手動確認モードを使い、Foundry タイマーとは別に検証する。
 空き照会・予定作成／取消・社内メール送信を含め、Work IQ の失敗を同じ操作の Graph・個別 MCP・別 ID で代替しない。資料共有など Work IQ で未検証の操作は
 未対応として扱い、完了と報告しない。実環境での前提と受入は
 [meeting-coordination.md](references/meeting-coordination.md) に従う。
@@ -181,6 +183,7 @@ VNet・Firewall・Private DNS の構築を初回の前提にしない。既存�
 | Agent ID blueprint 作成 | `Agent ID Developer` | 作成者は blueprint と blueprint principal の owner になる |
 | Agent ID のフル ライフサイクル | `AI Administrator` / `Agent ID Administrator` | instance / agentUser を含む管理 |
 | M365 Agent Registry への追加・公開・配布 | `AI Administrator` | `Global Administrator` は緊急時の代替のみ |
+| Work IQ MCP の Tools／Policy 準備 | `AI Administrator` | 対象テナントの有効ロール・保存権限を確認。scaffold と並行して承認済み最小変更を先行し、反映後は agent user 主体で E2E 検証 |
 | インスタンスへのテナント全体 OAuth 同意 | `Privileged Role Administrator` | `Global Administrator` は代替。インスタンス再作成ごとに必要 |
 
 **自己ホストを明示選択した場合だけ、業務内容から追加機能を提案する。Autopilot では再質問しない。**
@@ -309,6 +312,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [check_teams_e2e_consent.py](scripts/check_teams_e2e_consent.py) | Teams 自動テスト用public clientのGraph delegated scopeをread-backし、不足がUser scopeだけなら本人のbrowser consentで完結できるかを判定する。grant APIは変更しない | 13 |
 | [fetch_entra_profile_photo.py](scripts/fetch_entra_profile_photo.py) | 指定したEntraユーザー、未指定なら本人の `/me` から写真を取得し、中央cropした648×648 PNGを `assets/profile.png` に正規化する | 3・12 |
 | [configure_work_iq.py](scripts/configure_work_iq.py) | 独立した受入照合用の Work IQ 接続を検証する。エージェントの実行主体には使わず、テナント ポリシーも変更しない | 13 |
+| [work_iq_readiness.py](scripts/work_iq_readiness.py) | 第1段階ランナーから基盤構築前に管理者引継ぎと全13ツール／CRUDレビュー項目を生成。設定変更・実効許可の判定はしない | 0〜3 |
+| [test_meeting_coordination_live.py](scripts/test_meeting_coordination_live.py) | `--manual-response` は協力者の手動返信後に `--resume` し、本人 Work IQ の会議調整をタイマーなしで照合。既存の時間付き検証は別モード | 13 |
 | [scaffold_ai_teammate.py](scripts/scaffold_ai_teammate.py) | 1 回の AskUserQuestion の回答（decisions JSON）から同僚エージェント + 評価Hub を同時 scaffold する | 0〜3 |
 | [deploy_ai_teammate.py](scripts/deploy_ai_teammate.py) | `--check`（検証のみ）→ `--execute`（Dataverse スキーマ作成・自己ホスト展開・評価Hub デプロイ）の 2 段階デプロイ。`pa app init` / 接続参照 / `add-data-source` / `npm run predeploy` を正しい順序で実行する。M365 管理センターの devPreview 公開は別の承認 plan として案内する | 6・9〜11 |
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の13テーブル（既存9 + `evalconversation` / `evaltoolevent` / `evalinsight` / `evalkpi`）を冪等作成・列補完し、標準4評価ルールとチームメイト行を登録する。`--check`は作成せず不足を列挙する | 3・6 |

@@ -32,7 +32,8 @@ TOOL_DESCRIPTION = (
 WAIT = timedelta(minutes=3)
 GRACE = timedelta(minutes=2)
 FAILURES = (AzureError, httpx.HTTPError, httpx2.HTTPError, MCPError, KeyError, TypeError, ValueError, RuntimeError)
-_COMMAND = re.compile(r"打診\s+(m-[0-9a-f]{12})(?:\s+3分無返信なら候補([1-3]))?[。.]?", re.I)
+_COMMAND = re.compile(r"打診\s+(m-[0-9a-f]{12})(?:\s+(?:3分無返信なら候補([1-3])|(手動確認)))?[。.]?", re.I)
+_CHECK = re.compile(r"返信確認\s+(m-[0-9a-f]{12})[。.]?", re.I)
 PROPOSAL_INSTRUCTIONS = (
     "\n\nこの会議調整には prepare_internal_meeting だけを使います。本人が書いた相手名をそのまま渡し、"
     "共通空き検索の期間・所要時間・件名・形式を渡してください。資料付きの会議は未対応と伝えてください。"
@@ -62,7 +63,8 @@ def requires_material(text: str) -> bool:
 
 
 def is_approval_request(text: str) -> bool:
-    return bool(_COMMAND.fullmatch(text.strip()) or re.match(r"^\s*直接.{1,80}さんに確認して", text))
+    return bool(_COMMAND.fullmatch(text.strip()) or _CHECK.fullmatch(text.strip())
+                or re.match(r"^\s*直接.{1,80}さんに確認して", text))
 
 
 def is_name_reply(text: str) -> bool:
@@ -109,6 +111,7 @@ def offer(row: dict) -> str:
         + f"\n{'Teams 会議' if row['online'] else 'オンライン会議リンクなし'}。{materials}\n"
         + f"この相手に Teams で打診するには `打診 {row['id']}` と返信してください。"
         + f"3分間無返信なら候補1で招待する場合は `打診 {row['id']} 3分無返信なら候補1`。"
+        + f"タイマーを使わず相手の回答後に確認する場合は `打診 {row['id']} 手動確認`。"
         + "候補番号は変更できます。まだ送信・予約していません。"
     )
 
@@ -212,6 +215,13 @@ class MeetingCoordinator:
             return f"{row['id']} の指定候補は直前すぎるため、打診は送信していません。"
         if row["graph_assist"] != graph.graph_assist:
             return f"{row['id']} は実行設定が変わったため、打診は送信していません。候補を取り直してください。"
+        command = _COMMAND.fullmatch(text.strip())
+        manual = bool(command and command[3])
+        manual_setting = os.getenv("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower()
+        if manual_setting not in {"", "true", "false"}:
+            raise ValueError("Invalid manual meeting mode.")
+        if manual_setting == "true" and not manual:
+            return f"手動確認専用です。`打診 {row['id']} 手動確認` を使ってください。送信していません。"
         await graph.verify_chat(row["reference"]["conversation"]["id"], row["owner_id"])
         claimed = {**row, "stage": "sending", "approval_activity": activity_id}
         if not await self.state.save(key, claimed, etag):
@@ -225,21 +235,29 @@ class MeetingCoordinator:
         try:
             chat, message_id, sent = await graph.ask(
                 row, f"「{row['subject']}」の候補です（{row['zone']}）。\n{slots}\n"
-                     f"都合のよい候補があれば、3分以内に「{row['id']} 1」の形式で返信してください。"
-                     "数字は候補番号です。難しい場合はその旨を返信してください。",
+                     f"都合のよい候補があれば、{'期限内に' if manual else '3分以内に'}「{row['id']} 1」の形式で返信してください。"
+                     + (f"候補の有効期限は {moment(row['expires']):%Y-%m-%d %H:%M} UTC です。" if manual else "")
+                     + "数字は候補番号です。難しい場合はその旨を返信してください。",
             )
             audit(row, "workiq-probe-sent")
             latest = await self.state.read(key)
             registering = {
-                **claimed, "stage": "registering", "fallback": fallback, "target_chat": chat,
+                **claimed, "stage": "manual-waiting" if manual else "registering",
+                "manual": manual, "fallback": fallback, "target_chat": chat,
                 "message_id": message_id, "sent": sent.isoformat(),
-                "next_run": (sent + WAIT).isoformat(), "run_token": secrets.token_urlsafe(24),
+                "next_run": row["expires"] if manual else (sent + WAIT).isoformat(),
+                "run_token": "" if manual else secrets.token_urlsafe(24),
             }
             if not latest or latest[0] != claimed or not await self.state.save(key, registering, latest[1]):
                 raise RuntimeError("The confirmed probe could not be scheduled.")
         except FAILURES as error:
             audit(row, "probe-or-registration", meeting_failure_code(error))
             return f"{row['id']} の打診または期限登録を確認できませんでした。招待せず、自動再送もしません。"
+        if manual:
+            await self.record(row, "manual-probe-sent")
+            return (f"{row['id']} の打診を送信しました。タイマー・無返信招待は使いません。"
+                    f"相手の回答後、有効期限内に `返信確認 {row['id']}` と送ってください。"
+                    "確認できた相手の候補回答と最新の共通空きが一致した場合だけ招待します。")
         try:
             await self.deadline.register(registering)
             latest = await self.state.read(key)
@@ -269,6 +287,24 @@ class MeetingCoordinator:
         row, etag = found
         if row["agent"] != graph.agent:
             raise ValueError("Meeting state belongs to another hired agent.")
+        check = _CHECK.fullmatch(text.strip())
+        if check:
+            if (check[1].casefold() != row["id"] or row["stage"] != "manual-waiting"
+                    or row.get("manual") is not True):
+                return "このチャットに手動確認待ちの会議依頼がありません。招待していません。"
+            if iso_now() > moment(row["expires"]):
+                return "会議候補の有効期限が切れました。招待していません。候補を取り直してください。"
+            await graph.verify_chat(chat, requester.id)
+            await graph.verify_chat(row["target_chat"], row["participant"])
+            replies = await graph.replies(row)
+            if not replies:
+                return "相手の候補回答はまだ確認できません。招待せず、手動確認待ちのままです。"
+            claimed = {**row, "stage": "booking"}
+            if not await self.state.save(key, claimed, etag):
+                return "別の処理が更新したため、重複招待していません。"
+            stage, detail, event_id = await self.complete(graph, row)
+            await self.finish(row, stage, event_id)
+            return detail
         if result := await self.approve(graph, key, row, etag, text, activity.id):
             return result
         if is_approval_request(text):
@@ -317,7 +353,7 @@ class MeetingCoordinator:
                 return "この依頼の相手を一意に確認できませんでした。相手名のみ返信してください。"
             return "この会議依頼は処理済みです。"
         if found and (found[0]["stage"] in {"sending", "booking", "preparing"} or
-                      (found[0]["stage"] in {"registering", "waiting"}
+                      (found[0]["stage"] in {"registering", "waiting", "manual-waiting"}
                        and iso_now() <= moment(found[0]["next_run"]) + GRACE)):
             return f"{found[0]['id']} が処理中です。新たな打診は送信していません。"
         if requires_material(text) or images:
@@ -408,6 +444,8 @@ class MeetingCoordinator:
         return offer(row)
 
     async def _waiting_deadline(self, key: str) -> tuple[dict, str] | None:
+        if os.getenv("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() not in {"", "false"}:
+            return None
         if not re.fullmatch(r"[0-9a-f]{64}", key):
             return None
         found = await self.state.read(key)
@@ -439,7 +477,9 @@ class MeetingCoordinator:
         return row if await self.state.save(key, claimed, etag) else None
 
     async def complete(self, graph: MeetingGraph, row: dict) -> tuple[str, str, str]:
-        if iso_now() > moment(row["next_run"]) + GRACE:
+        manual = row.get("manual") is True
+        limit = moment(row["expires"]) if manual else moment(row["next_run"]) + GRACE
+        if iso_now() > limit:
             return "timer-late", "期限後の実行が遅れたため、自動招待していません。", ""
         if row["graph_assist"] != graph.graph_assist:
             return "route-changed", "実行設定が変わったため、自動招待していません。", ""
@@ -449,7 +489,7 @@ class MeetingCoordinator:
         audit(row, "workiq-replies-verified")
         if len(replies) > 1 or None in replies:
             return "reply-needs-review", "相手の返信がありました。候補が確定できないため、自動招待していません。", ""
-        choice = next(iter(replies)) if replies else row["fallback"]
+        choice = next(iter(replies)) if replies else (0 if manual else row["fallback"])
         if choice is None or not 1 <= choice <= len(row["slots"]):
             return "no-approved-slot", "確認できた返信や承認済みの候補がないため、招待していません。", ""
         audit(row, "reply-verified" if replies else "no-reply-verified")
@@ -466,7 +506,7 @@ class MeetingCoordinator:
         if (await graph.replies(row) != replies or start <= iso_now()
                 or set(await graph.free(row["addresses"], start, end)) != {"0"}):
             return "conditions-changed", "相手からの返信または時刻の条件が変わったため、招待していません。", ""
-        if iso_now() > moment(row["next_run"]) + GRACE:
+        if iso_now() > limit:
             return "timer-late", "期限後の実行が遅れたため、自動招待していません。", ""
         event_id = await graph.invite(row, start, end, links)
         audit(row, "workiq-invite-verified")
@@ -484,4 +524,4 @@ class MeetingCoordinator:
             row["key"], {**found[0], "stage": stage, "event_id": event_id, "run_token": ""}, found[1],
         ):
             raise RuntimeError("The meeting result was not persisted.")
-        await self.record(row, stage, scheduled=True)
+        await self.record(row, stage, scheduled=row.get("manual") is not True)

@@ -368,7 +368,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
     def handle(self, request):
         self.fail(f"unexpected Graph request {request.method}")
 
-    async def propose_and_probe(self, *, material=False, fallback=1, registered=True):
+    async def propose_and_probe(self, *, material=False, fallback=1, registered=True, manual=False):
         async def find(token, agent, query, _limit, **kwargs):
             self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
             return ([{"id": PARTICIPANT, "displayName": "Test Participant", "mail": MAILS[1]}]
@@ -399,11 +399,18 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("送信していません", wrong)
         approval = ("直接 participant さんに確認して。3分経っても返事がなかったら、1で確定しておいて。"
                     if fallback else f"打診 {row['id']}")
+        if manual:
+            approval = f"打診 {row['id']} 手動確認"
         await asyncio.gather(*[
             self.meeting.on_message(self.graph, activity(approval, "approval"), self.owner) for _ in range(2)
         ])
         self.assertEqual(len(self.posted), 1)
         waiting, _ = await self.state.read(self.key)
+        if manual:
+            self.deadline.register.assert_not_awaited()
+            self.assertEqual(waiting["stage"], "manual-waiting")
+            self.assertEqual(waiting["run_token"], "")
+            return waiting
         self.deadline.register.assert_awaited_once_with({**waiting, "stage": "registering"})
         self.assertEqual(waiting["stage"], "waiting" if registered else "registering")
         self.assertEqual(graph_module.moment(waiting["next_run"]) - NOW, timedelta(minutes=3))
@@ -411,6 +418,53 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
 
     async def claim(self, row):
         return await self.meeting.claim(self.key, row["run_token"], CHAT, AGENT)
+
+    async def test_manual_reply_after_three_minutes_books_once_without_a_timer(self):
+        row = await self.propose_and_probe(manual=True)
+        command = f"返信確認 {row['id']}"
+        self.assertIn("まだ確認できません", await self.meeting.on_message(
+            self.graph, activity(command, "check-before-reply"), self.owner))
+        self.assertEqual((await self.state.read(self.key))[0]["stage"], "manual-waiting")
+        self.clock += timedelta(minutes=6)
+        self.replies = [{"id": "manual-reply", "createdDateTime": self.clock.isoformat(),
+                         "body": {"content": f"{row['id']} 2"}, "from": {"user": {"id": PARTICIPANT}}}]
+        results = await asyncio.gather(*[
+            self.meeting.on_message(self.graph, activity(command, f"check-{index}"), self.owner)
+            for index in range(2)
+        ])
+        self.assertTrue(any("候補2" in result for result in results))
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0]["start"]["dateTime"],
+                         graph_module.graph_utc(graph_module.moment(row["slots"][1][0]))["dateTime"])
+        self.deadline.register.assert_not_awaited()
+        self.assertEqual((await self.state.read(self.key))[0]["stage"], "invite-verified")
+        self.assertTrue(all(call.kwargs["source"] == "chat" for call in self.mirror.record.await_args_list))
+
+    async def test_manual_mode_does_not_invite_for_wrong_request_or_ambiguous_reply(self):
+        row = await self.propose_and_probe(manual=True)
+        self.assertIn("ありません", await self.meeting.on_message(
+            self.graph, activity("返信確認 m-000000000000", "wrong"), self.owner))
+        self.replies = [{"id": "reply", "createdDateTime": (NOW + timedelta(seconds=20)).isoformat(),
+                         "body": {"content": "not available"}, "from": {"user": {"id": PARTICIPANT}}}]
+        self.assertIn("確定できない", await self.meeting.on_message(
+            self.graph, activity(f"返信確認 {row['id']}", "check"), self.owner))
+        self.assertEqual(self.events, [])
+        self.assertEqual((await self.state.read(self.key))[0]["stage"], "reply-needs-review")
+
+    async def test_manual_expiration_does_not_send_and_manual_only_rejects_timed_approval(self):
+        row = await self.propose_and_probe(manual=True)
+        self.clock += timedelta(minutes=16)
+        self.assertIn("有効期限", await self.meeting.on_message(
+            self.graph, activity(f"返信確認 {row['id']}", "expired"), self.owner))
+        self.assertEqual(self.events, [])
+        self.clock = NOW
+        proposed = {**row, "stage": "proposed"}
+        with patch.dict(os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "true"}):
+            self.assertIn("手動確認専用", await self.meeting.approve(
+                self.graph, self.key, proposed, "unused", f"打診 {row['id']} 3分無返信なら候補1", "timer"))
+            self.assertIsNone(await self.meeting.pending_routine(self.key, row["id"]))
+        self.assertEqual(len(self.posted), 1)
+        self.deadline.register.assert_not_awaited()
 
     async def test_no_reply_books_once_with_two_participants(self):
         row = await self.propose_and_probe()

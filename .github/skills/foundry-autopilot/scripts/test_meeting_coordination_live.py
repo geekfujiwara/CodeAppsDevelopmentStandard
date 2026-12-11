@@ -255,6 +255,162 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
     }
 
 
+def manual_slots(text: str) -> list[list[str]]:
+    zone = re.search(r"共通空き（([^）]+)）", text)
+    require(zone is not None, "The manual proposal has no explicit time zone.")
+    rows = re.findall(r"(?:^|\n)([1-3])\. (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})–(\d{2}:\d{2})", text)
+    require(bool(rows) and [int(row[0]) for row in rows] == list(range(1, len(rows) + 1)),
+            "The manual proposal has no consecutive, exact candidates.")
+    result = []
+    for _, date, start, end in rows:
+        boundaries = [datetime.fromisoformat(f"{date}T{value}").replace(tzinfo=ZoneInfo(zone[1]))
+                      .astimezone(timezone.utc) for value in (start, end)]
+        require(boundaries[1] - boundaries[0] == timedelta(minutes=30), "Unexpected candidate duration.")
+        result.append([boundary.isoformat() for boundary in boundaries])
+    return result
+
+
+def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *, resume: bool) -> dict:
+    """Two invocations with an actual human reply between them. Never impersonate the participant."""
+    from work_iq_readiness import prepare_handoff
+
+    peer_id = peer_config["MEETING_E2E_PARTICIPANT_ID"]
+    peer_email = peer_config["MEETING_E2E_PARTICIPANT_EMAIL"].strip().casefold()
+    require(peer_id not in {test.agent, test.env["AGENT_OWNER_ID"]}, "A distinct internal participant is required.")
+    domains = {value.strip().casefold() for value in test.env["ORGANIZATION_INTERNAL_DOMAINS"].split(",")}
+    require(re.fullmatch(r"[^@\s]+@[^@\s]+", peer_email) is not None
+            and peer_email.rpartition("@")[2] in domains, "The participant must be in an approved internal domain.")
+    prepare_handoff(target)
+    path = target / ".mcp" / "meeting-manual-e2e.json"
+    require(resume == path.exists(), "Use --resume only for the existing manual run; never overwrite/replay it.")
+    binding = {"agent": test.agent, "owner": test.env["AGENT_OWNER_ID"], "participant": peer_id,
+               "participantEmail": peer_email, "runtime": active}
+    state = json.loads(path.read_text(encoding="utf-8")) if resume else binding
+    require(all(state.get(key) == value for key, value in binding.items()), "Manual test identity/version changed.")
+    if resume:
+        require(state.get("phase") == "awaiting-participant", "Manual run is completed or uncertain; inspect before retrying.")
+        require(re.fullmatch(r"m-[0-9a-f]{12}", state.get("request", "")) is not None, "Invalid stored meeting request.")
+        require(re.fullmatch(r"accept-[0-9a-f]{32}", state.get("runId", "")) is not None, "Invalid stored test marker.")
+        require(state.get("subject") == state["runId"] + "-manual-proposal", "Invalid synthetic fixture subject.")
+    test.connect()
+    participant = test.request(test.directory, "GET", f"{GRAPH}/users/{quote(peer_id, safe='')}",
+                               params={"$select": "id,mail,userPrincipalName"})
+    require(participant.get("id") == peer_id and peer_email in {
+        str(participant.get("mail") or "").casefold(),
+        str(participant.get("userPrincipalName") or "").casefold(),
+    }, "The participant ID and internal email do not refer to the same directory user.")
+    if resume:
+        require(test.chat == state["chat"], "Manual test conversation changed.")
+
+    def save(phase: str) -> None:
+        state["phase"] = phase
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def events() -> list[dict]:
+        return test.collection(test.graph, f"{GRAPH}/me/events",
+                               params={"$filter": f"subject eq '{state['subject']}'"},
+                               headers={"Prefer": 'outlook.timezone="UTC"'})
+
+    def send(text: str) -> dict:
+        return test.request(test.graph, "POST", f"{GRAPH}/chats/{quote(test.chat, safe='')}/messages",
+                            json={"body": {"contentType": "text", "content": text}})
+
+    if not resume:
+        start, end = fixture_window()
+        state.update(runId=test.run_id, subject=test.run_id + "-manual-proposal", chat=test.chat,
+                     startedAt=test.started_at.isoformat())
+        require(not events(), "The synthetic event already exists.")
+        save("proposing")
+        result = test.case({
+            "id": "manual-proposal", "tools": ["prepare_internal_meeting"], "skill": "meeting-coordination",
+            "prompt": f"{peer_email} さんとの30分の Teams 会議を調整してください。件名は「{{marker}}」。"
+                      f"範囲は {start:%Y-%m-%d %H:%M}〜{end:%H:%M} UTC。"
+                      "資料なし。今は候補提示だけにして、まだ打診も招待もしないでください。",
+        })
+        turn = test.wait_turn(result["marker"])
+        text = turn[f"{test.prefix}_response"]
+        request = re.search(r"打診\s+(m-[0-9a-f]{12})", text)
+        require(request is not None, "The meeting skill did not return an approval command.")
+        state.update(request=request[1], slots=manual_slots(text), proposal=result)
+        require(all(start <= moment_start < moment_end <= end
+                    for moment_start, moment_end in (
+                        tuple(datetime.fromisoformat(value) for value in slot) for slot in state["slots"]
+                    )), "The proposed candidates do not match the requested test window.")
+        require(not events(), "An invitation was created before approval.")
+        save("sending-probe")
+        sent = send(f"打診 {state['request']} 手動確認")
+        def acknowledgement():
+            rows = test.collection(test.graph, f"{GRAPH}/chats/{quote(test.chat, safe='')}/messages",
+                                   params={"$top": 30})
+            return find_single([
+                row for row in rows if sender(row) == test.agent
+                and graph_time(row["createdDateTime"]) >= graph_time(sent["createdDateTime"])
+                and state["request"] in plain(row["body"]["content"])
+                and "タイマー・無返信招待は使いません" in plain(row["body"]["content"])
+            ], "manual mode acknowledgements")
+
+        reply = wait_for(acknowledgement, 120)
+        require("タイマー・無返信招待は使いません" in plain(reply["body"]["content"]),
+                "The runtime did not acknowledge the timer-free mode.")
+        require(not events(), "An invitation appeared before the participant replied.")
+        save("awaiting-participant")
+        return {"status": "awaiting-participant", "state": str(path),
+                "instruction": f"The participant must reply '{state['request']} 1' in their Teams chat with the agent. "
+                               "Then run the same command with --resume within the proposal's 15-minute validity.",
+                "participantAuthenticationRequired": False}
+
+    test.run_id = state["runId"]
+    test.started_at = datetime.fromisoformat(state["startedAt"])
+    require(not events(), "An invitation already exists; inspect it without resending the check.")
+    save("checking-reply")
+    sent = send(f"返信確認 {state['request']}")
+    event = wait_for(lambda: find_single(events(), "manual meeting invitations"), 120)
+    agent_address = test.env["AGENT_UPN"].casefold()
+    owner_address = test.env["AGENT_OWNER_UPN"].casefold()
+    require(not event.get("isCancelled") and event.get("isOnlineMeeting") is True
+            and event["organizer"]["emailAddress"]["address"].casefold() == agent_address
+            and {entry["emailAddress"]["address"].casefold() for entry in event["attendees"]}
+            == {owner_address, peer_email}, "Unexpected organizer or attendees in manual invitation.")
+    require([boundary.isoformat() for boundary in event_slot(event)] in state["slots"],
+            "The invitation does not match an offered candidate.")
+    require(graph_time(event["createdDateTime"]) >= graph_time(sent["createdDateTime"]),
+            "The invitation predates the explicit reply check.")
+    resource_id, workspace = test.trace_target()
+    stem = f"Meeting coordination: request={state['request']} version={active} "
+    query = (f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
+             f"| where TimeGenerated >= datetime({test.started_at:%Y-%m-%dT%H:%M:%S}) "
+             f"| where Message startswith {json.dumps(stem)} | distinct Message")
+    required = {"proposed", "workiq-free-busy-verified", "manual-probe-sent", "workiq-probe-sent",
+                "workiq-replies-verified", "reply-verified", "workiq-invite-verified", "invite-verified"}
+
+    def stages():
+        with test.auth.get_session(f"{LOGS}/.default") as logs:
+            body = test.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace}/query", params={"query": query})
+        require(not body.get("error"), "Application Insights returned a partial manual-meeting result.")
+        present = {row[0].removeprefix(stem).split()[0].removeprefix("stage=")
+                   for row in body["tables"][0]["rows"] if row[0].endswith("outcome=verified")}
+        require(not present & {"deadline-registered", "foundry-routine-delivered", "no-reply-verified"},
+                "The manual test used an unexpected timer or no-reply path.")
+        return {"stages": sorted(required)} if required <= present else {}
+
+    result = wait_for(stages, 300)
+    p = test.prefix
+
+    def hub():
+        rows = test.hub("evalturns",
+                        f"{p}_agentkey eq '{test.key}' and {p}_query eq 'Meeting coordination: {state['request']}'")
+        found = {row.get(f"{p}_response") for row in rows if row.get(f"{p}_runtimeversion") == active}
+        return {"hubStages": sorted(found)} if {"proposed", "manual-probe-sent", "invite-verified"} <= found else {}
+
+    result.update(wait_for(hub, 120))
+    require(len(events()) == 1, "The final read-back did not find exactly one invitation.")
+    state.update(result=result, eventId=event["id"])
+    save("passed")
+    return {"status": "passed", **result, "runtime": active, "request": state["request"],
+            "cleanup": "Keep posts unless approved for deletion. Cancel only this synthetic event by exact ID. "
+                       "No Foundry test routine was created. Participant-side visual acceptance remains manual."}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, default=Path.cwd())
@@ -263,10 +419,16 @@ def main() -> int:
     parser.add_argument("--without-materials", action="store_true", help="Compatibility flag; materials are not supported.")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--confirm-test-participants", action="store_true")
+    parser.add_argument("--manual-response", action="store_true", help="Human participant replies; no Foundry timer.")
+    parser.add_argument("--resume", action="store_true", help="Check the human reply in the existing manual run.")
     args = parser.parse_args()
     materials = False
+    if args.resume and not args.manual_response:
+        parser.error("--resume requires --manual-response.")
     if not args.execute:
-        print("Plan only: verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite without materials.")
+        print("Plan only: " + ("human reply and explicit requester check, Work IQ-only invite; no Foundry timer."
+                              if args.manual_response else
+                              "verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite without materials."))
         return 0
     try:
         require(bool(args.confirm_test_participants and args.participant_env),
@@ -297,7 +459,18 @@ def main() -> int:
                 and runtime_env.get("MEETING_COORDINATION_ENABLED", "").lower() == "true"
                 and runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false"},
                 "The active template does not match the meeting mode of the acceptance case.")
+        if args.manual_response:
+            require(runtime_env.get("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() == "true",
+                    "The manual test requires an active manual-only runtime; update it before sending requests.")
+        else:
+            require(runtime_env.get("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() in {"", "false"},
+                    "The timed test cannot run against a manual-only runtime.")
         test = Acceptance(env, auth_helper)
+        test.runtime_version = version
+        if args.manual_response:
+            result = manual_run(test, peer_config, version, args.target.resolve(), resume=args.resume)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["status"] == "passed" else 2
         with Session() as peer:
             client_id = peer_config["TEAMS_E2E_GRAPH_CLIENT_ID"]
             require(client_id != env["TEAMS_E2E_GRAPH_CLIENT_ID"],

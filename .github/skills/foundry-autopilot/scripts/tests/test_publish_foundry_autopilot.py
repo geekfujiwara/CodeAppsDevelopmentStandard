@@ -104,6 +104,37 @@ class VersionBodyTests(unittest.TestCase):
 
 
 class MeetingRoutinePreflightTests(unittest.TestCase):
+    def test_manual_only_keeps_agent_gate_but_does_not_require_routine_evidence(self) -> None:
+        config = {**BASE_ENV, "MEETING_COORDINATION_ENABLED": "true", "MEETING_COORDINATION_MANUAL_ONLY": "true",
+                  "AGENTIC_USER_ID": "hired-user", "ORGANIZATION_INTERNAL_DOMAINS": "example.com",
+                  "AGENT_NAME": "teammate",
+                  "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/test"}
+        current = {"status": "active", "digital_worker_type": "m365",
+                   "blueprint": {"client_id": "blueprint"}, "instance_identity": {"principal_id": "principal"}}
+        with patch.dict(publish.os.environ, config, clear=True), \
+                patch.object(publish, "latest_version_number", return_value=1), \
+                patch.object(publish, "foundry_request", return_value=current), \
+                patch.object(publish, "check_meeting_routine_evidence") as routine:
+            publish.check_meeting_deadline()
+            routine.assert_not_called()
+            with patch.dict(publish.os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "invalid"}):
+                with self.assertRaisesRegex(publish.PreflightError, "true / false"):
+                    publish.check_meeting_deadline()
+            current["digital_worker_type"] = "other"
+            with self.assertRaises(publish.PreflightError):
+                publish.check_meeting_deadline()
+            current["digital_worker_type"] = "m365"
+            endpoint = {"agent_endpoint": {"protocol_configuration": {"invocations": {}},
+                                           "authorization_schemes": [{"type": "Entra"}]}}
+            with patch.dict(publish.os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "false"}), \
+                    patch.object(publish, "foundry_request", side_effect=[current, endpoint]), \
+                    patch.object(publish, "authentication"):
+                publish.check_meeting_deadline()
+            routine.assert_called_once()
+        with patch.dict(publish.os.environ, config, clear=True):
+            self.assertEqual(publish.build_version_body()["definition"]["environment_variables"]
+                             ["MEETING_COORDINATION_MANUAL_ONLY"], "true")
+
     def test_graph_assistance_cannot_be_enabled_for_meetings(self) -> None:
         for value in ("true", "1", "unexpected"):
             with self.subTest(value=value), patch.dict(
