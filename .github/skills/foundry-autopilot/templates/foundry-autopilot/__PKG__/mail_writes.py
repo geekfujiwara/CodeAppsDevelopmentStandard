@@ -1,4 +1,4 @@
-"""Approved internal mail with deterministic, duplicate-safe Work IQ recovery."""
+"""Approved internal mail using the hired agent's delegated Work IQ."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from urllib.parse import urlencode
 
 import httpx
 import httpx2
+from azure.core.exceptions import ClientAuthenticationError
 from copilot import Tool, define_tool
 from copilot.tools import ToolResult
+from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, Field
 
 from .calendar_availability import WORK_IQ_ENDPOINT, WORK_IQ_SCOPE
@@ -19,7 +21,6 @@ from .teams_notice import AgentChatError, verify_private_agent_chat
 
 logger = logging.getLogger(__name__)
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
-GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 SEND_TOOL = "send_approved_email"
 READ_TOOL = "read_exact_sent_email"
 _SEND_MARKER = re.compile(r"\baccept-[0-9a-f]{32}-internal-mail\b")
@@ -170,16 +171,22 @@ async def work_iq_send(
             "jsonBody": json.dumps(mail, ensure_ascii=False),
         },
     )
-    payload = result_payload(result)
-    status = payload.get("statusCode")
-    if status in {401, 403}:
+    payload = result.structured_content
+    if result.is_error and any(
+        getattr(item, "text", "").strip().casefold() in {
+            "path is not in the policy allowlist.", "access denied by workiq policy.",
+        } for item in result.content
+    ):
+        raise WorkIQMailPolicyRejected("workiq-policy-denied", "Work IQ denied the approved sendMail action.")
+    status = (payload if isinstance(payload, dict) else result_payload(result)).get("statusCode")
+    if type(status) is int and status in {401, 403}:
         raise WorkIQMailPolicyRejected(
             f"workiq-http-{status}",
             "Work IQ explicitly denied the approved sendMail action.",
         )
     if (
         result.is_error
-        or not isinstance(status, int)
+        or type(status) is not int
         or not 200 <= status < 300
     ):
         raise WorkIQMailOutcomeUnknown(
@@ -216,35 +223,6 @@ async def work_iq_read_sent(
     return rows[0]["data"]["value"]
 
 
-async def send_with_graph(
-    client: httpx.AsyncClient,
-    token: str,
-    recipient: str,
-    subject: str,
-    body: str,
-) -> None:
-    response = await client.post(
-        f"{GRAPH_BASE}/me/sendMail",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "message": {
-                "subject": subject,
-                "body": {"contentType": "Text", "content": body},
-                "toRecipients": [{
-                    "emailAddress": {"address": recipient},
-                }],
-            },
-            "saveToSentItems": True,
-        },
-    )
-    response.raise_for_status()
-    if response.status_code != 202:
-        raise WorkIQMailOutcomeUnknown(
-            "graph-send-indeterminate",
-            "Microsoft Graph did not confirm the exact send acceptance.",
-        )
-
-
 def build_mail_write_tools(
     *, activity, graph_token, owner: str, agent: str,
     internal_domains: str, owner_address: str, version: str,
@@ -271,21 +249,34 @@ def build_mail_write_tools(
     read_marker = _READ_MARKER.search(question)
     send_attempted = False
 
-    def evidence(
-        operation: str, route: str, outcome: str, reason: str = ""
-    ) -> None:
+    def evidence(operation: str, outcome: str) -> None:
         marker = send_marker if operation == "send" else read_marker
         if marker and version.isdecimal():
-            suffix = f" fallbackReason={reason}" if reason else ""
             logger.info(
-                "Mail %s evidence: %s version=%s route=%s%s outcome=%s",
-                operation,
-                marker.group(0),
-                version,
-                route,
-                suffix,
-                outcome,
+                "Mail %s evidence: %s version=%s route=workiq outcome=%s",
+                operation, marker.group(0), version, outcome,
             )
+
+    def blocked(operation: str, error: BaseException) -> ToolResult:
+        if isinstance(error, BaseExceptionGroup):
+            if error.subgroup(lambda item: not isinstance(
+                item, (BaseExceptionGroup, ClientAuthenticationError, MCPError, httpx2.HTTPError,
+                       TimeoutError, ValueError)
+            )):
+                raise error
+            known = error.subgroup(MailWriteOutcomeKnown)
+            if known is not None:
+                return blocked(operation, known.exceptions[0])
+        code = (error.code if isinstance(error, (MailWriteOutcomeKnown, AgentChatError))
+                else "workiq-consent" if isinstance(error, ClientAuthenticationError)
+                else "workiq-indeterminate-send" if operation == "send" else "workiq-read-unverified")
+        logger.warning("Mail %s blocked: %s", operation, code)
+        evidence(operation, code)
+        return ToolResult(
+            text_result_for_llm=f"Work IQ did not verify mail {operation} ({code}). Do not retry or switch routes.",
+            result_type="failure",
+            error=code,
+        )
 
     async def send(
         params: SendEmailParams, _invocation
@@ -337,68 +328,10 @@ def build_mail_write_tools(
                     "Work IQ delegated access did not return a verifiable token.",
                 )
             await work_iq_send(work_iq, agent, mail)
-        except WorkIQMailPolicyRejected as error:
-            try:
-                async with httpx.AsyncClient(
-                    timeout=30, follow_redirects=False
-                ) as client:
-                    await send_with_graph(
-                        client,
-                        graph,
-                        recipient,
-                        params.subject,
-                        params.body,
-                    )
-            except (
-                AgentChatError, httpx.HTTPError, ValueError
-            ) as graph_error:
-                evidence("send", "graph-fallback", "blocked", error.code)
-                return ToolResult(
-                    text_result_for_llm=(
-                        "Work IQ explicitly rejected the approved send, "
-                        "and the Graph fallback could not verify acceptance."
-                    ),
-                    result_type="failure",
-                    error=(
-                        graph_error.code
-                        if isinstance(graph_error, AgentChatError)
-                        else "graph-send-indeterminate"
-                    ),
-                )
-            evidence("send", "graph-fallback", "verified", error.code)
-            return (
-                f"Sent one internal email to {recipient} with the exact "
-                f"approved subject '{params.subject}'."
-            )
-        except (
-            AgentChatError,
-            BaseExceptionGroup,
-            WorkIQMailOutcomeUnknown,
-            httpx.HTTPError,
-            ValueError,
-            httpx2.HTTPError,
-        ) as error:
-            evidence(
-                "send",
-                "workiq",
-                "blocked",
-                error.code
-                if isinstance(error, MailWriteOutcomeKnown)
-                else "workiq-indeterminate-send",
-            )
-            return ToolResult(
-                text_result_for_llm=(
-                    "The Work IQ mail outcome is unknown or not explicitly "
-                    "denied. No fallback or retry was attempted."
-                ),
-                result_type="failure",
-                error=(
-                    error.code
-                    if isinstance(error, MailWriteOutcomeKnown)
-                    else "workiq-indeterminate-send"
-                ),
-            )
-        evidence("send", "workiq", "verified")
+        except (ClientAuthenticationError, MCPError, httpx.HTTPError, httpx2.HTTPError,
+                TimeoutError, ValueError, BaseExceptionGroup) as error:
+            return blocked("send", error)
+        evidence("send", "verified")
         return (
             f"Sent one internal email to {recipient} using Work IQ with "
             f"the exact approved subject '{params.subject}'."
@@ -451,34 +384,10 @@ def build_mail_write_tools(
                     "mail-canary-missing",
                     "The exact sent-mail body fragment was not found.",
                 )
-        except (
-            AgentChatError,
-            BaseExceptionGroup,
-            WorkIQMailOutcomeUnknown,
-            httpx.HTTPError,
-            ValueError,
-            httpx2.HTTPError,
-        ) as error:
-            evidence(
-                "read",
-                "workiq",
-                "blocked",
-                error.code
-                if isinstance(error, MailWriteOutcomeKnown)
-                else "workiq-read-unverified",
-            )
-            return ToolResult(
-                text_result_for_llm=(
-                    "Work IQ did not verify the exact sent-mail subject and body."
-                ),
-                result_type="failure",
-                error=(
-                    error.code
-                    if isinstance(error, MailWriteOutcomeKnown)
-                    else "workiq-read-unverified"
-                ),
-            )
-        evidence("read", "workiq", "verified")
+        except (ClientAuthenticationError, MCPError, httpx.HTTPError, httpx2.HTTPError,
+                TimeoutError, ValueError, BaseExceptionGroup) as error:
+            return blocked("read", error)
+        evidence("read", "verified")
         return json.dumps(
             {
                 "subject": params.subject,
@@ -493,10 +402,8 @@ def build_mail_write_tools(
             SEND_TOOL,
             description=(
                 "Send one explicitly approved internal email after verifying "
-                "the authenticated owner/agent private chat. Work IQ is attempted "
-                "first; only an explicit 401/403 policy or consent rejection "
-                "allows one exact-value Graph fallback. Unknown outcomes are "
-                "never retried."
+                "the authenticated owner/agent private chat. Work IQ is the only "
+                "send route. Report a refusal or unverified outcome without retrying."
             ),
             handler=send,
             params_type=SendEmailParams,

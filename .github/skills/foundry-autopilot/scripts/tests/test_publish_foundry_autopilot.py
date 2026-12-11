@@ -610,6 +610,16 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         self.assertEqual(self.run_main(), 0)
         self.assertEqual(self.writes(), [])
 
+    def test_check_and_publish_refuse_stale_graph_recovery_code(self) -> None:
+        package = self.env_path.parent / "src" / "agent"
+        package.mkdir(parents=True)
+        (package / "host_agent_server.py").touch()
+        (package / "mail_writes.py").write_text("async def send_with_graph():\n    pass\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--check"), 1)
+        self.assertEqual(self.run_main("--execute"), 1)
+        self.preflight.assert_not_called()
+        self.assertEqual(self.writes(), [])
+
     def test_check_requires_publish_metadata_before_build(self) -> None:
         with patch.dict(publish.os.environ, {"DEVELOPER_NAME": ""}):
             self.assertEqual(self.run_main("--check"), 1)

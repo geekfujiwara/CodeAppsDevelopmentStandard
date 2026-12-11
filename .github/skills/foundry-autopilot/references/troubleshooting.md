@@ -2652,22 +2652,18 @@ Teams の利用者本人の Work IQ 委任トークンとは限らない。
 3. agent user の権限でよい処理は、`WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` をその agent user だけに
    `consentType=Principal` で付与し、ToolingManifest は M365 管理センターで許可した13 tools に合わせる。
 4. 空き状況は Work IQ の `fetch /me` と `do_action /me/calendar/getSchedule` の実結果から検証する。
-   `未確認`・`取得できず`・policy / consent / 403 を
-   成功扱いせず、Graph の read-only `getSchedule` フォールバックを許可する。
-5. Work IQ が必要項目を全て返したら、同じターンで Graph fallback を呼ばない。Copilot SDK hook が拒否する。
-
-**フォールバック条件**: VS Code 統合ブラウザがない、保存済み Edge プロファイルを利用できない、
-必要な M365 管理権限がない、または read-back 後も tenant policy が Work IQ を拒否する場合。
-このときだけ agent user の private 1 対 1 と内部ドメインを再確認し、イベント詳細を渡さない Graph
-`getSchedule` を使う。応答では `route=workiq` / `route=graph-fallback`、fallback 理由、
-対象 Foundry version と Hub のツール結果を分離して記録する。
+   `未確認`・`取得できず`・policy / consent / 403 は失敗として理由を伝える。
+5. Work IQ の失敗後は Copilot SDK hook が同一ターンの個別 Calendar / Mail / Teams MCP への切り替えを拒否する。
+   Graph は検証者の独立した読み取りに限って使い、実行経路の代わりにしない。
 
 **恒久対策済み**:
 `grant_agent_graph_scopes.py` の `--principal-id`、
 `setup_autopilot_instance.py` の agent user 限定 Work IQ 同意、
 `responses_mcp_tool()` の token gate / 13-tool allowlist、
 `work_iq_ask_verified()` の部分回答・policy denial 判定、
-`test_first_stage.py` の Work IQ-first / fallback E2E で毎回検証する。
+`CopilotBrain` の失敗 hook と `work_iq_result_failed()` でツール例外・構造化エラーからの切り替えを止める。
+`publish_foundry_autopilot.py` の `check_work_iq_routes()` は旧 Graph ハンドラーが残る生成済みプロジェクトの発行を拒否し、
+`test_first_stage.py` の `work_iq_operation_evidence()` は対象バージョンの Work IQ 成功だけを受け入れる。
 
 ## 113. 会話履歴を付けた後の識別子が、今回の受入ターンではなく直前ターンになる
 
@@ -2682,18 +2678,15 @@ Application Insights では前の `accept-...-workiq-calendar` 等が記録さ�
 Skill execution、Calendar evidence、`Acceptance turn completed` はこの関数か同じ末尾選択を使う。
 生成 runtime と template の両方を `test_eval_turns.py` で実行し、片方だけ `re` import や helper が欠けることも止める。
 
-## 114. Work IQ の `create_entity` / `delete_entity` が拒否された後、モデルが Calendar fallback を呼ばない
+## 114. Work IQ の `create_entity` / `delete_entity` が拒否され、予定を作成・取消できない
 
-**症状**: Hub には `server=workiq, name=create_entity, success=false` が残る。
-post-tool failure hook が `fallback=required` でも、同じターンで Calendar MCP が実行されない。
+**症状**: Hub に予定の作成・取消ツールの失敗が残り、予定の変更は確認できない。
 
-**原因**: MCP の server と tool が別フィールドで届き、hook の tool 名だけでは Work IQ を識別できない場合がある。
-また `additionalContext` は必須実行ではなく、モデルの次回判断に依存する。
+**原因**: Work IQ の同意、テナントポリシー、Exchange 権限、対象イベントの照合は別々に失敗する。
 
 **対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
-Work IQ の `create_entity` / `delete_entity`、identity read-back、明確な consent / policy 拒否、
-Graph fallback、結果照合を1回の handler 内で完結させる。transport failure のように副作用不明な場合は
-fallback せず失敗とする。raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。
+Work IQ の `create_entity` / `delete_entity` だけで実行する。拒否・結果不明は失敗として返し、同じ操作を別経路で再実行しない。
+raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。取消は同じ件名の単一の本人主催イベントに限る。
 
 ## 115. Teams の履歴画像は見えるのに、Code Interpreter から原本 JPEG を読めない
 
@@ -2793,7 +2786,7 @@ primary key に設定し、作成後はそのIDでread-backする。POSTの結�
 
 - `publish_foundry_autopilot.py` は Work IQ resource app と3 delegated scopesを必須として発行する。
   resource app がテナントに無い場合はpreflightで停止する。
-- `setup_autopilot_instance.py` は Work IQ agent-user-only consentを必須工程にし、失敗をcalendar fallbackへ黙って落とさない。
+- `setup_autopilot_instance.py` は Work IQ の agent user 限定同意を必須とし、失敗時は該当機能の検証を止める。
 - `search_company_people` が Work IQ の `/me?$select=id` で採用済みagent identityを照合してから、
   active Member の `/users?$search="displayName:<query>"` を1回だけ読む。
 - tool failureを「社員が存在しない」と言い換えず、未完了として返す。社員検索に `list_agents` /
@@ -2848,7 +2841,7 @@ roleにwriteが混ざる、または同名fileが過去linkのcontentを置換�
 - identityが空、複数、role追加、scopeがusers以外はHTTP 200でも失敗として扱う。
 - `presentation-brief` E2Eは `scope=users` のリンクから実PPTXを再取得して照合する。
 
-## 125. Work IQ sendMail のpolicy拒否後にモデルがfallbackせず、承認済みメールが止まる
+## 125. Work IQ sendMail のポリシー拒否で承認済みメールが止まる
 
 **症状**: `internal-mail` は `do_action /me/sendMail` が403/policy deniedで失敗した時点で終わり、
 Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作られない。
@@ -2858,9 +2851,8 @@ Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作ら�
 - 承認済み社内メールは `send_approved_email` へ決定論的にルーティングする。
   raw Work IQ `do_action /me/sendMail` はpre-tool hookでdenyし、同じ引数をwrapperへ渡す。
 - wrapperは認証済みowner・private 1対1・内部domain・明示承認を検証し、
-  Work IQを先に1回試す。明確なconsent/policy拒否だけ同じrecipient/subject/bodyでGraphへ1回fallbackする。
-- transport failure・未知の結果では送信を増やさない。fallback成功時だけ送信済み保存を完了扱いにし、
-  `internal-mail` と `mail-retrieve` が同じcanaryを独立照合する。
+  Work IQ だけで送信する。拒否、通信失敗、結果不明では再送せず、送信済みと報告しない。
+- `internal-mail` は同じバージョンの Work IQ 送信証跡を要求する。`mail-retrieve` と同じ目印で受信・再取得を照合する。
 
 ## 126. 添付画像や Entra 写真を指定しても、agent user の顔写真が初回E2Eに含まれない
 

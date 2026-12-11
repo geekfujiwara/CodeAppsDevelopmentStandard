@@ -559,6 +559,23 @@ def detect_activity_protocol_version(project_root: Path) -> str:
     return "v1"
 
 
+def check_work_iq_routes(project_root: Path) -> None:
+    obsolete_handlers = {
+        "calendar_availability.py": "read_availability",
+        "calendar_writes.py": "create_with_graph|cancel_with_graph",
+        "mail_writes.py": "send_with_graph",
+        "copilot_brain.py": "work_iq_fallback_guidance",
+    }
+    for host in sorted(project_root.glob("src/*/host_agent_server.py")):
+        package = host.parent
+        for filename, handlers in obsolete_handlers.items():
+            path = package / filename
+            if path.is_file() and re.search(
+                rf"^(?:async )?def (?:{handlers})\(", path.read_text(encoding="utf-8"), re.MULTILINE
+            ):
+                raise PreflightError(f"{filename} に旧 Work IQ → Graph 代替経路が残っています。")
+
+
 def build_version_body() -> dict:
     deployment = (os.environ.get("AUTOPILOT_MODEL_DEPLOYMENT") or "").strip() or require("AZURE_OPENAI_DEPLOYMENT")
     env_vars = {"ModelDeployment": deployment}
@@ -1281,6 +1298,7 @@ def main() -> int:
     print(f"  activity_protocol={os.environ['ACTIVITY_PROTOCOL_VERSION']}")
 
     try:
+        check_work_iq_routes(env_path.resolve().parent)
         display_name = require("AGENT_DISPLAY_NAME")
         scopes = preflight(display_name, env_path)
         version_body = build_version_body()
@@ -1303,7 +1321,7 @@ def main() -> int:
         status = error.response.status_code if error.response is not None else "connection failure"
         print(f"事前チェックに失敗しました: {status}", file=sys.stderr)
         return 2
-    except (PreflightError, ValueError) as exc:
+    except (OSError, PreflightError, ValueError) as exc:
         print(f"事前チェックに失敗しました: {exc}", file=sys.stderr)
         return 1
 

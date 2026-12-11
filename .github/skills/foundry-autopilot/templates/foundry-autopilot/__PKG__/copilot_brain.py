@@ -34,6 +34,13 @@ logger = logging.getLogger(__name__)
 _SESSION_ID_PREFIX = "conv-"
 _TURN_TIMEOUT_SECONDS = 600
 
+_WORK_IQ_TOOLS = {
+    "ask", "call_function", "create_entity", "delete_entity", "discover", "do_action", "fetch", "fetch_blob",
+    "get_schema", "list_agents", "retrieve", "search_paths", "update_entity",
+    "get_calendar_availability", "create_calendar_event", "cancel_calendar_event",
+    "send_approved_email", "read_exact_sent_email", "search_company_people",
+}
+
 ProgressSink = Callable[[str], Awaitable[None]]
 _SENSITIVE_ARGUMENT_KEYS = {
     "access_token", "authorization", "client_secret", "credential", "password", "secret",
@@ -149,6 +156,7 @@ class CopilotBrain:
         self._fence = UntrustedContent()
         self._channel = ""
         self._calendar_work_iq_verified = False
+        self._work_iq_failed = False
         self._user_message = ""
 
     async def close(self) -> None:
@@ -185,6 +193,7 @@ class CopilotBrain:
             self._fence = UntrustedContent()
             self._channel = channel
             self._calendar_work_iq_verified = False
+            self._work_iq_failed = False
             self._user_message = message
             self._coordinated_meeting = coordinated_meeting
             session = await self._session_for(
@@ -308,6 +317,17 @@ class CopilotBrain:
         from .calendar_writes import calendar_write_recovery_tool
         from .mail_writes import mail_recovery_tool
 
+        name = re.sub(r"[-_]+", "_", tool_name.casefold())
+        if self._work_iq_failed and (
+            name.removeprefix("mcp_").removeprefix("mcp_").startswith(
+                ("calendartools_", "mailtools_", "teamsserver_", "graph_")
+            )
+            or name == "post_requester_notice"
+        ):
+            return {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Work IQ failed in this turn. Do not switch to another Microsoft 365 route.",
+            }
         recovery_tool = calendar_write_recovery_tool(tool_name, data.get("toolArgs"))
         if getattr(self, "_coordinated_meeting", False) and (
             recovery_tool == "create_calendar_event" or tool_name.casefold() == "create_calendar_event"
@@ -320,8 +340,7 @@ class CopilotBrain:
             return {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": (
-                    f"Use {recovery_tool} for approved calendar writes. That deterministic tool attempts "
-                    "the same Work IQ operation first and handles a definite policy denial in the same call."
+                    f"Use {recovery_tool} for approved calendar writes. It only uses Work IQ and reports failures."
                 ),
             }
         mail_recovery = mail_recovery_tool(
@@ -339,9 +358,7 @@ class CopilotBrain:
             return {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": (
-                    f"Use {mail_recovery} for approved internal mail. It "
-                    "attempts Work IQ first and handles a definite policy "
-                    "denial with the same exact recipient, subject, and body."
+                    f"Use {mail_recovery} for approved internal mail. It only uses Work IQ and reports failures."
                 ),
             }
         if tool_name.casefold() == "skill":
@@ -359,7 +376,7 @@ class CopilotBrain:
                 )
         if (tool_name.casefold() == "get_calendar_availability"
                 and self._calendar_work_iq_verified):
-            logger.info("Calendar Graph fallback denied because Work IQ already verified the read.")
+            logger.info("Duplicate calendar lookup denied because Work IQ already verified the read.")
             return {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": "Work IQ Ask already completed this calendar availability read.",
@@ -374,23 +391,28 @@ class CopilotBrain:
 
     async def _post_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
-        if work_iq_ask_verified(tool_name, data.get("toolResult"), data.get("toolArgs")):
+        result = data.get("toolResult")
+        context = self._record_work_iq_failure(tool_name) if work_iq_result_failed(result) else None
+        if context is None and work_iq_ask_verified(tool_name, result, data.get("toolArgs")):
             self._calendar_work_iq_verified = True
         if is_trusted(tool_name):
-            return None
+            return context
         logger.info("Fenced output of %s", tool_name)
-        return {"modifiedResult": self._fence.wrap_tool_result(tool_name, data.get("toolResult"))}
+        return {"modifiedResult": self._fence.wrap_tool_result(tool_name, result), **(context or {})}
 
     async def _post_tool_use_failure(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
-        guidance = work_iq_fallback_guidance(
-            data.get("toolName", ""), data.get("toolArgs"), data.get("error", "")
-        )
-        logger.info(
-            "Tool failure recovery: tool=%s fallback=%s",
-            data.get("toolName", ""),
-            "required" if guidance else "none",
-        )
-        return {"additionalContext": guidance} if guidance else None
+        return self._record_work_iq_failure(data.get("toolName", ""))
+
+    def _record_work_iq_failure(self, tool_name: str) -> dict[str, Any] | None:
+        name = re.sub(r"[-_]+", "_", tool_name.casefold()).removeprefix("mcp_")
+        if name.startswith("workiq_") or name in _WORK_IQ_TOOLS:
+            self._work_iq_failed = True
+            logger.info("Work IQ failure: alternate Microsoft 365 routes blocked for this turn (%s)", name)
+            return {"additionalContext": (
+                "Report the Work IQ operation as failed or unverified. Do not repeat it via Graph, another "
+                "Microsoft 365 MCP server, or a different identity."
+            )}
+        return None
 
     async def _run_turn(
         self,
@@ -616,6 +638,21 @@ def responses_mcp_tool(server: dict[str, Any], bearer: str | None) -> dict[str, 
     return tool
 
 
+def work_iq_result_failed(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    payload = result.get("structuredContent", result.get("structured_content", result))
+    rows = payload.get("results") if isinstance(payload, dict) else None
+    return (
+        result.get("isError") is True or result.get("is_error") is True
+        or result.get("resultType", result.get("result_type")) == "failure"
+        or any(
+            isinstance(row, dict) and type(row.get("statusCode")) is int and row["statusCode"] >= 400
+            for row in (payload, *(rows if isinstance(rows, list) else ()))
+        )
+    )
+
+
 def work_iq_ask_verified(tool_name: str, result: Any, arguments: Any = None) -> bool:
     name = tool_name.casefold().replace("_", "-")
     if "workiq" not in name or not name.endswith("-ask") or result is None:
@@ -644,43 +681,6 @@ def work_iq_ask_verified(tool_name: str, result: Any, arguments: Any = None) -> 
         value[:2] for value in re.findall(r"(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)", question)
     }
     return not required_hours or all(re.search(rf"(?<!\d){hour}:[0-5]\d", text) for hour in required_hours)
-
-
-def work_iq_fallback_guidance(tool_name: str, arguments: Any, error: str) -> str | None:
-    name = (tool_name or "").casefold()
-    failure = (error or "").casefold()
-    if not any(term in failure for term in (
-        "policy", "forbidden", "access denied", "denied", "403", "consent", "unauthorized",
-        "blocked", "not allowed", "not permitted", "permission", "disallowed",
-    )):
-        return None
-    args = arguments if isinstance(arguments, dict) else {}
-    path = " ".join(str(args.get(key) or "") for key in (
-        "parentUrl", "entityUrl", "actionUrl", "question",
-    )).casefold()
-    known_work_iq_path = any(value in path for value in (
-        "/me/calendar", "/me/events", "/me/sendmail", "/me/messages", "/me/chats",
-    ))
-    if "workiq" not in name and not known_work_iq_path:
-        return None
-    if "/me/calendar" in path or "/me/events" in path or "/users/" in path and "calendar" in path:
-        return (
-            "Work IQ was blocked by M365 policy after the caller's explicit approval. "
-            "Use the same approved event values with the corresponding mcp_CalendarTools "
-            "create/list/update/cancel tool in this turn. Do not report a final failure first, "
-            "and do not broaden the attendees or dates."
-        )
-    if "/me/sendmail" in path or "/me/messages" in path:
-        return (
-            "Work IQ was blocked by M365 policy after the caller approved the mail operation. "
-            "Use the corresponding mcp_MailTools operation with the exact same recipients and body."
-        )
-    if "/me/chats" in path:
-        return (
-            "Work IQ was blocked by M365 policy. Use the corresponding mcp_TeamsServer operation "
-            "only for the same approved chat and exact message."
-        )
-    return None
 
 
 def mcp_servers_from_responses_tools(tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

@@ -584,7 +584,7 @@ OVERLAY_REQUIREMENTS = f"""
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
 github-copilot-sdk>=1.0.13
-# Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
+# Direct Work IQ MCP client for guarded fetch/action calls.
 mcp>=2.0.0
 markdown-it-py>=3.0.0
 Pillow>=10.0.0

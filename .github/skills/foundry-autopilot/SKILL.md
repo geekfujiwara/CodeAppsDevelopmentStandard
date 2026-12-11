@@ -72,7 +72,7 @@ triggers:
 | ALM は委譲 | pre-commit・CI/CD・レビューゲート・リリース記録は **`alm` スキル**が担当する |
 
 会議調整は標準機能を優先し、採用 agent user 本人の委任 Work IQ と Foundry の単発 Routines を使う。
-Work IQ の拒否時に別 ID や Graph に切り替えず停止する。資料共有など Work IQ で未検証の操作は
+空き照会・予定作成／取消・社内メール送信を含め、Work IQ の失敗を同じ操作の Graph・個別 MCP・別 ID で代替しない。資料共有など Work IQ で未検証の操作は
 未対応として扱い、完了と報告しない。実環境での前提と受入は
 [meeting-coordination.md](references/meeting-coordination.md) に従う。
 
@@ -683,7 +683,7 @@ Work IQ の `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` は必ず `--princi
 採用済み agent user だけへ同意する。`ToolingManifest` は 13 tools を公開するが、書き込みは
 Teams の明示的な承認を pre-tool hook で検査し、`do_action /me/calendar/getSchedule` だけ読み取り例外とする。
 `--execute` できない場合は、M365 管理センターで Work IQ MCP の availability / Tools / Policy を AI Administrator で確認し、
-変更できなかった理由を残して `Graph getSchedule` の読み取り fallback を E2E で明示する。
+変更できなかった理由を残す。Work IQ で結果を確認できない操作は E2E を未合格とし、Graph で代替しない。
 
 - ログに出る `AADSTS82001` は**無視してよい**。真因は `AADSTS65001`
   （→ [troubleshooting.md](references/troubleshooting.md) #19）。
@@ -907,7 +907,7 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
 - [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
 - [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを managed code interpreter からdownloadし、実ファイルを依頼者限定OneDriveリンクとして受け取れている
-- [ ] `internal-mail` E2E で、`send_approved_email` が Work IQ を先に試し、policy拒否だけ同じ宛先・件名・本文をGraphへ1回fallbackし、送信済み・再取得まで確認できている
+- [ ] `internal-mail` E2E で、`send_approved_email` が Work IQ だけで送信し、同じバージョンの実行証跡・受信・送信済みの再取得を照合できている
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
 - [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
 - [ ] `record_feedback` はDataverseの全purpose/category choiceを受理し、`OK` / `はい` / `承認しています` の自然承認後に1件を作成・read-backし、受入E2Eが同じ行をcleanupした

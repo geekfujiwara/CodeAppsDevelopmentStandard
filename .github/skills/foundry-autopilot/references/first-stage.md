@@ -196,7 +196,7 @@ python scripts/test_first_stage.py --target . --execute
 | 通常会話 | owner と採用済み agent user の1対1チャットに送信し、その agent user から最終返信が届く |
 | Foundry code execution（必須） | 実 Teams 1 対 1 から `code_interpreter` を呼び、独立に計算できる値と stdout、対象 Foundry version を照合 |
 | 会議調整 | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。owner の予定表で件名・主催者・開始終了を照合し、会話で取り消した結果まで確認 |
-| 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` を最初に使う。M365 管理ポリシー、同意、権限、ツール制限で利用できない場合だけ Graph フォールバックを使い、実際に使った経路・理由を Hub / Application Insights へ残す。owner の独立 Graph 結果と Teams の「空き / 予定あり」を照合 |
+| 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` だけで照会する。拒否・未確認なら未合格。Hub / Application Insights の Work IQ 実行証跡と、owner の独立 Graph 結果および Teams の「空き / 予定あり」を照合 |
 | ニュース・Web 検索 | 実際の検索ツール呼び出しと出典リンク |
 | スキル・資料・OneDrive | スキルと作成／配信ツールの成功、同じターンに Teams へ届いたリンクを受取人として開き、実ファイル・組織内のみの共有・HTML の識別子、見出し、比較表、CSS、viewport、出典リンクを確認 |
 | スキルの提案 | 困りごとから会議フォローアップを提案し、依頼前に送信・更新しない。同じスキルの同期を評価 Hub で確認 |
@@ -233,8 +233,7 @@ Policy の supported mutation を create / partial update / replace / delete / a
 `do_action /me/calendar/getSchedule` は読み取りだけだが action カテゴリに属するため、この Policy と
 path allowlist の両方を runtime で確認する。保存後は UI の applied 表示で止めず、保存値を read-back し、
 実 Tools call を送る。ポリシー反映には最大24時間かかる場合がある。
-変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残して
-[Microsoft Graph の `getSchedule`](https://learn.microsoft.com/graph/api/calendar-getschedule) へフォールバックする。
+変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残し、Graph で代替しない。
 Agent 365 Calendar MCP に `getSchedule` が公開されていることや、利用者本人の Work IQ 委任を前提にしない。
 開発者の既存予定表に空きと予定ありの両方がある日を検証に使い、予定を作成しない。予定件名・本文はモデルに渡さない。
 比較できる日がない、Exchange が返さない、利用した経路が証跡に残らない、または実行版が一致しない場合は未合格とする。

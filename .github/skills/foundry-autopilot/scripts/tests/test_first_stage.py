@@ -671,16 +671,16 @@ class AcceptanceTests(unittest.TestCase):
         evidence = test.calendar_evidence(marker)
         self.assertTrue(evidence["agentIdentityVerified"])
         self.assertEqual(evidence["route"], "workiq")
-        self.assertFalse(evidence["fallbackUsed"])
-        test.request.return_value = {"tables": [{"rows": [[
-            f"Calendar availability evidence: {marker} version=2 route=graph-fallback outcome=verified"
-        ], [
-            f"Calendar availability evidence: {marker} version=2 route=graph-fallback "
-            "fallbackReason=workiq-policy-denied outcome=verified"
-        ]]}]}
-        fallback = test.calendar_evidence(marker)
-        self.assertEqual(fallback["route"], "graph-fallback")
-        self.assertTrue(fallback["fallbackUsed"])
+        for label, detail in (("Calendar availability", ""), ("Mail send", ""), ("Calendar write", "operation=cancel ")):
+            with self.subTest(label=label):
+                prefix = f"{label} evidence: {marker} version=2 {detail}"
+                test.request.return_value = {"tables": [{"rows": [[prefix + "route=workiq outcome=verified"]]}]}
+                test.work_iq_operation_evidence(marker, label, detail)
+                test.request.return_value["tables"][0]["rows"].append([
+                    prefix + "route=graph-fallback fallbackReason=workiq-policy-denied outcome=verified"
+                ])
+                with self.assertRaisesRegex(ValueError, "did not verify a Work IQ-only outcome"):
+                    test.work_iq_operation_evidence(marker, label, detail)
 
     def test_skill_evidence_binds_the_marker_to_the_exact_skill_name(self):
         auth = Mock()

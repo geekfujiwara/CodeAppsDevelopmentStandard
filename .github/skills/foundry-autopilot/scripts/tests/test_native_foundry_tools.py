@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import sys
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -37,8 +37,7 @@ from native_tool_overlay.incoming_files import IncomingFile  # noqa: E402
 from native_tool_overlay import feedback_intake as feedback  # noqa: E402
 from native_tool_overlay.dataverse import Dataverse  # noqa: E402
 from native_tool_overlay.copilot_brain import (  # noqa: E402
-    mcp_servers_from_responses_tools, responses_mcp_tool, work_iq_ask_verified,
-    work_iq_fallback_guidance,
+    CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool, work_iq_ask_verified,
 )
 from native_tool_overlay import work_iq_tools as work_iq  # noqa: E402
 
@@ -46,7 +45,7 @@ TEST_ID = str(UUID(int=1))
 
 
 class NativeToolEvidenceTests(unittest.TestCase):
-    def test_approved_mail_uses_exact_graph_fallback_after_work_iq_policy_denial(self):
+    def test_approved_mail_rejection_cannot_trigger_another_send(self):
         context = SimpleNamespace(activity=SimpleNamespace(
             from_property=SimpleNamespace(aad_object_id="owner"),
             conversation=SimpleNamespace(id="chat"),
@@ -59,22 +58,15 @@ class NativeToolEvidenceTests(unittest.TestCase):
         async def token(scope):
             return "workiq-token" if scope == mail_writes.WORK_IQ_SCOPE else "graph-token"
 
+        send = AsyncMock(side_effect=mail_writes.WorkIQMailPolicyRejected("workiq-http-403", "denied"))
         with (
-            patch.object(
-                mail_writes,
-                "work_iq_send",
-                new=AsyncMock(side_effect=mail_writes.WorkIQMailPolicyRejected(
-                    "workiq-http-403", "denied"
-                )),
-            ),
+            patch.object(mail_writes, "work_iq_send", send),
             patch.object(
                 mail_writes,
                 "verify_private_agent_chat",
                 new=AsyncMock(),
             ),
-            patch.object(
-                mail_writes, "send_with_graph", new=AsyncMock()
-            ) as send_graph,
+            patch.object(mail_writes.httpx, "AsyncClient") as graph,
             patch.object(
                 mail_writes,
                 "define_tool",
@@ -98,24 +90,14 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 ),
                 None,
             ))
-        self.assertIn("Sent one internal email", result)
-        send_graph.assert_awaited_once_with(
-            ANY,
-            "graph-token",
-            "owner@example.com",
-            "subject",
-            "body",
-        )
-        duplicate = asyncio.run(handler(
-            mail_writes.SendEmailParams(
-                recipient="requester",
-                subject="subject",
-                body="body",
-            ),
-            None,
-        ))
-        self.assertEqual(duplicate.error, "duplicate-mail-attempt")
-        self.assertEqual(send_graph.await_count, 1)
+            self.assertEqual(result.error, "workiq-http-403")
+            duplicate = asyncio.run(handler(
+                mail_writes.SendEmailParams(subject="subject", body="body"), None,
+            ))
+            self.assertEqual(duplicate.error, "duplicate-mail-attempt")
+            send.assert_awaited_once()
+            graph.assert_called_once()
+            graph.return_value.__aenter__.return_value.post.assert_not_awaited()
 
     def test_ambiguous_work_iq_mail_never_falls_back_or_retries(self):
         context = SimpleNamespace(activity=SimpleNamespace(
@@ -143,9 +125,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 "verify_private_agent_chat",
                 new=AsyncMock(),
             ),
-            patch.object(
-                mail_writes, "send_with_graph", new=AsyncMock()
-            ) as send_graph,
+            patch.object(mail_writes.httpx, "AsyncClient") as graph,
             patch.object(
                 mail_writes,
                 "define_tool",
@@ -170,7 +150,8 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 None,
             ))
         self.assertEqual(result.error, "workiq-indeterminate-send")
-        send_graph.assert_not_awaited()
+        graph.assert_called_once()
+        graph.return_value.__aenter__.return_value.post.assert_not_awaited()
 
     def test_raw_work_iq_sendmail_is_routed_to_the_recovery_tool(self):
         self.assertEqual(
@@ -736,25 +717,53 @@ class NativeToolEvidenceTests(unittest.TestCase):
         self.assertTrue(result["reused"])
         client.delete.assert_not_awaited()
 
-    def test_policy_denied_work_iq_calendar_write_guides_the_same_turn_fallback(self):
-        for tool_name in ("workiq-create_entity", "create_entity"):
-            with self.subTest(tool_name=tool_name):
-                guidance = work_iq_fallback_guidance(
-                    tool_name,
-                    {"parentUrl": "/me/events"},
-                    "Access denied by WorkIQ policy.",
-                )
-                self.assertIn("mcp_CalendarTools", guidance)
-                self.assertIn("same approved event values", guidance)
-        self.assertIsNone(work_iq_fallback_guidance(
-            "workiq-create_entity", {"parentUrl": "/me/events"}, "network timeout"
-        ))
-        self.assertIsNone(work_iq_fallback_guidance(
-            "create_entity", {"parentUrl": "/unrelated"}, "Access denied by policy."
-        ))
-        self.assertIn("mcp_CalendarTools", work_iq_fallback_guidance(
-            "workiq-create_entity", {"parentUrl": "/me/events"}, "The action is not allowed."
-        ))
+    def test_work_iq_failure_blocks_alternate_calendar_mail_and_teams_routes(self):
+        async def exercise(failed_tool):
+            brain = CopilotBrain.__new__(CopilotBrain)
+            brain._work_iq_failed = False
+            brain._channel = "msteams"
+            brain._user_message = "承認します"
+            graph_tools = (
+                "mcp_CalendarTools-CreateEvent", "mcp_MailTools-sendMail",
+                "mcp_TeamsServer-postMessage", "mcp__mcp_TeamsServer__postMessage",
+                "mcp_graph_sendmail", "post_requester_notice",
+            )
+            self.assertIsNone(await brain._pre_tool_use({"toolName": graph_tools[0]}, None))
+            outcome = await brain._post_tool_use_failure({
+                "toolName": failed_tool, "error": "Access denied by WorkIQ policy.",
+            }, None)
+            self.assertIn("Do not repeat", outcome["additionalContext"])
+            for name in graph_tools:
+                with self.subTest(failed_tool=failed_tool, blocked_tool=name):
+                    decision = await brain._pre_tool_use({"toolName": name}, None)
+                    self.assertEqual(decision["permissionDecision"], "deny")
+            self.assertIsNone(await brain._pre_tool_use({"toolName": "show_own_profile_photo"}, None))
+
+        for failed_tool in ("workiq-do_action", "create_entity", "get_calendar_availability", "send_approved_email"):
+            asyncio.run(exercise(failed_tool))
+
+    def test_structured_work_iq_failure_blocks_alternate_routes_without_unfencing_output(self):
+        async def exercise():
+            brain = CopilotBrain.__new__(CopilotBrain)
+            brain._work_iq_failed = False
+            brain._channel = "msteams"
+            brain._user_message = "承認します"
+            brain._fence = Mock()
+            brain._fence.wrap_tool_result.return_value = "fenced"
+            alternative = {"toolName": "mcp_CalendarTools-CreateEvent"}
+            successful = {"structuredContent": {"results": [{"statusCode": 200}]}}
+            outcome = await brain._post_tool_use({"toolName": "workiq-fetch", "toolResult": successful}, None)
+            self.assertNotIn("additionalContext", outcome)
+            self.assertIsNone(await brain._pre_tool_use(alternative, None))
+            for result in ({"isError": True}, {"structuredContent": {"results": [{"statusCode": 403}]}}):
+                brain._work_iq_failed = False
+                outcome = await brain._post_tool_use({"toolName": "mcp__workiq__fetch", "toolResult": result}, None)
+                self.assertEqual(outcome["modifiedResult"], "fenced")
+                self.assertIn("Do not repeat", outcome["additionalContext"])
+                decision = await brain._pre_tool_use(alternative, None)
+                self.assertEqual(decision["permissionDecision"], "deny")
+
+        asyncio.run(exercise())
 
     def test_conversation_assets_reuse_a_small_preview_without_storing_base64(self):
         from PIL import Image
@@ -820,7 +829,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
                     {hashlib.sha256(archive.read(name)).hexdigest() for name in media},
                 )
 
-    def test_work_iq_denial_does_not_disable_the_graph_fallback(self):
+    def test_work_iq_ask_does_not_treat_denial_or_partial_availability_as_success(self):
         self.assertFalse(work_iq_ask_verified("workiq-ask", {
             "isError": True, "structuredContent": {"error": "Access denied by WorkIQ policy."},
         }))
@@ -862,7 +871,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
         self.assertEqual(set(work_iq["allowedTools"]), expected)
         self.assertTrue(work_iq["requiresToken"])
 
-    def test_work_iq_get_schedule_strips_event_details_and_fallback_reasons_are_safe(self):
+    def test_work_iq_get_schedule_strips_event_details_and_error_codes_are_safe(self):
         payload = {
             "value": [{
                 "scheduleId": "owner@example.com", "availabilityView": "0200",
@@ -873,52 +882,47 @@ class NativeToolEvidenceTests(unittest.TestCase):
         payload["value"][0]["error"] = {"message": "private"}
         with self.assertRaisesRegex(ValueError, "did not return availability"):
             calendar.schedule_payload(payload, "owner@example.com", 4)
-        self.assertEqual(calendar.work_iq_fallback_reason(ValueError("workiq-policy-denied")),
+        self.assertEqual(calendar.work_iq_availability_error(ValueError("workiq-policy-denied")),
                          "workiq-policy-denied")
-        self.assertEqual(calendar.work_iq_fallback_reason(ValueError("private PII and spaces")),
+        self.assertEqual(calendar.work_iq_availability_error(ValueError("private PII and spaces")),
                          "workiq-invalid-result")
         self.assertEqual(
-            calendar.work_iq_fallback_reason(BaseExceptionGroup("mcp", [RuntimeError("transport")])),
+            calendar.work_iq_availability_error(ExceptionGroup("mcp", [TimeoutError("transport")])),
             "workiq-transport",
         )
         self.assertEqual(
-            calendar.work_iq_fallback_reason(BaseExceptionGroup(
-                "mcp", [RuntimeError("transport"), ValueError("workiq-policy-denied")]
+            calendar.work_iq_availability_error(ExceptionGroup(
+                "mcp", [TimeoutError("transport"), ValueError("workiq-policy-denied")]
             )),
             "workiq-policy-denied",
         )
 
-    def test_calendar_checks_the_hired_agent_and_exposes_only_the_matching_free_busy_view(self):
+    def test_calendar_work_iq_denial_does_not_call_graph_calendar(self):
         params = calendar.AvailabilityParams(address="owner@example.com", start="2026-03-03T09:00:00+09:00",
                                              end="2026-03-03T10:00:00+09:00")
-        me, chat, members = (Mock(), Mock(), Mock())
-        me.json.return_value = {"id": "agent", "identityParentId": "instance"}
-        chat.json.return_value = {"chatType": "oneOnOne"}
-        members.json.return_value = {"value": [{"userId": "agent"}, {"userId": "owner"}]}
-        row = {"scheduleId": "owner@example.com", "availabilityView": "02",
-               "scheduleItems": [{"subject": "private-event", "isPrivate": True}]}
-        response = Mock()
-        response.json.return_value = {"value": [row]}
-        client = Mock(get=AsyncMock(side_effect=[me, chat, members]), post=AsyncMock(return_value=response))
-        value = asyncio.run(calendar.read_availability(client, "agent-token", "chat", "owner", "",
-                                                       {"example.com"}, params))
-        self.assertEqual(json.loads(value), {
-            "start": "2026-03-03T00:00:00+00:00", "end": "2026-03-03T01:00:00+00:00",
-            "intervalMinutes": 30, "availabilityView": "02",
-        })
-        self.assertTrue(client.post.await_args.args[0].endswith("/me/calendar/getSchedule"))
-        row["error"] = {"responseCode": "ErrorAccessDenied"}
-        client.get.side_effect = [me, chat, members]
-        with self.assertRaisesRegex(ValueError, "did not return availability"):
-            asyncio.run(calendar.read_availability(client, "agent-token", "chat", "owner", "agent",
-                                                  {"example.com"}, params))
-        client.post.reset_mock()
-        me.json.return_value = {"id": "owner"}
-        client.get.side_effect = [me]
-        with self.assertRaisesRegex(ValueError, "hired agent user's"):
-            asyncio.run(calendar.read_availability(client, "owner-token", "chat", "owner", "agent",
-                                                  {"example.com"}, params))
-        client.post.assert_not_awaited()
+        activity = SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"), conversation=SimpleNamespace(id="chat"),
+            type="message", channel_id="msteams", id="message", text="空き状況",
+        )
+        for token, code in (("workiq-token", "workiq-policy-denied"), (None, "workiq-token-unavailable")):
+            with (
+                self.subTest(token=token),
+                patch.object(calendar, "read_work_iq_availability",
+                             new=AsyncMock(side_effect=ValueError("workiq-policy-denied"))) as read,
+                patch.object(calendar, "verify_private_agent_chat", new=AsyncMock()) as verify,
+                patch.object(calendar.httpx, "AsyncClient") as graph,
+                patch.object(calendar, "define_tool", side_effect=lambda _name, **kwargs: kwargs["handler"]),
+            ):
+                handler = calendar.build_calendar_availability(
+                    activity=activity, graph_token=AsyncMock(side_effect=["identity-token", token]),
+                    owner="owner", agent="agent", internal_domains="example.com", version="1",
+                )
+                result = asyncio.run(handler(params, None))
+                self.assertEqual(result.error, code)
+                verify.assert_awaited_once()
+                self.assertEqual(read.await_count, int(token is not None))
+                graph.assert_called_once()
+                graph.return_value.__aenter__.return_value.post.assert_not_awaited()
 
     def test_calendar_aliases_are_resolved_before_any_calendar_lookup(self):
         params = calendar.AvailabilityParams(start="2026-03-03T09:00:00+09:00",
@@ -950,18 +954,14 @@ class NativeToolEvidenceTests(unittest.TestCase):
             "この会議を明日10時に作成して"
         ))
 
-    def test_calendar_rejects_an_external_or_multi_address_query_before_graph(self):
-        client = Mock(get=AsyncMock(), post=AsyncMock())
+    def test_calendar_rejects_an_external_or_multi_address_query(self):
         for address in ("someone@example.org", "other@example.com,owner@example.com"):
             params = calendar.AvailabilityParams(address=address, start="2026-03-03T00:00:00Z",
                                                  end="2026-03-03T01:00:00Z")
             with self.subTest(address=address), self.assertRaisesRegex(ValueError, "internal domain"):
-                asyncio.run(calendar.read_availability(client, "token", "chat", "owner", "agent",
-                                                      {"example.com"}, params))
-        client.get.assert_not_awaited()
-        client.post.assert_not_awaited()
+                calendar.calendar_request(params, {"example.com"})
 
-    def test_calendar_writes_route_work_iq_tools_to_deterministic_fallback_tools(self):
+    def test_calendar_writes_route_to_deterministic_work_iq_tools(self):
         self.assertEqual(
             calendar_writes.calendar_write_recovery_tool(
                 "workiq-create_entity", {"parentUrl": "/me/events"}
@@ -1000,45 +1000,53 @@ class NativeToolEvidenceTests(unittest.TestCase):
             calendar_writes.event_dates(
                 params.start, params.start.replace(minute=0, second=1)
             )
-        grouped = BaseExceptionGroup("mcp", [
-            RuntimeError("transport"),
+        grouped = ExceptionGroup("mcp", [
+            TimeoutError("transport"),
             calendar_writes.CalendarWriteBlocked(
                 "workiq-http-403", "policy denied"
             ),
         ])
         self.assertEqual(
-            calendar_writes.fallback_code(grouped), "workiq-http-403"
+            calendar_writes.calendar_error_code(grouped), "workiq-http-403"
         )
 
-    def test_calendar_cancel_verifies_organizer_before_graph_delete(self):
-        response = Mock()
-        response.raise_for_status.return_value = None
-        response.json.return_value = {
-            "value": [{
-                "id": "event-id", "subject": "test",
-                "organizer": {"emailAddress": {"address": "agent@example.com"}},
-            }]
-        }
-        deleted = Mock(status_code=204)
-        deleted.raise_for_status.return_value = None
-        client = Mock(
-            get=AsyncMock(return_value=response),
-            delete=AsyncMock(return_value=deleted),
+    def test_calendar_writes_never_request_graph_after_work_iq_denial_or_ambiguous_result(self):
+        activity = SimpleNamespace(
+            from_property=SimpleNamespace(aad_object_id="owner"), conversation=SimpleNamespace(id="chat"),
+            type="message", channel_id="msteams", id="message", text="承認します",
         )
-        with patch.object(calendar_writes, "verify_private_agent_chat", new=AsyncMock()):
-            asyncio.run(calendar_writes.cancel_with_graph(
-                client, "token", "chat", "owner-id", "agent-id",
-                "agent@example.com", "test",
-            ))
-        client.delete.assert_awaited_once()
-        client.delete.reset_mock()
-        with patch.object(calendar_writes, "verify_private_agent_chat", new=AsyncMock()):
-            with self.assertRaisesRegex(ValueError, "organized by another"):
-                asyncio.run(calendar_writes.cancel_with_graph(
-                    client, "token", "chat", "owner-id", "agent-id",
-                    "other@example.com", "test",
-                ))
-        client.delete.assert_not_awaited()
+        denied = calendar_writes.CalendarWriteBlocked("workiq-http-403", "denied")
+        not_organizer = {"results": [{"statusCode": 200, "data": {"value": [
+            {"id": "event-id", "subject": "test", "isOrganizer": False},
+        ]}}]}
+        for mode, work_iq_result, code in (
+            ("create", denied, "workiq-http-403"),
+            ("create", {"statusCode": 200}, "workiq-invalid-result"),
+            ("cancel", denied, "workiq-http-403"),
+            ("cancel", not_organizer, "workiq-event-unresolved"),
+        ):
+            token = AsyncMock(return_value="workiq-token")
+            with (
+                self.subTest(mode=mode, code=code),
+                patch.object(calendar_writes, "work_iq_payload",
+                             new=AsyncMock(side_effect=[work_iq_result])) as call,
+                patch.object(calendar_writes, "define_tool",
+                             side_effect=lambda _name, **kwargs: kwargs["handler"]),
+            ):
+                create, cancel = calendar_writes.build_calendar_write_tools(
+                    activity=activity, graph_token=token, owner="owner", agent="agent",
+                    internal_domains="example.com", version="1",
+                    owner_address="owner@example.com", agent_address="agent@example.com",
+                )
+                if mode == "create":
+                    result = asyncio.run(create(calendar_writes.CreateEventParams(
+                        subject="test", start="2026-03-03T09:00:00+09:00", end="2026-03-03T09:30:00+09:00",
+                    ), None))
+                else:
+                    result = asyncio.run(cancel(calendar_writes.CancelEventParams(subject="test"), None))
+                self.assertEqual(result.error, code)
+                token.assert_awaited_once_with(calendar_writes.WORK_IQ_SCOPE)
+                call.assert_awaited_once()
 
     def test_work_iq_exposes_only_agent_identity_people_search(self):
         context = SimpleNamespace(activity=SimpleNamespace(

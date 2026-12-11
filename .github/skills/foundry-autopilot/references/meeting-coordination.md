@@ -2,6 +2,8 @@
 
 Scaffold は専用ランタイム、会議スキル、実 Teams 受入スクリプトを同梱する。外部宛て、グループ会議、複数の同時調整にはこの経路を使わない。入れるだけで書き込みを有効にせず、採用後に設定する。
 
+通常チャットから使う空き照会・予定作成／取消でも、Work IQ 失敗後は Graph や個別 MCP に切り替えない。
+
 1. 採用ユーザー本人の委任 Work IQ `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` と Microsoft 365 各リソースへの権限を確認する。Work IQ の `/me` と Teams 1対1のメンバー・テナントを照合し、別の ID・ページ途中・照合不能では停止する。会議ランタイムは Graph や検証者のトークンを使わない。
 2. [統合 Work IQ MCP のポリシー](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)を、M365 管理センターの **Agents → Tools → Work IQ MCP → Policy** で確認する。OAuth 同意、ツール公開、パス許可、Exchange/Teams の権限は別。作成・送信はテナントの明示許可が必要で、ポリシー変更はテナント全体に影響するため承認なしでは変更しない。
 3. [Foundry Routines](https://learn.microsoft.com/azure/foundry/agents/how-to/use-routines) で、現行の採用済みエージェントに読み取り専用の合成入力を送る単発タイマーを作る。`authorization.identity=agent` と `invoke_agent_invocations_api` を指定し、直接 Invocations で同じ JSON が通ることと、ネイティブの `timer_delivery` が1件だけ完了することを別々に確認する。Invocations は直接JSON / JSON文字列のほか、`input`・`payload`・`body`・`data`・`value` のいずれか1つだけに入った既知typeのwrapperを扱う。複数候補・未知形状は拒否し、診断ログに本文値を出さない。既存の B11 が有効なら、存在しない合成ユーザー ID に対する `{"type":"schedule_op","op":"list","args":{"owner_id":"<synthetic-uuid>"}}` を使える。実データを返さない入力を選び、試験ルーチン名を `MEETING_ROUTINE_VERIFICATION_NAME` に設定する。`publish_foundry_autopilot.py --check` は対象エージェントの Entra/AzureRbac Invocations と完了履歴を読み戻す。発行確認後は試験ルーチンを削除する。会議のタイマーは承認済み打診の送信後、ホストのマネージド ID（プロジェクト範囲の `Foundry User`）で作る。会議専用 Logic App、コールバック URL、シークレット、タイマー専用 ID の RBAC は不要。既存の B11 定期実行は変更しない。
