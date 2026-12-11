@@ -2079,8 +2079,9 @@ AppTraces | where TimeGenerated > ago(4d)
 1. **セッションは作成時の version に固定される**（一番効く）。hosted agent は会話ごとに
    VM 分離のセッションを持ち、`$HOME` を保存したまま休止・再開する。
    [Learn](https://learn.microsoft.com/azure/foundry/agents/how-to/manage-hosted-sessions) の通り
-   「Each session is bound to a single version at creation time」なので、同じ Teams チャットは
-   version を何回作っても**最初の version のまま**動く。`@latest` は新しいセッションにしか効かない。
+   「Each session is bound to a single version at creation time」。ただし Teams チャットと
+   Hosted session の対応が永続するとは限らないため、同じチャットが常に最初の version で
+   動くと決めつけない。各ターンの request span と評価Hubの実行版を照合する。
 
    ```powershell
    # どの version に固定されているか
@@ -3090,3 +3091,30 @@ Work IQ 委任が取得できない場合は招待しない。
 実 HTTP リクエストで正常 JSON と不正 JSON を回帰検証する。モックだけでは引数不一致を見逃す。
 読み取り専用の合成入力では `timer_delivery` 正常完了と発行ゲートを実測したが、配送された本文の形は未確定。
 これは原因の証明や会議 E2E の合格ではなく、ホストの ID による登録・Activity の委任と Work IQ は別途検証する。
+
+## 139. Hosted agent の Trace と Application Insights を照合する
+
+Foundry の Trace タブにある Hosted agent のスパンは、接続された Application Insights に保存される。
+別々の証跡と二重計上せず、[公式ガイド](https://learn.microsoft.com/azure/foundry/observability/quickstarts/quickstart-tracing-hosted-agent) と
+[Logs Query API](https://learn.microsoft.com/azure/azure-monitor/logs/api/request-format) に従って、
+同一 `OperationId` の requests・dependencies・traces・exceptions を API で取得する。
+
+```powershell
+python .github/skills/foundry-autopilot/scripts/collect_agent_trace.py `
+  --env .env --trace-id <32桁のtrace-id> `
+  --start <ISO8601開始時刻> --end <ISO8601終了時刻> `
+  --raw-output <Git管理外の新規ローカルファイル>
+```
+
+取得先は指定 project の一意の Application Insights 接続で、期間は最大7日、終了時刻は含まない。
+接続が曖昧、部分応答、件数超過、データなしなら停止する。span 欠落や保持期限、
+記録されない入力・出力は未計測であり成功ではない。クエリ結果は機微な本文・ID・トークンを
+含み得るため、`--raw-output` なしでは件数のみ表示し、生データを PR・Issue・公開 artifact に
+載せない。出力先は事前に Git 管理外と確認し、既存ファイルは上書きしない。
+
+実行版は request span の属性と評価Hubを照合し、親子 span・例外・時刻・結果を比較する。
+Activity Protocol のエラー、Work IQ のポリシー拒否、Graph プレゼンスの403は別々に記録し、
+近接する成功やエラーだけで因果を断定しない。Teams の最終回答到達と業務操作の結果は
+受信側・評価Hub・必要な読み戻しで独立検証する。結果不明の送信・予定作成を自動再送しない。
+修正可能な原因が判明したら対象テスト・プレデプロイを通して最新を配備し、同じ安全なシナリオを
+実機で再検証する。原因が不足する場合は再配備を修復済みと扱わず、必要な追加証跡を示す。

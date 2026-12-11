@@ -78,6 +78,11 @@ triggers:
 未対応として扱い、完了と報告しない。実環境での前提と受入は
 [meeting-coordination.md](references/meeting-coordination.md) に従う。
 
+障害解析は、対象 Foundry project の Application Insights から Trace ID と時間範囲で
+`collect_agent_trace.py` を実行し、Hosted agent のスパンとログ・例外を相関する。
+実行版と利用者への結果を独立照合し、根拠のある修正 → プレデプロイ → 最新版配備 →
+同じシナリオの再検証まで行う。詳細と秘匿化は [troubleshooting.md](references/troubleshooting.md)。
+
 > 前提ツール: Python 3.10+、Azure CLI（`az`）、Agent 365 CLI（`a365`）、.NET 8 SDK、Git。
 > 認証は `standard/scripts/auth_helper.py` のキャッシュを共有し、foundry-autopilot 用に個別ログインしない。
 
@@ -337,6 +342,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [set_agent_user_display_name.py](scripts/set_agent_user_display_name.py) | 採用済み agent user の表示名を decisions の `displayName` に合わせ、Graph から完全一致を読み戻す | 12 |
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
 | [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
+| [collect_agent_trace.py](scripts/collect_agent_trace.py) | Hosted agent の Trace ID に対応する requests・spans・logs・exceptions を、対象 project の Application Insights から読み取る。生データ保存は明示指定時のみ | 障害解析 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
