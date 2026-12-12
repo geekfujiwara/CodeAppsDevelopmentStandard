@@ -47,6 +47,7 @@ def _load_overlay_package() -> str:
         "attachment_tools",
         "skill_sync",
         "confirmation_policy",
+        "general_conversation",
         "private_transport",
         "schedules",
         "owner_sharing",
@@ -255,6 +256,46 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(os_mod.parse_natural_share_decision("いいよ！☺️"), (True, ""))
         self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで🙏"), (False, ""))
+
+    async def test_general_conversation_memory_isolation_web_search_and_preface_guard(self) -> None:
+        gc = sys.modules[f"{self.pkg}.general_conversation"]
+        self.assertTrue(gc.should_skip_acknowledgement("おはよう☺️今日の天気は？"))
+        self.assertFalse(gc.should_skip_acknowledgement("品川の今日の天気は？"))
+        self.assertTrue(gc.can_use_public_web_search("品川だよ", model_provider="azure"))
+        self.assertFalse(
+            gc.can_use_public_web_search("https://contoso.sharepoint.com/sites/a/b.docx", model_provider="azure")
+        )
+
+        calls = []
+
+        class _FakeResp:
+            async def create(self, **kwargs):
+                calls.append(kwargs)
+                msg = (
+                    "おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！"
+                    if len(kwargs["input"]) == 1
+                    else "今日（12/13）の品川は曇りのち雨、最高13℃の予報だよ☁️☂️"
+                )
+                return SimpleNamespace(output_text=msg)
+
+        client = SimpleNamespace(responses=_FakeResp())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            a1 = await gc.run_general_conversation(
+                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                message="おはよう☺️今日の天気は？", reason="outside", zone_name="Asia/Tokyo",
+                current_time="2026-12-13 (Sun) 06:34", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
+            )
+            self.assertIn("どこの天気が知りたい", a1)
+            a2 = await gc.run_general_conversation(
+                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                message="品川だよ", reason="outside", zone_name="Asia/Tokyo",
+                current_time="2026-12-13 (Sun) 06:35", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
+            )
+            self.assertIn("品川", a2)
+            self.assertEqual(len(calls[1]["input"]), 3)
+            self.assertEqual(calls[1].get("tools"), [{"type": "web_search"}])
+            self.assertEqual(gc.latest_general_assistant_reply("19:c1", REQUESTER_ID, home=tmp_path), "")
 
 
 if __name__ == "__main__":

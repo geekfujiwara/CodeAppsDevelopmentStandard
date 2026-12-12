@@ -3171,4 +3171,17 @@ Activity Protocol のエラー、Work IQ のポリシー拒否、Graph プレゼ
 2. `owner_sharing.py` でコマンド接頭辞なしの自然文共有依頼と、「共有してもいいですか？よかったらOKとか良いよって言ってくださいね☺️」による持ち主確認、および持ち主の「いいよ！☺️」「OK」だけで完結する承認・配信（直近通知照合付き）を実装。
 3. `test_natural_teammate_e2e.py` と刷新版 `test_durable_tasks_live.py` で人工識別子・ツール名を `assert_natural_prompt` により禁止アサートし、本物の日常会話のみで E2E 受入を行う標準とした。
 
+## 145. 非直属メンバーとの一般会話で嘘の前置き・Web検索不可・直前文脈喪失が起きる（恒久対策）
+
+**症状**:
+1. 場所を書かずに「おはよう☺️今日の天気は？」と話しかけると、`acknowledge()` が「天気予報サイトで今日の予報を確認します。」と先走り送信した直後に、本応答が「どの街の天気が知りたい？ここでは最新の予報を直接見られないけど…」と矛盾する。
+2. 直後に「品川だよ」と返すと、`_general_conversation` が完全ステートレスだったため10秒前の自分の質問を忘れ、「品川ね！場所のこと？それとも、品川さんって呼べばいい？」と頓珍漢な返答になる。
+3. セッション数が50件を超えると、単発 `GET /endpoint/sessions` では2ページ目以降の warm な旧版セッション（`stopped_at is None`）が見落とされ、再デプロイ後も旧コンテナーが応答し続ける。
+
+**恒久対策**:
+1. `general_conversation.py` を追加し、`(conversation_id, caller_id)` ペアで厳格に分離した本人専用の会話履歴（最大8往復）と現在時刻・タイムゾーンを保持しつつ、社内識別子を含まない発話には公開 `web_search` ツールを有効化する。
+2. `should_skip_acknowledgement` と `ACK_INSTRUCTIONS` により、地名など必須条件が抜けていて聞き返すだけの質問では前置きを送らず（`NONE`）、フォローアップ時は同会話の直前エージェント発言を参照して正確な1行前置きを作り、後続の同種検索進捗との二重投稿も抑止する。
+3. `publish_foundry_autopilot.py` に全ページ走査（`list_sessions`）対応の `--stop-stale-sessions`（`$HOME` を消さずに `stopped_at is None` の旧版セッション compute のみ `:stop`）を追加した。
+
+
 
