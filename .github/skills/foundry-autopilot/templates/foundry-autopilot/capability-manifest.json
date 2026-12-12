@@ -16,6 +16,7 @@
     "evaluation_processor.py",
     "feedback_intake.py",
     "file_delivery.py",
+    "general_conversation.py",
     "image_tools.py",
     "incoming_files.py",
     "mail_invocations.py",

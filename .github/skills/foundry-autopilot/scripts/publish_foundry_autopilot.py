@@ -990,7 +990,14 @@ def probe_mail_invocation_contract(base: str, agent_name: str) -> None:
         )
 
 
-def recycle_stale_sessions(base: str, agent_name: str, version: str, *, delete: bool) -> None:
+def recycle_stale_sessions(
+    base: str,
+    agent_name: str,
+    version: str,
+    *,
+    delete: bool,
+    stop_warm: bool = False,
+) -> None:
     """Sessions are bound to the version they were created on, so existing chats keep old code."""
     url = f"{base}/agents/{agent_name}/endpoint/sessions"
     stale = [
@@ -1015,6 +1022,9 @@ def recycle_stale_sessions(base: str, agent_name: str, version: str, *, delete: 
         elif delete or probe_session:
             foundry_request("DELETE", f"{url}/{session_id}?api-version=v1")
             print(f"  削除 {session_id[:12]}…（version {pinned}）")
+        elif stop_warm and session.get("stopped_at") is None:
+            foundry_request("POST", f"{url}/{session_id}:stop?api-version=v1", {})
+            print(f"  停止（$HOME 保持） {session_id[:12]}…（version {pinned}）")
         else:
             print(f"  残存 {session_id[:12]}…（version {pinned}）")
     if any(
@@ -1025,10 +1035,10 @@ def recycle_stale_sessions(base: str, agent_name: str, version: str, *, delete: 
             )
         )
         for session in stale
-    ) and not delete:
+    ) and not delete and not stop_warm:
         print(
             "  ! このままだと既存のチャットは古いコードで動き続けます。"
-            "--recycle-sessions で削除してください（troubleshooting.md #83）。"
+            "--stop-stale-sessions（$HOME 保持）または --recycle-sessions で切り替えてください（troubleshooting.md #83）。"
         )
 
 
@@ -1038,6 +1048,7 @@ def validate_mail_and_recycle_sessions(
     version: str,
     *,
     delete: bool,
+    stop_warm: bool = False,
 ) -> bool:
     if mail_invocations_enabled():
         try:
@@ -1049,12 +1060,21 @@ def validate_mail_and_recycle_sessions(
                 file=sys.stderr,
             )
             return False
-    recycle_stale_sessions(
-        base,
-        agent_name,
-        version,
-        delete=delete,
-    )
+    if stop_warm:
+        recycle_stale_sessions(
+            base,
+            agent_name,
+            version,
+            delete=delete,
+            stop_warm=True,
+        )
+    else:
+        recycle_stale_sessions(
+            base,
+            agent_name,
+            version,
+            delete=delete,
+        )
     return True
 
 
@@ -1312,6 +1332,11 @@ def main() -> int:
         action="store_true",
         help="古い version に固定されたセッションを削除する（$HOME の作業状態は消える）",
     )
+    parser.add_argument(
+        "--stop-stale-sessions",
+        action="store_true",
+        help="$HOME を消さずに、稼働中（stopped_at 未設定）の旧版セッションの compute だけ停止して最新版へ昇格させる",
+    )
     parser.add_argument("--env", type=Path, help=".env のパス（既定はリポジトリ ルート）")
     parser.add_argument(
         "--enable-tenant-access",
@@ -1505,6 +1530,7 @@ def main() -> int:
             agent_name,
             version,
             delete=args.recycle_sessions,
+            stop_warm=args.stop_stale_sessions,
         ):
             return 1
         print("\n--container-only なので M365 への再発行は行いません。")
@@ -1534,6 +1560,7 @@ def main() -> int:
         agent_name,
         version,
         delete=args.recycle_sessions,
+        stop_warm=args.stop_stale_sessions,
     ):
         return 1
 

@@ -156,10 +156,13 @@ def wait_agent_reply(
                 # once 2+ messages arrived (ack + final) or a single message settled after 25s, return.
                 elapsed_since_last = time.monotonic() - last_new_at
                 latest_text = plain_text((collected[-1].get("body") or {}).get("content") or "")
-                looks_like_short_ack = len(collected) == 1 and len(latest_text) < 45 and "☺️" not in latest_text
-                if len(collected) >= 2 and elapsed_since_last >= settle_sec:
+                looks_like_progress = bool(
+                    re.search(r"(?:調べています|確認しています|探しています|計算しています|描いています|保存しています)[。.]?\s*$", latest_text)
+                    or (len(collected) == 1 and len(latest_text) < 45 and "☺️" not in latest_text and "？" not in latest_text and "?" not in latest_text)
+                )
+                if not looks_like_progress and len(collected) >= 2 and elapsed_since_last >= settle_sec:
                     return collected
-                if not looks_like_short_ack and elapsed_since_last >= 10.0:
+                if not looks_like_progress and elapsed_since_last >= 8.0:
                     return collected
                 if elapsed_since_last >= 65.0:
                     return collected
