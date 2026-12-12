@@ -22,9 +22,10 @@ TOP_LEVEL_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?:\s|$)")
 FOLDER_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
-def parse_frontmatter(path: Path) -> tuple[dict[str, object], list[str]]:
+def parse_frontmatter_text(
+    text: str,
+) -> tuple[dict[str, object], list[str]]:
     errors: list[str] = []
-    text = path.read_text(encoding="utf-8-sig")
     lines = text.splitlines()
     if len(lines) < 3 or lines[0].strip() != "---":
         return {}, ["frontmatter must start with '---'"]
@@ -70,6 +71,10 @@ def parse_frontmatter(path: Path) -> tuple[dict[str, object], list[str]]:
     if missing:
         errors.append("missing top-level fields: " + ", ".join(missing))
     return values, errors
+
+
+def parse_frontmatter(path: Path) -> tuple[dict[str, object], list[str]]:
+    return parse_frontmatter_text(path.read_text(encoding="utf-8-sig"))
 
 
 def validate_skill(path: Path) -> list[str]:

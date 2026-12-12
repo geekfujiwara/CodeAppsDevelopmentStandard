@@ -66,16 +66,26 @@ OAuth 設定を必須とするため使わない。数値・提案を扱う業�
 各スキルの `scripts/` に同梱する。`--compose` による一時検査だけで展開済みとは扱わない。
 
 ```powershell
-# リポジトリのルートから、展開・同梱済みのスキルを検査する
-python .github/skills/cowork/scripts/check_visual_output.py --skills <業務スキルのルート>/skills
-# 成功後、業務パッケージのルートで実行（ZIP 直下に manifest.json を置く）
-python -m zipfile -c <パッケージ名>.zip manifest.json color.png outline.png skills
-python -m zipfile -l <パッケージ名>.zip
+python .github/skills/cowork/scripts/build_skill_package.py `
+  --plugin-root <業務パッケージのルート> `
+  --output dist/<package>.zip
+python .github/skills/cowork/scripts/install_agent_package_personal.py `
+  install --package dist/<package>.zip
+# 承認後:
+python .github/skills/cowork/scripts/install_agent_package_personal.py `
+  install --package dist/<package>.zip --expected-hash <PLAN_HASH> --apply `
+  --evidence-out spec/evidence/cowork-install.json
 ```
 
 ZIP に OAuth プレースホルダー・未展開 include・`.env` が入っていないことを確認する。
+builder は `agentSkills[].folder` の各 `SKILL.md`、folder と frontmatter `name`、
+manifest root、connector 0、secret・placeholderを検証する。1 つの `skills/` を見つけただけで
+全スキルを満たしたとは扱わない。
 公開・更新は本文 Step 8・10 の承認付き手順を使い、標準 Dataverse プラグインとは別の業務パッケージとして扱う。
 本人の Cowork に両方を有効化し、**新しいタスクで業務スキルが標準接続のツールを使えることを実測**する。
+personal install の `launchInfo` read-back は `installed` の証拠にすぎない。
+`enabled`、標準プラグインの `connected`、新タスクでの `executed` は別状態として
+[skill package lifecycle](skill-package-lifecycle.md)の証跡に記録する。
 直接 MCP を呼ぶ `rehearse_plugin.py` は標準 Cowork の接続を検証するものではない。
 
 既存の sales-crm / agm-qa / store-assist テンプレートは **カスタム接続向けの互換テンプレート**として保持する。
