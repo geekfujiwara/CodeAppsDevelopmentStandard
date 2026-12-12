@@ -3159,3 +3159,16 @@ Activity Protocol のエラー、Work IQ のポリシー拒否、Graph プレゼ
 2. 同ファイルに `send_colleague_teams_message` を追加し、`GET /me/chats` で既存の 1対1 チャットを優先再利用（`host_agent_server.py` でも `.welcomed-chats.json` で重複抑止）しつつ、添付はエージェント OneDrive の依頼者＋受取人限定 `scope="users"` リンクで受け渡す。
 3. `untrusted_content.py` で否定・疑問・メール経由ブロックを維持したまま自然な送信・短文承認を許可し、`outbound_formatting.py` の `strip_inaccessible_teams_links` で依頼者が参加していない 1対1 チャット URL を自動除去する。
 
+## 144. 過剰な明示承認・コマンド構文要求と、テストID・ツール名頼みの不自然な E2E テスト（恒久対策）
+
+**症状**:
+1. 持ち主への共有確認で `共有承認 s-...` のようなコマンド入力を求めたり、依頼預かりで「いいよ！その流れでお願い☺️」と返しても後続ツールが承認ガードに弾かれたりして、一緒に働く同僚として不自然になる。
+2. 確認頻度を変えるたびにコード改修・再ビルドが必要になる。
+3. E2E テストが `識別子: ...` や `Work IQ で directReports を使って` のような人工プロンプトに依存しており、普通の会話で動く証跡にならない。
+
+**恒久対策**:
+1. `confirmation_policy.py` と同梱スキル `skills/confirmation-policy/SKILL.md` を追加。既定 `plan-once` では依頼預かり時に全体の流れだけ「こんな流れでいいですか？よかったらOKとか良いよって言ってくださいね☺️」と1回確認し、「いいよ」「OK」で台帳登録から同僚連絡まで相談なしで自走する。Teams チャットで「確認を省いて」と伝えるだけで `update_confirmation_skill` が Dataverse / ローカルのスキルを更新し、コード変更なしで `autonomous` / `plan-once` / `careful` や確認フレーズを切り替えられる。
+2. `owner_sharing.py` でコマンド接頭辞なしの自然文共有依頼と、「共有してもいいですか？よかったらOKとか良いよって言ってくださいね☺️」による持ち主確認、および持ち主の「いいよ！☺️」「OK」だけで完結する承認・配信（直近通知照合付き）を実装。
+3. `test_natural_teammate_e2e.py` と刷新版 `test_durable_tasks_live.py` で人工識別子・ツール名を `assert_natural_prompt` により禁止アサートし、本物の日常会話のみで E2E 受入を行う標準とした。
+
+

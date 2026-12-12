@@ -174,6 +174,97 @@ class CustomSkillStore:
             [name],
         )
 
+    async def get_named_body(self, name: str) -> str:
+        if not self.enabled:
+            return ""
+        entity_set = f"{self.prefix}_skills"
+        key = f"{self.prefix}_"
+        skill_key = f"{self.agent_key}:{name}"
+        query = (
+            f"{entity_set}?$select={key}skillid,{key}body,{key}name"
+            f"&$filter={key}skillkey eq '{odata_literal(skill_key)}'"
+            f" and {key}builtin eq false&$top=1"
+        )
+        rows = (await self._dataverse.get(query)).get("value") or []
+        if not rows:
+            return ""
+        return str(rows[0].get(f"{key}body") or "")
+
+    async def delete_named(self, name: str) -> bool:
+        if not self.enabled:
+            return False
+        entity_set = f"{self.prefix}_skills"
+        key = f"{self.prefix}_"
+        skill_key = f"{self.agent_key}:{name}"
+        query = (
+            f"{entity_set}?$select={key}skillid"
+            f"&$filter={key}skillkey eq '{odata_literal(skill_key)}'"
+            f" and {key}builtin eq false&$top=2"
+        )
+        rows = (await self._dataverse.get(query)).get("value") or []
+        deleted = False
+        for row in rows:
+            row_id = str(row.get(f"{key}skillid") or "")
+            if row_id:
+                await self._dataverse.delete(entity_set, row_id, ignore_missing=True)
+                deleted = True
+        self._index_cache = None
+        return deleted
+
+    async def upsert_raw_skill(
+        self,
+        *,
+        name: str,
+        title: str,
+        summary: str,
+        triggers: list[str],
+        raw_body: str,
+    ) -> dict[str, Any]:
+        if not self.enabled:
+            raise ValueError("Custom Skill storage is not configured.")
+        if not re.fullmatch(r"^[a-z][a-z0-9-]{0,60}$", name):
+            raise ValueError("Skill name must be kebab-case.")
+        if len(raw_body.encode("utf-8")) > BODY_MAX + 2_000:
+            raise ValueError("The Custom Skill body is too large.")
+        entity_set = f"{self.prefix}_skills"
+        key = f"{self.prefix}_"
+        skill_key = f"{self.agent_key}:{name}"
+        query = (
+            f"{entity_set}?$select={key}skillid"
+            f"&$filter={key}skillkey eq '{odata_literal(skill_key)}'"
+            f" and {key}builtin eq false&$top=2"
+        )
+        rows = (await self._dataverse.get(query)).get("value") or []
+        record = {
+            f"{key}name": name,
+            f"{key}skillkey": skill_key,
+            f"{key}agentkey": self.agent_key,
+            f"{key}title": title.strip()[:120],
+            f"{key}summary": summary_index(summary, list(triggers)),
+            f"{key}body": raw_body,
+            f"{key}builtin": False,
+            f"{key}syncedon": datetime.now(timezone.utc).isoformat(),
+        }
+        if rows:
+            row_id = str(rows[0][f"{key}skillid"])
+            await self._dataverse.patch(entity_set, row_id, record)
+            updated = True
+        else:
+            row_id = await self._dataverse.post_created(entity_set, record)
+            updated = False
+        self._index_cache = None
+        read_back = await self._dataverse.get(
+            f"{entity_set}({row_id})?$select={key}skillid,{key}skillkey,{key}name,{key}body,{key}builtin"
+        )
+        if (
+            read_back.get(f"{key}skillid") != row_id
+            or read_back.get(f"{key}skillkey") != skill_key
+            or read_back.get(f"{key}body") != raw_body
+            or read_back.get(f"{key}builtin") is not False
+        ):
+            raise ValueError("The Custom Skill did not read back exactly after upsert.")
+        return {"id": row_id, "name": name, "updated": updated}
+
     async def create(self, params: CustomSkillParams) -> dict[str, Any]:
         if not self.enabled:
             raise ValueError("Custom Skill storage is not configured.")

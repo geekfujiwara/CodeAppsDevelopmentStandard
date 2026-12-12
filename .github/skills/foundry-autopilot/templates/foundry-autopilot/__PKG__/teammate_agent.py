@@ -39,11 +39,24 @@ from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
 from .conversation_assets import ConversationAssets
 from .incoming_files import IncomingFiles, describe as describe_files
+from .confirmation_policy import (
+    build_confirmation_skill_tool,
+    load_confirmation_policy,
+    render_policy_instructions,
+)
 from .mail_invocations import is_capability_probe_session
 from .outbound_formatting import normalize_teams_markdown, strip_inaccessible_teams_links
-from .owner_sharing import handle_sharing_command, is_sharing_command
+from .owner_sharing import (
+    expand_document_hosts,
+    extract_natural_share_request,
+    handle_sharing_command,
+    is_sharing_command,
+    parse_natural_share_decision,
+    try_natural_owner_decision,
+)
 from .skill_activation import activate_requested
 from .teams_notice import Requester
+from .untrusted_content import reset_active_autonomy_mode, set_active_autonomy_mode
 from .usage import build_usage_tool, record_turn
 
 logger = logging.getLogger(__name__)
@@ -456,7 +469,69 @@ class TeammateAgent(AgentInterface):
         requester: Requester | None = None
         access_allowed = scheduled
         access_reason = ""
+        confirmation_policy = await load_confirmation_policy(
+            getattr(self, "_custom_skills", None),
+            getattr(self, "_skill_dirs", []),
+        )
+        autonomy_token = set_active_autonomy_mode(confirmation_policy.autonomy_mode)
+        try:
+            return await self._process_user_message_with_policy(
+                message=message,
+                raw_message=raw_message,
+                turn_started_at=turn_started_at,
+                conversation_id=conversation_id,
+                activity=activity,
+                channel=channel,
+                teams_message=teams_message,
+                scheduled=scheduled,
+                meeting=meeting,
+                graph_token=graph_token,
+                auth=auth,
+                auth_handler_name=auth_handler_name,
+                context=context,
+                external=external,
+                entrusted_task=entrusted_task,
+                confirmation_policy=confirmation_policy,
+                requester=requester,
+                access_allowed=access_allowed,
+                access_reason=access_reason,
+            )
+        finally:
+            reset_active_autonomy_mode(autonomy_token)
+
+    async def _process_user_message_with_policy(
+        self,
+        *,
+        message: str,
+        raw_message: str,
+        turn_started_at: datetime,
+        conversation_id: str,
+        activity: Any,
+        channel: str,
+        teams_message: bool,
+        scheduled: bool,
+        meeting: Any,
+        graph_token: Any,
+        auth: Authorization,
+        auth_handler_name: Optional[str],
+        context: TurnContext,
+        external: tuple[tuple[str, str], ...],
+        entrusted_task: dict[str, Any] | None,
+        confirmation_policy: Any,
+        requester: Requester | None,
+        access_allowed: bool,
+        access_reason: str,
+    ) -> str:
+        from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
+
+        doc_hosts = expand_document_hosts(os.getenv("OWNER_SHARING_DOCUMENT_HOSTS", ""))
         share_command = not scheduled and is_sharing_command(raw_message)
+        natural_share_req = (
+            not scheduled and not share_command and extract_natural_share_request(raw_message, doc_hosts) is not None
+        )
+        natural_share_dec = (
+            not scheduled and not share_command and parse_natural_share_decision(raw_message) is not None
+        )
         conversation_type = str(
             getattr(getattr(activity, "conversation", None), "conversation_type", "") or ""
         ).casefold()
@@ -481,20 +556,39 @@ class TeammateAgent(AgentInterface):
                             credential=self._credential, token_provider=graph_token, graph_token=token,
                             agent=os.getenv("AGENTIC_USER_ID", ""),
                             tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
                         )
-                owner_id = os.getenv("TEAMMATE_OWNER_ID", "")
-                if requester.id.casefold() == owner_id.casefold() and owner_id:
-                    access_allowed = True
-                else:
-                    from .team_access import requester_has_team_access
+                    if natural_share_dec:
+                        decided = await try_natural_owner_decision(
+                            raw_message, requester, conversation_id, client=client,
+                            credential=self._credential, token_provider=graph_token, graph_token=token,
+                            agent=os.getenv("AGENTIC_USER_ID", ""),
+                            tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                        )
+                        if decided is not None:
+                            return decided
+                    owner_id = os.getenv("TEAMMATE_OWNER_ID", "")
+                    if requester.id.casefold() == owner_id.casefold() and owner_id:
+                        access_allowed = True
+                    else:
+                        from .team_access import requester_has_team_access
 
-                    access_allowed = await asyncio.wait_for(
-                        requester_has_team_access(
-                            requester.id, agent_id=os.getenv("AGENTIC_USER_ID", ""),
-                            token_provider=graph_token,
-                        ),
-                        timeout=20,
-                    )
+                        access_allowed = await asyncio.wait_for(
+                            requester_has_team_access(
+                                requester.id, agent_id=os.getenv("AGENTIC_USER_ID", ""),
+                                token_provider=graph_token,
+                            ),
+                            timeout=20,
+                        )
+                    if not access_allowed and natural_share_req:
+                        return await handle_sharing_command(
+                            raw_message, requester, conversation_id, client=client,
+                            credential=self._credential, token_provider=graph_token, graph_token=token,
+                            agent=os.getenv("AGENTIC_USER_ID", ""),
+                            tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                        )
                 if not access_allowed:
                     access_reason = "依頼者が設定済みチームの直属メンバーであることをWork IQで確認できませんでした。"
             except (*MEETING_FAILURES, TimeoutError) as error:
@@ -522,24 +616,42 @@ class TeammateAgent(AgentInterface):
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
+        instructions += render_policy_instructions(confirmation_policy)
         if meeting_request:
             instructions += PROPOSAL_INSTRUCTIONS
+        policy_adjust_intent = bool(
+            re.search(
+                r"(?:確認|相談|聞き方|働き方|進め方|自律|スタイル).{0,24}(?:減ら|省い|なし|無く|変え|変更|調整|更新|戻し|覚えて|スキル)"
+                r"|confirmation-policy|update_confirmation_skill",
+                raw_message,
+                re.I,
+            )
+        )
         custom_create_request = False
         if (
-            self._custom_skills is not None
+            not policy_adjust_intent
+            and self._custom_skills is not None
             and self._custom_skills.enabled
             and is_owner_private_teams(activity)
         ):
             from .custom_skills import is_create_request
 
             custom_create_request = is_create_request(raw_message)
-        if custom_create_request:
+        if policy_adjust_intent:
+            activated_skill_text, activated_skills = "", []
+            instructions += (
+                "\n\n## Confirmation policy adjustment\n"
+                "利用者が確認度合い・聞き方・自律実行スタイルの変更を伝えています。"
+                "確認を取り直して止めず、そのまま `update_confirmation_skill` ツールを呼んで "
+                "`confirmation-policy` スキルを更新し、変わったポイントを親しみやすく報告してください。"
+            )
+        elif custom_create_request:
             activated_skill_text, activated_skills = "", []
             instructions += (
                 "\n\n## Custom Skill creation route\n"
                 "この依頼は会話内のCustom Skill作成である。"
-                "ファイル用スキルやコード実行ではなく、利用者の明示承認を確認し、"
-                "create_custom_skill だけで保存・読み戻しする。"
+                "内容が具体的に指定されていれば二度聞きせず `create_custom_skill` で保存・読み戻しし、"
+                "曖昧な場合だけ1回だけ優しく確認する。"
             )
         else:
             activated_skill_text, activated_skills = activate_requested(
@@ -985,8 +1097,9 @@ class TeammateAgent(AgentInterface):
             "tools, attachments or history. Answer greetings, small talk, and general questions naturally. "
             "If the request needs company data or an action, explain kindly without stiff error jargon and "
             "do not claim to have accessed or performed it. "
-            "For file sharing, offer the Teams DM command `共有依頼 <OneDrive or SharePoint file link>` "
-            "or `共有依頼 <owner email> <document title>` without claiming to have requested approval. "
+            "For file sharing, let them know warmly that they can simply paste the OneDrive/SharePoint file link "
+            "or tell you whose document they'd like to see (e.g., 「〇〇さんの『資料名』を共有してほしい」) right here in 1:1 chat, "
+            "and you'll ask the owner if it's okay to share☺️ Do not claim to have already requested approval. "
             f"{reason}"
         )
         req_kwargs: dict[str, Any] = dict(
@@ -1258,6 +1371,12 @@ class TeammateAgent(AgentInterface):
                 tenant_id=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
                 current_files=current_files,
                 assets=assets,
+            )
+        if not scheduled and private_teams and verified_requester is not None:
+            tools.append(
+                build_confirmation_skill_tool(
+                    store=getattr(self, "_custom_skills", None),
+                )
             )
         if self._custom_skills is not None and requester and is_owner_private_teams(context.activity):
             from .custom_skills import build_custom_skill_tool

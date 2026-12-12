@@ -350,7 +350,8 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。schedule または mail trigger が有効なら Invocations を公開し、mailは新version contract probe後に本番sessionを維持したまま切替準備を完了する（troubleshooting.md #136） | 6・10 |
 | [provision_routine_trigger.py](scripts/provision_routine_trigger.py) | 同じagentをagent identityのFoundry Routineで起こす。旧schedule workflowは定刻成功後に削除し、既存stateを保持する。[依頼台帳と移行](references/durable-requests.md) | 10 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | 旧CLI互換入口。新Routine実装に委譲し、Logic Appを作成しない | 10 |
-| [test_durable_tasks_live.py](scripts/test_durable_tasks_live.py) | 実Teamsの受付・話題変更・回想・中止を同じruntimeで照合する | 13 |
+| [test_durable_tasks_live.py](scripts/test_durable_tasks_live.py) | テスト用IDやツール名を含まない自然な日常会話で、依頼預かり（流れ確認→「いいよ！」→自走）・話題変更後の回想・完了を確認し、Hubと照合する | 13 |
+| [test_natural_teammate_e2e.py](scripts/test_natural_teammate_e2e.py) | 人工識別子・内部ツール名を禁止アサートした本物の会話で、チーム照会・依頼預かりと自律連絡・チャットからのSkill確認度合い変更・自然な持ち主共有を一括検証する | 13 |
 | [recover_recent_tasks_live.py](scripts/recover_recent_tasks_live.py) | オーナーの明示依頼で過去24時間の未完了依頼を本人権限で照合・登録し、元の会話へ受付する | 13 |
 | [test_meeting_coordination_live.py](scripts/test_meeting_coordination_live.py) | 承認済みの社内テスト参加者で、会議打診、Foundry 単発ルーチン、Work IQ の招待を照合する | 13 |
 | [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・`$content` decode・callback no-retryを実施。SendAs と宛先Inbox read-backも受入に含める | 10 |

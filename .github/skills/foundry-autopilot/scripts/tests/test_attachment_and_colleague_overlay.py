@@ -45,6 +45,11 @@ def _load_overlay_package() -> str:
         "meeting_graph",
         "work_iq_tools",
         "attachment_tools",
+        "skill_sync",
+        "confirmation_policy",
+        "private_transport",
+        "schedules",
+        "owner_sharing",
     ):
         spec = importlib.util.spec_from_file_location(f"{pkg_name}.{mod}", OVERLAY_PKG / f"{mod}.py")
         assert spec and spec.loader
@@ -215,6 +220,41 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("teams.microsoft.com/l/", r_send.text_result_for_llm)
                 self.assertEqual(len(posted), 1)
                 self.assertIn("gear_spec.md", posted[0])
+
+    async def test_confirmation_policy_skill_and_natural_owner_sharing_without_commands(self) -> None:
+        cp = sys.modules[f"{self.pkg}.confirmation_policy"]
+        os_mod = sys.modules[f"{self.pkg}.owner_sharing"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            agent_skills_dir = OVERLAY_PKG.parent / "agent-skills"
+            loaded = await cp.load_confirmation_policy(None, [agent_skills_dir], home=tmp_path)
+            self.assertEqual(loaded.autonomy_mode, "plan-once")
+            self.assertIn("共有してもいいですか？よかったらOKとか良いよって言ってくださいね", loaded.share_confirmation_phrase)
+
+            await cp.save_confirmation_policy(
+                cp.UpdateConfirmationSkillParams(autonomy_mode="autonomous"),
+                store=None,
+                home=tmp_path,
+            )
+            reloaded = await cp.load_confirmation_policy(None, [agent_skills_dir], home=tmp_path)
+            self.assertEqual(reloaded.autonomy_mode, "autonomous")
+
+        for phrase in ("いいよ！その流れでお願い☺️", "いいよ！☺️", "OK、それで進めて！"):
+            self.assertIsNone(
+                self.uc.guard_work_iq_write("send_colleague_teams_message", {}, message=phrase, channel="msteams")
+            )
+
+        extracted = os_mod.extract_natural_share_request(
+            "お疲れさまです！この資料見たいんだけど共有してもらえるかな？ https://contoso-my.sharepoint.com/personal/u/Documents/a.md",
+            os_mod.expand_document_hosts("contoso.sharepoint.com"),
+        )
+        self.assertEqual(
+            extracted,
+            ("url", "https://contoso-my.sharepoint.com/personal/u/Documents/a.md", ""),
+        )
+        self.assertEqual(os_mod.parse_natural_share_decision("いいよ！☺️"), (True, ""))
+        self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで🙏"), (False, ""))
 
 
 if __name__ == "__main__":

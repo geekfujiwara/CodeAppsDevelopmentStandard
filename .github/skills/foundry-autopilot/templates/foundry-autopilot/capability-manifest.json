@@ -5,6 +5,7 @@
     "attachment_tools.py",
     "calendar_availability.py",
     "calendar_writes.py",
+    "confirmation_policy.py",
     "conversation_assets.py",
     "copilot_brain.py",
     "custom_skills.py",
@@ -58,6 +59,7 @@
     "setup_evaluation_hub_user_role.py"
   ],
   "canonicalSkills": [
+    "confirmation-policy",
     "feedback-intake",
     "image-generation",
     "interactive-report",

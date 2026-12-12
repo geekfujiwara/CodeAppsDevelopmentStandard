@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Verify persistent intake, topic-change recall and cancellation in the owner's real Teams chat."""
+"""Verify natural plan-once task intake, topic-change recall, and completion in the owner's real Teams chat.
+
+All messages sent are natural everyday colleague conversations without synthetic test markers or tool hints.
+"""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +16,7 @@ from requests import RequestException
 from run_first_stage import approval, skill_root
 from scaffold_ai_teammate import load_dotenv
 from test_first_stage import Acceptance, GRAPH, plain, require
+from test_natural_teammate_e2e import assert_natural_prompt, plain_text, tool_names_from_hub, wait_agent_reply, wait_hub_turn
 
 
 def main() -> int:
@@ -24,7 +28,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     if not args.execute:
-        print("Plan: synthetic owner-only Teams task intake, unrelated question, persistent recall, cancellation; no third-party contact.")
+        print("Plan: natural Teams task intake ('こんな流れでいいですか？' -> 'いいよ！'), unrelated small talk, natural recall, and completion without test IDs.")
         return 0
     root = skill_root(args.target)
     sys.path.insert(0, str(root.parent / "standard" / "scripts"))
@@ -36,36 +40,50 @@ def main() -> int:
     require(evidence["hiredUserId"] == env["AGENTIC_USER_ID"], "The selected target is not the adopted teammate.")
     test = Acceptance(env, auth_helper, timeout=args.timeout)
     test.runtime_version = args.runtime_version
-    test.connect()
+    test.connect(require_skills=False)
     p = test.prefix
+    dv_url = env["DATAVERSE_URL"]
     report = {"status": "unmeasured", "runtimeVersion": args.runtime_version, "steps": []}
 
-    def turn(suffix: str, prompt: str, tool: str = "") -> dict:
-        marker = test.run_id + "-" + suffix
-        message = test.request(test.graph, "POST", f"{GRAPH}/chats/{test.chat}/messages",
-                               json={"body": {"contentType": "text", "content": prompt + "\n識別子: " + marker}})
-        record = test.wait_turn(marker)
-        reply = test.wait_reply(record, message["createdDateTime"])
-        require(bool(plain(reply["body"]["content"])), "No final Teams reply was delivered.")
-        if tool:
-            calls = json.loads(record.get(f"{p}_toolcalls") or "[]")
-            require(any(call.get("name") == tool and call.get("success") is True for call in calls),
-                    f"The Teams turn did not verify {tool}.")
-        runtime = test.runtime_evidence(marker)
-        report["steps"].append({"step": suffix, "tool": tool, **runtime})
-        return record
+    def natural_turn(step: str, prompt: str, *, require_tool: str = "") -> tuple[str, list[str], dict]:
+        assert_natural_prompt(prompt)
+        message = test.request(
+            test.graph, "POST", f"{GRAPH}/chats/{test.chat}/messages",
+            json={"body": {"contentType": "text", "content": prompt}},
+        )
+        owner_token = test.graph.headers["Authorization"].removeprefix("Bearer ").strip()
+        dv_token = test.dv.headers["Authorization"].removeprefix("Bearer ").strip()
+        replies = wait_agent_reply(owner_token, test.chat, test.agent, message["createdDateTime"])
+        reply_text = plain_text((replies[-1].get("body") or {}).get("content") or "")
+        require(bool(plain(reply_text)), "No final Teams reply was delivered.")
+        record = wait_hub_turn(dv_url, dv_token, p, test.key, message["createdDateTime"], prompt)
+        require(record is not None, f"Hub turn was not recorded for step {step}.")
+        tools = tool_names_from_hub(record, p)
+        if require_tool:
+            require(require_tool in tools, f"The Teams turn did not verify {require_tool}; got {tools}.")
+        report["steps"].append({"step": step, "tools": tools, "replyPreview": reply_text[:200]})
+        return reply_text, tools, record
 
-    goal = "次の水曜日に確認する候補をまとめる"
+    goal_keyword = "水曜の定例アジェンダ"
     try:
-        turn("task-intake", f"これは永続依頼預かりの合成テストです。未完了ゴール「{goal}」を台帳に預かって。"
-             "今は実行しないで、他の人への連絡・予定作成もしないで。受付結果とタスクIDを返して。",
-             "accept_entrusted_task")
-        turn("task-topic", "テスト中の話題変更です。今日は短い前向きな一言をひとつだけ。新しいタスク登録は不要です。")
-        recalled = turn("task-recall", "さっき預かった合成テストの依頼を永続台帳で確認して、未完了のゴールとタスクIDを教えて。",
-                        "list_entrusted_tasks")
-        require(goal in recalled.get(f"{p}_response", ""), "The original unfinished goal was lost after a topic change.")
-        turn("task-cancel", "さっき預かった合成テストのタスクだけを中止に更新して。実際の業務依頼は変更しないで。"
-             "この合成テストのリマインドは不要です。", "update_entrusted_task")
+        plan_reply, plan_tools, _ = natural_turn(
+            "task-plan-or-intake",
+            "来週の水曜の定例アジェンダ候補を整理して進めていきたいんだけど、忘れないように預かって進めてもらえる？",
+        )
+        if "accept_entrusted_task" not in plan_tools:
+            natural_turn("task-casual-ok", "いいよ！その流れでお願い☺️", require_tool="accept_entrusted_task")
+        natural_turn("task-topic", "あ、ちょっと雑談なんだけど、雨の日に気分が上がる飲み物って何がおすすめ？")
+        recalled_reply, _, _ = natural_turn(
+            "task-recall",
+            "ところで、さっき預かってもらった水曜の定例アジェンダの件って今どうなってるっけ？",
+            require_tool="list_entrusted_tasks",
+        )
+        require("水曜" in recalled_reply or "アジェンダ" in recalled_reply, "The original unfinished goal was lost after a topic change.")
+        natural_turn(
+            "task-complete",
+            "ありがとう！水曜の定例アジェンダの件、さっきチームで決まったからもう完了にしておいて大丈夫だよ👍",
+            require_tool="update_entrusted_task",
+        )
         report["status"] = "passed"
         print(json.dumps(report, ensure_ascii=False))
         return 0

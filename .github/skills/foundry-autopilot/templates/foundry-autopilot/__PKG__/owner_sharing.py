@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 STORE = "teammate-owner-sharing-v1"
 OP_TYPE = "owner_sharing_op"
 OP_SESSION = "owner-sharing-admin"
+DEFAULT_SHARE_CONFIRMATION = "共有してもいいですか？よかったらOKとか良いよって言ってくださいね☺️"
 _REQUEST = re.compile(r"(?:共有依頼|request share)\s+(https://\S+)", re.I)
 _REQUEST_BY_OWNER = re.compile(
     r'(?:共有依頼|request share)\s+(?:"([^"\r\n]{1,80})"|\'([^\'\r\n]{1,80})\'|([^\s"\']+@[^\s"\']+))\s+(.{1,300})',
@@ -51,6 +52,32 @@ _DECIDE = re.compile(
     re.I,
 )
 _COMMAND = re.compile(r"^(?:共有依頼|共有承認|共有拒否|request share|approve share|deny share)(?:\s|$)", re.I)
+_URL_IN_TEXT = re.compile(r"https://[^\s<>\"')\]」』]+", re.I)
+_SHARE_DESIRE = re.compile(
+    r"共有|シェア|見たい|見せて|見せてもら|もらえ|ほしい|欲しい|開きたい|読みたい|アクセス|閲覧|送って|渡して|お願い|\bshare\b|\baccess\b",
+    re.I,
+)
+_SHARE_NEGATIVE = re.compile(r"共有しない|共有しないで|見せないで|送らないで|渡さないで", re.I)
+_NATURAL_NAMED_REQUEST = re.compile(
+    r"(?P<owner>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z][A-Za-z .'-]{1,40}|[^\s「」『』、。！？]{2,24}?)"
+    r"(?:さん|氏|様)?(?:が作った|の作成した|の持っている|の)?\s*[「『](?P<label>[^「」『』\r\n]{2,140})[」』].{0,40}?"
+    r"(?:共有|見たい|見せて|もらえ|ほしい|欲しい|送って|お願い)",
+    re.I,
+)
+_NATURAL_APPROVE = re.compile(
+    r"^\s*(?:OK|ＯＫ|おっけー|オッケー|いいよ|良いよ|よいよ|いいですよ|良いですよ|はい|うん|ええ|"
+    r"どうぞ|大丈夫(?:です)?|了解(?:です)?|りょうかい|お願い(?:します)?|よろしく(?:お願いします)?|"
+    r"共有して(?:あげて|ください|いいよ|OK)?|渡して(?:あげて|ください)?|送って(?:あげて|ください)?|"
+    r"許可(?:します)?|承認(?:します)?|yes|sure|okay|go ahead)"
+    r"(?:[！!。、\s✨☺️😊👍🙏📎ー〜~]|(?:共有して|渡して|送って)(?:あげて|ね|ください)?)*(?:https://\S+)?\s*$",
+    re.I,
+)
+_NATURAL_DENY = re.compile(
+    r"^\s*(?:今回は)?(?:見送り(?:で|ます)?|見送って(?:ください)?|ダメ|だめ|やめて(?:おいて)?|"
+    r"共有しないで(?:ください)?|共有しない|拒否(?:します)?|NG|難しい(?:です)?|今はちょっと|no|deny)"
+    r"[！!。、\s🙏💦ー〜~]*$",
+    re.I,
+)
 _HOST = re.compile(r"([a-z0-9-]+?)(-my)?\.sharepoint\.com")
 _SELECT = "id,name,file,webUrl,cTag,parentReference,createdBy"
 FAILURES = (
@@ -61,6 +88,42 @@ FAILURES = (
 
 def is_sharing_command(text: str) -> bool:
     return bool(_COMMAND.match(text.strip()))
+
+
+def extract_natural_share_request(text: str, document_hosts: frozenset[str]) -> tuple[str, str, str] | None:
+    """Return ('url', url, '') or ('owner', owner_query, label) when *text* naturally asks for file sharing."""
+    stripped = (text or "").strip()
+    if not stripped or _SHARE_NEGATIVE.search(stripped):
+        return None
+    if match := _REQUEST.fullmatch(stripped):
+        return ("url", match[1], "")
+    if match := _REQUEST_BY_OWNER.fullmatch(stripped):
+        owner_q = match[1] or match[2] or match[3]
+        return ("owner", owner_q, match[4])
+    without_urls = _URL_IN_TEXT.sub(" ", stripped)
+    if _SHARE_DESIRE.search(without_urls):
+        for raw_url in _URL_IN_TEXT.findall(stripped):
+            cleaned = raw_url.rstrip(".,;:")
+            host = urlsplit(cleaned).netloc.lower()
+            if host and (not document_hosts or host in document_hosts):
+                return ("url", cleaned, "")
+    if named := _NATURAL_NAMED_REQUEST.search(stripped):
+        return ("owner", named.group("owner").strip(), named.group("label").strip())
+    return None
+
+
+def parse_natural_share_decision(text: str) -> tuple[bool, str] | None:
+    """Return (approve, optional_supplied_url) when *text* is a natural owner approval or denial."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    if _NATURAL_DENY.match(stripped):
+        return (False, "")
+    urls = [u.rstrip(".,;:") for u in _URL_IN_TEXT.findall(stripped)]
+    without_urls = _URL_IN_TEXT.sub("", stripped).strip()
+    if _NATURAL_APPROVE.match(stripped) or (urls and (not without_urls or _NATURAL_APPROVE.match(without_urls))):
+        return (True, urls[0] if urls else "")
+    return None
 
 
 def expand_document_hosts(raw: str) -> frozenset[str]:
@@ -162,7 +225,8 @@ class RemoteSharingRows(RemoteSchedules):
 
 class OwnerSharing:
     def __init__(self, rows: Rows, client, graph_token: str, work_iq_token: str | None,
-                 agent: str, tenant: str, *, document_hosts: frozenset[str], graph_teams: bool = False) -> None:
+                 agent: str, tenant: str, *, document_hosts: frozenset[str], graph_teams: bool = False,
+                 share_confirmation_phrase: str = DEFAULT_SHARE_CONFIRMATION) -> None:
         self.rows = rows
         self.client = client
         self.graph_token = graph_token
@@ -172,6 +236,7 @@ class OwnerSharing:
         self.document_hosts = document_hosts
         self.work_iq = MeetingGraph(client, self.agent, self.tenant, work_iq_token) if work_iq_token else None
         self.graph_teams = graph_teams
+        self.share_confirmation_phrase = share_confirmation_phrase.strip() or DEFAULT_SHARE_CONFIRMATION
 
     async def _get(self, path: str, select: str = "") -> dict:
         response = await self.client.get(
@@ -312,12 +377,86 @@ class OwnerSharing:
         rows = await graph_directory_pages(self.client, self.graph_token, people_search_path(clean, 25))
         return _guid(exact_manager(directory_people({"value": rows}, strict=True), clean)["id"])
 
+    @staticmethod
+    def _owner_index_key(owner: str) -> str:
+        return f"owner-pending-{owner.casefold()}"
+
+    async def _add_owner_pending(self, owner: str, key: str) -> None:
+        idx_key = self._owner_index_key(owner)
+        for _ in range(3):
+            found = await self.rows.get(idx_key)
+            if found is None:
+                try:
+                    await self.rows.create(idx_key, {"keys": [key]})
+                    return
+                except Conflict:
+                    continue
+            doc, etag = found
+            existing = [k for k in (doc.get("keys") or []) if isinstance(k, str) and k != key]
+            try:
+                await self.rows.put(idx_key, {"keys": [key, *existing[:19]]}, etag)
+                return
+            except Conflict:
+                continue
+
+    async def latest_pending_for_owner(self, owner: str, chat: str, now: datetime) -> tuple[str, dict] | None:
+        idx_key = self._owner_index_key(owner)
+        found = await self.rows.get(idx_key)
+        if found is None:
+            return None
+        for key in (found[0].get("keys") or []):
+            if not isinstance(key, str):
+                continue
+            item = await self.rows.get(key)
+            if item is None:
+                continue
+            row, _ = item
+            if (
+                row.get("state") == "pending"
+                and str(row.get("owner") or "").casefold() == owner.casefold()
+                and row.get("owner_chat") == chat
+                and now < datetime.fromisoformat(row["expires"])
+            ):
+                return key, row
+        return None
+
+    async def latest_pending_key_for_owner(self, owner: str, chat: str, now: datetime) -> str | None:
+        hit = await self.latest_pending_for_owner(owner, chat, now)
+        return hit[0] if hit else None
+
+    async def _is_replying_to_share_notice(self, chat: str, notice_id: str, raw_text: str) -> bool:
+        """Ensure generic 'いいよ'/'OK' in the owner's DM applies to the share prompt, not a newer unrelated topic."""
+        if re.search(r"共有|見送り|見送っ", raw_text) or _URL_IN_TEXT.search(raw_text):
+            return True
+        try:
+            resp = await self.client.get(
+                f"{GRAPH_BASE}/chats/{_id_segment(chat)}/messages",
+                headers=self.headers,
+                params={"$top": 6},
+            )
+            if resp.status_code != 200:
+                return True
+            messages = resp.json().get("value") or []
+            agent_msgs = [
+                m for m in messages
+                if str(((m.get("from") or {}).get("user") or {}).get("id") or "").casefold() == self.agent.casefold()
+            ]
+            if not agent_msgs:
+                return True
+            latest_agent = agent_msgs[0]
+            if notice_id and str(latest_agent.get("id") or "") == notice_id:
+                return True
+            latest_body = str((latest_agent.get("body") or {}).get("content") or "")
+            return "の共有をお願いされ" in latest_body or "共有してもいいですか" in latest_body
+        except httpx.HTTPError:
+            return True
+
     async def _notify_owner_and_persist(self, key: str, row: dict, owner: str, notice: str, *, link: str = "") -> str:
         try:
             await self.rows.create(key, row)
         except Conflict:
             logger.info("Ignored duplicate owner sharing request")
-            return "同じ資料・宛先への依頼記録があるため、再送していません。期限は24時間、記録は最大7日保持します。"
+            return "同じ資料への確認をすでにお送りして返事をお待ちしています☺️（24時間有効・再送はしていません）"
         owner_chat_id = ""
         existing_chats = await self.client.get(
             f"{GRAPH_BASE}/me/chats",
@@ -346,7 +485,8 @@ class OwnerSharing:
         if persisted is None or persisted[0] != row or not persisted[1] or persisted[1] == "*":
             raise ValueError("Could not verify the stored sharing request after posting.")
         await self.rows.put(key, {**row, "owner_chat": owner_chat_id, "notice": message, "state": "pending"}, persisted[1])
-        return "資料の持ち主に確認を送りました。承認されるまで資料は共有しません。"
+        await self._add_owner_pending(owner, key)
+        return "資料の持ち主の方に共有してもいいか聞いてみますね☺️ 承認されるまで資料は共有しませんので、お返事を少しお待ちください！"
 
     async def request(self, url: str, requester: Requester, chat: str, now: datetime) -> str:
         parts = self._validate_doc_url(url)
@@ -357,8 +497,8 @@ class OwnerSharing:
         except httpx.HTTPStatusError as error:
             if error.response is not None and error.response.status_code in {403, 404}:
                 return (
-                    "指定されたリンクにエージェントの参照権限がないため、持ち主を確認できませんでした。"
-                    "「共有依頼 <持ち主のメールアドレス> <資料名>」の形式で送ると、持ち主本人に確認できます。"
+                    "そのリンクはまだ私が参照できない設定のため、持ち主の方を特定できませんでした🙏 "
+                    "「〇〇さんの『資料名』を共有してほしい」のように持ち主のお名前かメールアドレスと資料名を教えてもらえれば、ご本人に確認しますね☺️"
                 )
             raise
         drive, item = identity["parentReference"]["driveId"], identity["id"]
@@ -379,11 +519,14 @@ class OwnerSharing:
             "expires": (now + timedelta(hours=24)).isoformat(), "state": "notifying",
         }
         name = " ".join(file["name"].split())[:200]
-        person = " ".join(requester.email.split())[:254]
+        person_name = " ".join((requester.name or "").split())[:100]
+        person_email = " ".join(requester.email.split())[:254]
+        person_display = f"{person_name}（{person_email}）" if person_name and person_name != person_email else person_email
         notice = (
-            f"{person} さんが「{name}」の共有を希望しています。"
-            "許可する場合は、元の資料でこの方を直接「閲覧可能」にしてから、24時間以内に次の行を返信してください。\n\n"
-            f"共有承認 {key}\n\n共有しない場合: 共有拒否 {key}"
+            f"お疲れさまです！{person_display} さんから「{name}」の共有をお願いされたのですが、"
+            f"{self.share_confirmation_phrase}\n\n"
+            "（元の資料でこの方が閲覧できるようになっていればそのままお届けできます📎 "
+            "特定ユーザー向けの共有リンクを添えて返してもらっても大丈夫です！難しければ「見送りで」と教えてくださいね）"
         )
         return await self._notify_owner_and_persist(key, row, owner, notice, link=file["webUrl"])
 
@@ -405,11 +548,13 @@ class OwnerSharing:
             "requested_label": clean_label,
             "expires": (now + timedelta(hours=24)).isoformat(), "state": "notifying",
         }
-        person = " ".join(requester.email.split())[:254]
+        person_name = " ".join((requester.name or "").split())[:100]
+        person_email = " ".join(requester.email.split())[:254]
+        person_display = f"{person_name}（{person_email}）" if person_name and person_name != person_email else person_email
         notice = (
-            f"{person} さんが「{clean_label}」の共有を希望しています。"
-            "許可する場合は、この方本人に閲覧権限を付与したうえで、24時間以内に資料のリンクを添えて返信してください。\n\n"
-            f"共有承認 {key} <対象資料のOneDriveまたはSharePointリンク>\n\n共有しない場合: 共有拒否 {key}"
+            f"お疲れさまです！{person_display} さんから「{clean_label}」の共有をお願いされたのですが、"
+            f"{self.share_confirmation_phrase}\n\n"
+            "（OKの場合は、この方が閲覧できる対象資料のリンクを添えて教えてくださいね📎 難しければ「見送りで」と教えてください）"
         )
         return await self._notify_owner_and_persist(key, row, owner, notice)
 
@@ -450,8 +595,8 @@ class OwnerSharing:
         await self._private_chat(target, row["requester"])
         if not approve:
             await self.rows.put(key, {**row, "state": "denied"}, etag)
-            await self._post(target, "持ち主の許可がなかったため、資料は共有していません。")
-            return "共有しない旨を依頼者に伝えました。"
+            await self._post(target, "持ち主の方に確認したのですが、今回は共有を見送ることになりました🙏（資料は共有していません）")
+            return "承知しました！共有を見送る旨をご本人へお伝えしました☺️"
 
         delivery_link = ""
         if row.get("drive") and row.get("item"):
@@ -470,31 +615,24 @@ class OwnerSharing:
                 )
                 if not direct_read and not supplied_url:
                     logger.warning("Owner sharing withheld: the requester has no verified direct read permission")
-                    return "依頼者本人への直接の閲覧権限を確認できません。元の資料で確認してから、もう一度承認してください。"
-            # For personal OneDrive (business) where Mol is a non-owner, Graph hides other users' grants;
-            # deliver the canonical item URL (or owner-supplied non-anonymous link) which enforces OneDrive ACLs.
+                    return "まだ元の資料でご本人への閲覧権限が確認できませんでした🙏 閲覧権限を付けるか、その方用の共有リンクを添えてもう一度「いいよ」と教えてくださいね☺️"
             delivery_link = await self._verify_supplied_link(supplied_url) if supplied_url else file["webUrl"]
         else:
             if not supplied_url:
-                return f"共有する資料のリンクを添えて「共有承認 {key} <対象資料のリンク>」と返信してください。"
+                return "ありがとうございます！お届けする対象資料のリンクを添えて「いいよ <リンク>」のように教えてもらえますか？☺️📎"
             delivery_link = await self._verify_supplied_link(supplied_url)
 
         await self.rows.put(key, {**row, "state": "delivering"}, etag)
-        message = await self._post(target, "持ち主が承認した資料です。", link=delivery_link)
+        message = await self._post(target, "持ち主の方からOKをもらったので資料をお届けしますね☺️📎", link=delivery_link)
         claimed = await self.rows.get(key)
         if claimed is None or claimed[0].get("state") != "delivering" or not claimed[1] or claimed[1] == "*":
             raise ValueError("Could not verify the final sharing state after posting.")
         await self.rows.put(key, {**row, "state": "delivered", "delivery": message}, claimed[1])
-        return "承認した資料のリンクを、依頼者本人の Teams 1対1へ送りました。"
+        return "ありがとうございます！承認いただいた資料のリンクを、依頼者本人の Teams 1対1 へお届けしました☺️✨"
 
     async def handle(self, text: str, requester: Requester, chat: str, now: datetime | None = None) -> str:
         now = now or datetime.now(timezone.utc)
         stripped = text.strip()
-        if match := _REQUEST.fullmatch(stripped):
-            return await self.request(match[1], requester, chat, now)
-        if match := _REQUEST_BY_OWNER.fullmatch(stripped):
-            owner_query = match[1] or match[2] or match[3]
-            return await self.request_by_owner(owner_query, match[4], requester, chat, now)
         if match := _DECIDE.fullmatch(stripped):
             return await self.decide(
                 match[2].lower(),
@@ -504,16 +642,75 @@ class OwnerSharing:
                 now,
                 supplied_url=match[3] or "",
             )
+        if natural_dec := parse_natural_share_decision(stripped):
+            approve, supplied_url = natural_dec
+            latest_key = await self.latest_pending_key_for_owner(requester.id, chat, now)
+            if latest_key:
+                return await self.decide(
+                    latest_key, approve, requester, chat, now, supplied_url=supplied_url,
+                )
+        if natural_req := extract_natural_share_request(stripped, self.document_hosts):
+            kind, first, second = natural_req
+            if kind == "url":
+                return await self.request(first, requester, chat, now)
+            return await self.request_by_owner(first, second, requester, chat, now)
         return (
-            "資料の共有を頼むには「共有依頼 <OneDrive または SharePoint のリンク>」"
-            "または「共有依頼 <持ち主のメールアドレス> <資料名>」と Teams の1対1で送ってください。"
+            "共有してほしい資料のリンクを送るか、「〇〇さんの『資料名』を見せてほしい」のように話しかけてもらえれば、"
+            "持ち主の方に確認しますね☺️"
         )
+
+
+async def try_natural_owner_decision(
+    text: str, requester: Requester, chat: str, *, client, credential,
+    token_provider: Callable[[str], Awaitable[str | None]],
+    graph_token: str, agent: str, tenant: str,
+    share_confirmation_phrase: str = DEFAULT_SHARE_CONFIRMATION,
+) -> str | None:
+    """Resolve an owner's natural 'いいよ' / 'OK' / '見送りで' only when a pending share request exists in this chat."""
+    decision = parse_natural_share_decision(text)
+    if decision is None:
+        return None
+    hosts = expand_document_hosts(os.getenv("OWNER_SHARING_DOCUMENT_HOSTS", ""))
+    if not hosts or not os.getenv("FOUNDRY_HOSTING_ENVIRONMENT"):
+        return None
+    use_remote = os.getenv("SCHEDULE_ENABLED", "").casefold() == "true" and bool(os.getenv("FOUNDRY_PROJECT_ENDPOINT"))
+    if use_remote:
+        async def foundry_token(scope: str) -> str:
+            return (await credential.get_token(scope)).token
+
+        rows: Rows = RemoteSharingRows(foundry_token)
+    else:
+        rows = StateStoreRows(credential, name=STORE, ttl=7 * 86400)
+    try:
+        async with private_transport():
+            graph_teams = os.getenv("OWNER_SHARING_GRAPH_TEAMS", "").casefold() == "true"
+            work_iq = None if graph_teams else await token_provider(WORK_IQ_SCOPE)
+            service = OwnerSharing(
+                rows, client, graph_token, work_iq, agent, tenant,
+                document_hosts=hosts, graph_teams=graph_teams,
+                share_confirmation_phrase=share_confirmation_phrase,
+            )
+            now = datetime.now(timezone.utc)
+            pending = await service.latest_pending_for_owner(requester.id, chat, now)
+            if not pending:
+                return None
+            latest_key, row = pending
+            if not await service._is_replying_to_share_notice(chat, str(row.get("notice") or ""), text):
+                return None
+            approve, supplied_url = decision
+            return await service.decide(latest_key, approve, requester, chat, now, supplied_url=supplied_url)
+    except FAILURES as error:
+        logger.warning("Natural owner sharing decision failed: %s", type(error).__name__)
+        return "共有承認の処理を完了できませんでした。もう一度お試しください🙏"
+    finally:
+        await rows.close()
 
 
 async def handle_sharing_command(
     text: str, requester: Requester, chat: str, *, client, credential,
     token_provider: Callable[[str], Awaitable[str | None]],
     graph_token: str, agent: str, tenant: str,
+    share_confirmation_phrase: str = DEFAULT_SHARE_CONFIRMATION,
 ) -> str:
     hosts = expand_document_hosts(os.getenv("OWNER_SHARING_DOCUMENT_HOSTS", ""))
     if not hosts or not os.getenv("FOUNDRY_HOSTING_ENVIRONMENT"):
@@ -532,7 +729,9 @@ async def handle_sharing_command(
             graph_teams = os.getenv("OWNER_SHARING_GRAPH_TEAMS", "").casefold() == "true"
             work_iq = None if graph_teams else await token_provider(WORK_IQ_SCOPE)
             service = OwnerSharing(
-                rows, client, graph_token, work_iq, agent, tenant, document_hosts=hosts, graph_teams=graph_teams,
+                rows, client, graph_token, work_iq, agent, tenant,
+                document_hosts=hosts, graph_teams=graph_teams,
+                share_confirmation_phrase=share_confirmation_phrase,
             )
             return await service.handle(text, requester, chat)
     except FAILURES as error:
