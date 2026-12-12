@@ -72,6 +72,7 @@ triggers:
 | ALM は委譲 | pre-commit・CI/CD・レビューゲート・リリース記録は **`alm` スキル**が担当する |
 
 会議調整は標準機能を優先し、採用 agent user 本人の委任 Work IQ と Foundry の単発 Routines を使う。
+組織が許可した場合は、会議の打診チャット作成・投稿だけ本人委任 Graph を事前選択できる。
 初期の Work IQ ポリシー準備は scaffold と並行して管理者へ依頼する。
 初回の会議スキル受入は人が Teams で回答する手動確認モードを使い、Foundry タイマーとは別に検証する。
 空き照会・予定作成／取消・社内メール送信を含め、Work IQ の失敗を同じ操作の Graph・個別 MCP・別 ID で代替しない。資料共有など Work IQ で未検証の操作は

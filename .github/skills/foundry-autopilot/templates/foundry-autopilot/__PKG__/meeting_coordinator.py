@@ -20,6 +20,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .calendar_writes import CalendarWriteBlocked
 from .meeting_graph import INTERVAL, MeetingGraph, moment
 from .meeting_state import bucket_key
+from .teams_notice import AgentChatError
 from .work_iq_tools import WORK_IQ_SCOPE, search_internal_people
 
 logger = logging.getLogger(__name__)
@@ -95,7 +96,11 @@ def audit(row: dict, stage: str, outcome: str = "verified") -> None:
 
 
 def meeting_failure_code(error: Exception) -> str:
-    return error.code if isinstance(error, CalendarWriteBlocked) else type(error).__name__
+    if isinstance(error, (CalendarWriteBlocked, AgentChatError)):
+        return error.code
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"http-{error.response.status_code}"
+    return type(error).__name__
 
 
 def offer(row: dict) -> str:
@@ -143,14 +148,19 @@ class MeetingCoordinator:
 
     @staticmethod
     async def graph(client, graph_token) -> MeetingGraph:
-        if os.getenv("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() not in {"", "false"}:
-            raise ValueError("Meeting coordination requires Work IQ only; Graph assistance is not supported.")
+        mode = os.getenv("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower()
+        if mode not in {"", "false", "true"}:
+            raise ValueError("MEETING_GRAPH_ASSIST_ENABLED must be true or false.")
         work_iq = await graph_token(WORK_IQ_SCOPE)
         if not work_iq:
             raise CalendarWriteBlocked("workiq-consent", "The agent's delegated Work IQ token is unavailable.")
+        teams_write_token = await graph_token("https://graph.microsoft.com/.default") if mode == "true" else None
+        if mode == "true" and not teams_write_token:
+            raise AgentChatError("graph-consent", "The hired agent's delegated Graph token is unavailable.")
         return MeetingGraph(
             client, os.environ["AGENTIC_USER_ID"],
             os.environ["CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID"], work_iq,
+            teams_write_token=teams_write_token,
         )
 
     async def followup(self, activity, graph_token) -> str:
@@ -239,7 +249,7 @@ class MeetingCoordinator:
                      + (f"候補の有効期限は {moment(row['expires']):%Y-%m-%d %H:%M} UTC です。" if manual else "")
                      + "数字は候補番号です。難しい場合はその旨を返信してください。",
             )
-            audit(row, "workiq-probe-sent")
+            audit(row, "graph-probe-sent" if graph.graph_assist else "workiq-probe-sent")
             latest = await self.state.read(key)
             registering = {
                 **claimed, "stage": "manual-waiting" if manual else "registering",
@@ -294,6 +304,8 @@ class MeetingCoordinator:
                 return "このチャットに手動確認待ちの会議依頼がありません。招待していません。"
             if iso_now() > moment(row["expires"]):
                 return "会議候補の有効期限が切れました。招待していません。候補を取り直してください。"
+            if row["graph_assist"] != graph.graph_assist:
+                return "実行設定が変わったため、招待していません。候補を取り直してください。"
             await graph.verify_chat(chat, requester.id)
             await graph.verify_chat(row["target_chat"], row["participant"])
             replies = await graph.replies(row)

@@ -1,4 +1,4 @@
-"""Meeting operations performed with the hired agent's delegated Work IQ."""
+"""Meeting operations using the hired agent's delegated credentials."""
 from __future__ import annotations
 
 import html
@@ -27,12 +27,11 @@ def moment(value: str) -> datetime:
 
 class MeetingGraph:
     def __init__(self, client, agent: str, tenant: str, work_iq_token: str,
-                 *, graph_assist: bool = False) -> None:
-        if graph_assist:
-            raise ValueError("Meeting coordination requires Work IQ only; Graph assistance is not supported.")
+                 *, teams_write_token: str | None = None) -> None:
         self.client, self.agent, self.tenant = client, agent, tenant
         self.work_iq_token = work_iq_token
-        self.graph_assist = False
+        self.teams_write_token = teams_write_token
+        self.graph_assist = teams_write_token is not None
 
     async def work_iq(self, tool: str, arguments: dict) -> dict:
         try:
@@ -122,21 +121,41 @@ class MeetingGraph:
     async def store_material(self, request_id: str, index: int, data: bytes, content_type: str) -> str:
         raise ValueError("Meeting materials are unavailable on the verified Work IQ route.")
 
+    async def create_teams_entity(self, path: str, body: dict) -> dict:
+        if self.teams_write_token is None:
+            return await self.work_iq_entity("create_entity", "parentUrl", path, body, 201)
+        response = await self.client.post(
+            f"{GRAPH_BASE}{path}", headers={"Authorization": f"Bearer {self.teams_write_token}"}, json=body,
+        )
+        response.raise_for_status()
+        if response.status_code != 201 or not isinstance(data := response.json(), dict):
+            raise ValueError("Graph did not confirm the requested Teams write.")
+        return data
+
     async def ask(self, row: dict, text: str) -> tuple[str, str, datetime]:
-        chat = await self.work_iq_entity("create_entity", "parentUrl", "/chats", {
+        if self.teams_write_token is not None:
+            response = await self.client.get(
+                f"{GRAPH_BASE}/me", params={"$select": "id"},
+                headers={"Authorization": f"Bearer {self.teams_write_token}"},
+            )
+            response.raise_for_status()
+            identity = response.json()
+            if not isinstance(identity, dict) or identity.get("id") != self.agent:
+                raise AgentChatError("agent-identity", "Graph requires the hired agent user's delegated token.")
+        chat = await self.create_teams_entity("/chats", {
             "chatType": "oneOnOne",
             "members": [{
                 "@odata.type": "#microsoft.graph.aadUserConversationMember",
                 "roles": ["owner"], "user@odata.bind": f"{GRAPH_BASE}/users('{user}')",
             } for user in (self.agent, row["participant"])],
-        }, 201)
+        })
         chat_id = chat.get("id")
         if not isinstance(chat_id, str) or chat_id in {"", ".", ".."}:
             raise ValueError("Teams did not confirm the chat ID.")
         await self.verify_chat(chat_id, row["participant"])
-        message = await self.work_iq_entity("create_entity", "parentUrl", f"/chats/{quote(chat_id, safe='')}/messages", {
+        message = await self.create_teams_entity(f"/chats/{quote(chat_id, safe='')}/messages", {
             "body": {"contentType": "text", "content": text},
-        }, 201)
+        })
         sender = ((message.get("from") or {}).get("user") or {}).get("id")
         if (not isinstance(message.get("id"), str) or not message["id"] or sender != self.agent
                 or not isinstance(message.get("createdDateTime"), str)):

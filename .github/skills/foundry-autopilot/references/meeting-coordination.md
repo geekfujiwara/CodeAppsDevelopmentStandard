@@ -4,7 +4,7 @@ Scaffold は専用ランタイム、会議スキル、実 Teams 受入スクリ�
 
 通常チャットから使う空き照会・予定作成／取消でも、Work IQ 失敗後は Graph や個別 MCP に切り替えない。
 
-1. 採用ユーザー本人の委任 Work IQ `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` と Microsoft 365 各リソースへの権限を確認する。Work IQ の `/me` と Teams 1対1のメンバー・テナントを照合し、別の ID・ページ途中・照合不能では停止する。会議ランタイムは Graph や検証者のトークンを使わない。
+1. 採用ユーザー本人の委任 Work IQ `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` と Microsoft 365 各リソースへの権限を確認する。Work IQ の `/me` と Teams 1対1のメンバー・テナントを照合し、別の ID・ページ途中・照合不能では停止する。会議ランタイムは検証者のトークンを使わない。
 2. [統合 Work IQ MCP のポリシー](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)を、M365 管理センターの **Agents → Tools → Work IQ MCP → Policy** で確認する。OAuth 同意、ツール公開、パス許可、Exchange/Teams の権限は別。書き込みは既定で拒否される。予定作成には、適用されるポリシーの「書き込み操作を許可」と「作成を許可」の両方を確認する。ポリシー変更はテナント全体に影響するため承認なしでは変更しない。変更直後の 403 は [反映待ちと実効許可の切り分け](troubleshooting.md#114-work-iq-の-create_entity--delete_entity-が拒否され予定を作成取消できない)に従う。
 3. [Foundry Routines](https://learn.microsoft.com/azure/foundry/agents/how-to/use-routines) で、現行の採用済みエージェントに読み取り専用の合成入力を送る単発タイマーを作る。`authorization.identity=agent` と `invoke_agent_invocations_api` を指定し、直接 Invocations で同じ JSON が通ることと、ネイティブの `timer_delivery` が1件だけ完了することを別々に確認する。Invocations は直接JSON / JSON文字列のほか、`input`・`payload`・`body`・`data`・`value` のいずれか1つだけに入った既知typeのwrapperを扱う。複数候補・未知形状は拒否し、診断ログに本文値を出さない。既存の B11 が有効なら、存在しない合成ユーザー ID に対する `{"type":"schedule_op","op":"list","args":{"owner_id":"<synthetic-uuid>"}}` を使える。実データを返さない入力を選び、試験ルーチン名を `MEETING_ROUTINE_VERIFICATION_NAME` に設定する。`publish_foundry_autopilot.py --check` は対象エージェントの Entra/AzureRbac Invocations と完了履歴を読み戻す。発行確認後は試験ルーチンを削除する。会議のタイマーは承認済み打診の送信後、ホストのマネージド ID（プロジェクト範囲の `Foundry User`）で作る。会議専用 Logic App、コールバック URL、シークレット、タイマー専用 ID の RBAC は不要。既存の B11 定期実行は変更しない。
 4. `MEETING_COORDINATION_ENABLED=true` で発行する。ルーチンは `timer` で打診の送信時刻から3分後に一度だけ起動し、エージェント ID で `invoke_agent_invocations_api` を呼ぶ。ルーチンに保存する入力は照合用のキーと依頼 ID のみ。期限に対応する `timer_delivery` の実行履歴を確認し、保存済み Teams Activity に引き渡す。[Foundry Durable State Store](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-state-store) と ETag で一度だけ処理する。ルーチンのエージェント ID は Teams Activity の本人委任と同じではない。合成依頼で状態共有と採用ユーザー本人の Work IQ 委任を確認できるまで、実業務には使わない。
@@ -17,7 +17,13 @@ python scripts/test_meeting_coordination_live.py --target . --participant-env <l
 
 ```
 
-Work IQ の `do_action /me/calendar/getSchedule` から完全な共通空きが取得できる場合だけ候補を出す。パスが拒否されたり、片方しか取得できなかったりする場合は停止する。自然言語の `ask` は空きや無返信の証明に使わない。旧 `MEETING_GRAPH_ASSIST_ENABLED` が有効または不正な場合は発行前チェックとランタイムで拒否する。資料の保存・共有は Work IQ での安全な操作が未検証のため未対応とし、資料を黙って省略して打診・招待しない。
+Work IQ の `do_action /me/calendar/getSchedule` から完全な共通空きが取得できる場合だけ候補を出す。パスが拒否されたり、片方しか取得できなかったりする場合は停止する。自然言語の `ask` は空きや無返信の証明に使わない。資料の保存・共有は未対応とし、資料を黙って省略して打診・招待しない。
+
+既定は `MEETING_GRAPH_ASSIST_ENABLED=false`。組織で Graph による会議打診が許可されている場合は、
+`true` を明示して打診のチャット作成と投稿だけを Graph にできる。採用ユーザー本人の委任
+`User.Read`、`Chat.Create`、`ChatMessage.Send` を使い、Graph `/me` を確認してから書き込む。
+対象チャット・所属テナントの照合、返信確認、空き照会、招待作成と読み戻しは Work IQ のまま。
+経路は候補提示時に固定し、どちらかの拒否・応答不明後に別経路への切り替えや自動再送はしない。
 
 参加者のローカル設定ファイルには本人だけに付与した別の `TEAMS_E2E_GRAPH_CLIENT_ID`、`MEETING_E2E_PARTICIPANT_ID`、`MEETING_E2E_PARTICIPANT_EMAIL` を指定する。検証者は独立した Graph 読み取りで Teams・Outlook の結果を照合するが、そのトークンを会議ランタイムには渡さない。両者は共通認証ヘルパーで済ませた別キャッシュを使う。事前に、テスト招待の取消とテスト投稿の削除を行う担当者・手段を確認する。
 
@@ -35,7 +41,7 @@ Work IQ の `do_action /me/calendar/getSchedule` から完全な共通空きが�
 
 初回の会議スキル受入はこちらを使う。`MEETING_COORDINATION_ENABLED=true` と
 `MEETING_COORDINATION_MANUAL_ONLY=true` を設定し、発行前チェック後に既存の検証済み Autopilot を更新する。
-採用済み主体・社内ドメイン・Work IQ 専用のゲートは維持し、このモードだけ Routine 成功証跡は不要。
+採用済み主体・社内ドメイン・選択した打診経路を照合し、このモードだけ Routine 成功証跡は不要。
 通常のタイマー付きモードを有効にしたことにはならない。実環境に無断でフラグを設定しない。
 
 ```powershell
@@ -59,6 +65,7 @@ python scripts\test_meeting_coordination_live.py --target . --participant-env <l
 主催者・参加者・候補日時・招待1件と、同じ版の Application Insights／評価Hub の各段階を照合する。
 相手側の招待表示・出欠操作は本人による手動確認として別に記録する。
 
-状態は Git 除外の `.mcp/meeting-manual-e2e.json`。送信前に処理中状態を保存し、
+状態は Git 除外の `.mcp/meeting-manual-e2e.json`（Graph 打診は `.mcp/meeting-manual-graph-e2e.json`）。
+トレースの打診段階はそれぞれ `workiq-probe-sent` と `graph-probe-sent` を要求する。送信前に処理中状態を保存し、
 送信結果不明・版変更・作成済み・完了済みでは再送しない。失敗時は既存の招待とログを調査し、
 状態ファイルを消して繰り返さない。投稿は明示承認なく削除しない。後片付けは同じ合成招待の ID に限定する。

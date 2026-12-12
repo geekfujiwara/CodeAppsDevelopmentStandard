@@ -224,7 +224,7 @@ def run(test: Acceptance, peer, peer_id: str, peer_name: str, peer_email: str, a
         with test.auth.get_session(f"{LOGS}/.default") as logs:
             body = test.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace}/query", params={"query": query})
         require(not body.get("error"), "Application Insights returned a partial response.")
-        required = {"both-available", "proposed", "approved", "workiq-probe-sent", "deadline-registered",
+        required = {"both-available", "proposed", "approved", probe_stage(test.env), "deadline-registered",
                     "foundry-routine-delivered",
                     "workiq-replies-verified", "no-reply-verified",
                     "workiq-invite-verified", "invite-verified"}
@@ -282,6 +282,10 @@ def verify_manual_proposal_participant(text: str, email: str) -> None:
             "The proposed participant does not match the approved test account.")
 
 
+def probe_stage(env: dict) -> str:
+    return "graph-probe-sent" if env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() == "true" else "workiq-probe-sent"
+
+
 def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *, resume: bool) -> dict:
     """Two invocations with an actual human reply between them. Never impersonate the participant."""
     from work_iq_readiness import prepare_handoff
@@ -293,7 +297,8 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
     require(re.fullmatch(r"[^@\s]+@[^@\s]+", peer_email) is not None
             and peer_email.rpartition("@")[2] in domains, "The participant must be in an approved internal domain.")
     prepare_handoff(target)
-    path = target / ".mcp" / "meeting-manual-e2e.json"
+    via_graph = probe_stage(test.env) == "graph-probe-sent"
+    path = target / ".mcp" / ("meeting-manual-graph-e2e.json" if via_graph else "meeting-manual-e2e.json")
     require(resume == path.exists(), "Use --resume only for the existing manual run; never overwrite/replay it.")
     binding = {"agent": test.agent, "owner": test.env["AGENT_OWNER_ID"], "participant": peer_id,
                "participantEmail": peer_email, "runtime": active}
@@ -394,7 +399,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
     query = (f"AppTraces | where _ResourceId =~ {json.dumps(resource_id)} "
              f"| where TimeGenerated >= datetime({test.started_at:%Y-%m-%dT%H:%M:%S}) "
              f"| where Message startswith {json.dumps(stem)} | distinct Message")
-    required = {"proposed", "workiq-free-busy-verified", "manual-probe-sent", "workiq-probe-sent",
+    required = {"proposed", "workiq-free-busy-verified", "manual-probe-sent", probe_stage(test.env),
                 "workiq-replies-verified", "reply-verified", "workiq-invite-verified", "invite-verified"}
 
     def stages():
@@ -440,9 +445,9 @@ def main() -> int:
     if args.resume and not args.manual_response:
         parser.error("--resume requires --manual-response.")
     if not args.execute:
-        print("Plan only: " + ("human reply and explicit requester check, Work IQ-only invite; no Foundry timer."
+        print("Plan only: " + ("human reply and explicit requester check, Work IQ invite; no Foundry timer."
                               if args.manual_response else
-                              "verify a one-shot Foundry routine, Work IQ probe, reply check and 180–300 s invite without materials."))
+                              "verify a one-shot Foundry routine, configured Teams probe, reply check and 180–300 s invite without materials."))
         return 0
     try:
         require(bool(args.confirm_test_participants and args.participant_env),
@@ -454,8 +459,8 @@ def main() -> int:
         env = load_dotenv(args.env or args.target / ".env")
         peer_config = load_dotenv(args.participant_env)
         require(env.get("MEETING_COORDINATION_ENABLED") == "true", "The live meeting route is not enabled.")
-        require(env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false"},
-                "The meeting runtime must use Work IQ only.")
+        require(env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false", "true"},
+                "MEETING_GRAPH_ASSIST_ENABLED must be true or false.")
         evidence = approval(args.target)
         require(env["AGENTIC_USER_ID"] == evidence["hiredUserId"], "The selected agent is not the hired test target.")
         os.environ.update(env)
@@ -471,7 +476,8 @@ def main() -> int:
         runtime_env = active["definition"]["environment_variables"]
         require(active.get("status") == "active" and active["blueprint"]["client_id"] == evidence["blueprintClientId"]
                 and runtime_env.get("MEETING_COORDINATION_ENABLED", "").lower() == "true"
-                and runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false"},
+                and runtime_env.get("MEETING_GRAPH_ASSIST_ENABLED", "").strip().lower() in {"", "false", "true"}
+                and probe_stage(runtime_env) == probe_stage(env),
                 "The active template does not match the meeting mode of the acceptance case.")
         if args.manual_response:
             require(runtime_env.get("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() == "true",

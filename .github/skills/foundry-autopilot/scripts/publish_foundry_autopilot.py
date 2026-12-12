@@ -506,8 +506,8 @@ def check_meeting_routine_evidence(foundry, base: str, agent: str, version_creat
 
 
 def check_meeting_deadline() -> None:
-    if (os.environ.get("MEETING_GRAPH_ASSIST_ENABLED") or "").strip().lower() not in {"", "false"}:
-        raise PreflightError("会議調整は Work IQ 専用です。MEETING_GRAPH_ASSIST_ENABLED を無効にしてください。")
+    if (os.environ.get("MEETING_GRAPH_ASSIST_ENABLED") or "").strip().lower() not in {"", "false", "true"}:
+        raise PreflightError("MEETING_GRAPH_ASSIST_ENABLED は true / false を指定してください。")
     if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
         raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
     base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")

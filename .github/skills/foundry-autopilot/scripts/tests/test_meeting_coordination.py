@@ -287,6 +287,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patch.stopall)
         patch.object(meeting, "iso_now", lambda: self.clock).start()
         patch.dict("os.environ", {"ORGANIZATION_INTERNAL_DOMAINS": "example.com",
+                                  "MEETING_COORDINATION_MANUAL_ONLY": "false",
                                   "FOUNDRY_AGENT_VERSION": "test-version"}).start()
         self.state = CompareAndSet()
         self.mirror = types.SimpleNamespace(record=AsyncMock())
@@ -555,8 +556,8 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "internal member"):
             await self.graph.requester(request, {"another.example"})
 
-    async def test_meeting_token_acquisition_never_requests_graph(self):
-        token = AsyncMock(return_value="work-iq-agent-token")
+    async def test_graph_token_is_only_requested_for_the_opt_in(self):
+        token = AsyncMock(side_effect=["work-iq-agent-token", "work-iq-agent-token", None])
         with patch.dict(os.environ, {"AGENTIC_USER_ID": AGENT,
                                      "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID": TENANT,
                                      "MEETING_GRAPH_ASSIST_ENABLED": "false"}):
@@ -564,8 +565,42 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(route.agent, AGENT)
         token.assert_awaited_once_with(meeting.WORK_IQ_SCOPE)
         with patch.dict(os.environ, {"MEETING_GRAPH_ASSIST_ENABLED": "true"}):
-            with self.assertRaisesRegex(ValueError, "Work IQ only"):
+            with self.assertRaisesRegex(ValueError, "Graph token is unavailable"):
                 await self.meeting.graph(self.client, token)
+        self.assertEqual(token.await_args.args, ("https://graph.microsoft.com/.default",))
+
+    async def test_opt_in_graph_writes_only_and_requires_hired_identity(self):
+        calls = []
+        identity = OWNER
+        denied = False
+
+        def handle(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer agent-graph")
+            calls.append((request.method, request.url.path))
+            if request.method == "GET":
+                return httpx.Response(200, json={"id": identity})
+            if request.url.path.endswith("/messages"):
+                return httpx.Response(403) if denied else httpx.Response(201, json={
+                    "id": "probe", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}},
+                })
+            self.assertEqual(request.url.path, "/v1.0/chats")
+            return httpx.Response(201, json={"id": TARGET})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            route = graph_module.MeetingGraph(client, AGENT, TENANT, "work-iq-agent-token",
+                                              teams_write_token="agent-graph")
+            with self.assertRaisesRegex(ValueError, "hired agent"):
+                await route.ask({"participant": PARTICIPANT}, "Synthetic probe")
+            self.assertEqual(calls, [("GET", "/v1.0/me")])
+            identity = AGENT
+            denied = True
+            with self.assertRaises(httpx.HTTPStatusError):
+                await route.ask({"participant": PARTICIPANT}, "Synthetic probe")
+            denied = False
+            self.assertEqual(await route.ask({"participant": PARTICIPANT}, "Synthetic probe"),
+                             (TARGET, "probe", NOW))
+        self.assertEqual(calls.count(("POST", f"/v1.0/chats/{TARGET}/messages")), 2)
+        self.assertFalse(any(tool == "create_entity" for tool, _ in self.work_iq_calls))
 
     async def test_capped_work_iq_page_needs_a_timestamp_strictly_before_the_probe(self):
         row = await self.propose_and_probe()

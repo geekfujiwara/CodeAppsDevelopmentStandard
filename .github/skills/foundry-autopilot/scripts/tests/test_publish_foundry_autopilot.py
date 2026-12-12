@@ -135,12 +135,12 @@ class MeetingRoutinePreflightTests(unittest.TestCase):
             self.assertEqual(publish.build_version_body()["definition"]["environment_variables"]
                              ["MEETING_COORDINATION_MANUAL_ONLY"], "true")
 
-    def test_graph_assistance_cannot_be_enabled_for_meetings(self) -> None:
-        for value in ("true", "1", "unexpected"):
+    def test_invalid_graph_assistance_setting_is_rejected(self) -> None:
+        for value in ("1", "unexpected"):
             with self.subTest(value=value), patch.dict(
                 publish.os.environ, {"MEETING_GRAPH_ASSIST_ENABLED": value}, clear=True
             ):
-                with self.assertRaisesRegex(publish.PreflightError, "Work IQ"):
+                with self.assertRaisesRegex(publish.PreflightError, "MEETING_GRAPH_ASSIST_ENABLED"):
                     publish.check_meeting_deadline()
 
     def test_only_a_completed_native_delivery_on_this_agent_is_readiness_evidence(self) -> None:
