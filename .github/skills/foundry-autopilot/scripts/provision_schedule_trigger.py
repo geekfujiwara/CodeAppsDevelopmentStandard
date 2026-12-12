@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Create the Azure timer that runs a Foundry Autopilot teammate's schedules (feature block B11).
+"""Compatibility CLI for native Foundry Routines scheduling (feature block B11).
 
-Schedules live in the Foundry state store and run inside the agent's own container, but a hosted
-session stops after its idle timeout, so something outside has to wake it. This creates a
-Consumption Logic App with a system-assigned managed identity that, every SCHEDULE_TICK_MINUTES,
-posts ``{"type": "schedule_tick"}`` to the agent's Invocations endpoint. The identity gets the
-least-privileged Foundry role that may invoke an agent, on the project only. No keys or secrets.
+The CLI delegates to provision_routine_trigger and never creates a Logic App.
+Legacy workflow helpers remain for migration validation and regression fixtures.
 
 Prerequisites (publish_foundry_autopilot.py does both when SCHEDULE_ENABLED=true):
   * the agent version declares the ``invocations`` container protocol
@@ -173,44 +170,9 @@ def tick_now(agent_name: str | None = None) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--env", type=Path, help="値を読む .env")
-    parser.add_argument("--agent-name", help="Invocationsを呼ぶFoundry hosted agent名")
-    parser.add_argument("--logic-app-name", help="作成するtimer Logic App名")
-    parser.add_argument("--execute", action="store_true", help="Logic App を作成・更新してロールを付与する")
-    parser.add_argument("--tick-now", action="store_true", help="今すぐ 1 回だけ tick を送る（自分の資格情報で）")
-    args = parser.parse_args()
-    load_env(args.env)
+    from provision_routine_trigger import main as provision_routine
 
-    agent_name = (args.agent_name or os.environ.get("AGENT_NAME") or "").strip()
-    if not agent_name:
-        sys.exit("AGENT_NAME または --agent-name が必要です")
-
-    if args.tick_now:
-        tick_now(agent_name)
-        return 0
-
-    minutes = int(os.environ.get("SCHEDULE_TICK_MINUTES") or 15)
-    name = args.logic_app_name or os.environ.get("SCHEDULE_LOGIC_APP_NAME") or f"{agent_name}-schedule"
-    group = f"/subscriptions/{need('AZURE_SUBSCRIPTION_ID')}/resourceGroups/{need('AZURE_RESOURCE_GROUP')}"
-    location = arm("GET", f"{group}?api-version=2021-04-01").json()["location"]
-    body = workflow_body(location, minutes, agent_name)
-    print(f"== Logic App {name}（{location}、{minutes} 分ごと）==")
-    print(f"  POST {tick_url(agent_name)}")
-    if not args.execute:
-        print(json.dumps(body, ensure_ascii=False, indent=2))
-        print("dry-run です。--execute で作成します。")
-        return 0
-
-    ensure_provider(need("AZURE_SUBSCRIPTION_ID"), "Microsoft.Logic")
-    resp = arm("PUT", workflow_path(name), body)
-    if resp.status_code not in (200, 201):
-        sys.exit(f"Logic App を作成できませんでした: {resp.status_code} {resp.text[:400]}")
-    principal = (resp.json().get("identity") or {}).get("principalId")
-    print(f"  OK Logic App（managed identity {principal}）")
-    grant(principal, project_scope(), INVOKER_ROLES, "Logic App の ID（プロジェクト スコープ）")
-    print("  ロールの反映に数分かかります。最初の数回の tick が 401/403 になるのは正常です。")
-    return 0
+    return provision_routine()
 
 
 if __name__ == "__main__":

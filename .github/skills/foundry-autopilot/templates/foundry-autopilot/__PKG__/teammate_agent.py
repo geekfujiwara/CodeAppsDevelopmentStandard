@@ -292,6 +292,8 @@ class TeammateAgent(AgentInterface):
         self._test_worker = None
         self.schedule_book = None
         self.schedule_client = None
+        self.task_ledger = None
+        self.task_client = None
         self.meeting_state = None
         self.meeting_coordinator = None
         self.mail_invocation_handler = None
@@ -372,6 +374,10 @@ class TeammateAgent(AgentInterface):
             # The book is used only inside Invocations sessions; chat turns go through the client.
             self.schedule_book = schedules.ScheduleBook.from_env(self._credential)
             self.schedule_client = schedules.RemoteSchedules(foundry_token)
+            from .durable_tasks import RemoteTasks, TaskLedger
+
+            self.task_ledger = TaskLedger.from_credential(self._credential)
+            self.task_client = RemoteTasks(foundry_token)
         from . import meeting_state
 
         if meeting_state.enabled():
@@ -394,6 +400,8 @@ class TeammateAgent(AgentInterface):
             await self._custom_skills.close()
         if self.schedule_book is not None:
             await self.schedule_book.close()
+        if self.task_ledger is not None:
+            await self.task_ledger.close()
         if self.meeting_state is not None:
             await self.meeting_state.close()
         if getattr(self, "_turn_mirror", None) is not None:
@@ -412,6 +420,7 @@ class TeammateAgent(AgentInterface):
         context: TurnContext,
         *,
         external: tuple[tuple[str, str], ...] = (),
+        entrusted_task: dict[str, Any] | None = None,
     ) -> str:
         raw_message = message
         turn_started_at = datetime.now(timezone.utc)
@@ -531,6 +540,22 @@ class TeammateAgent(AgentInterface):
                     "本人に紐付く登録・共有・会議操作は実行できない。確認失敗を明示する。"
                 )
 
+        task_client = getattr(self, "task_client", None)
+        if task_client is not None and requester is not None:
+            try:
+                remembered = await task_client.call("list_for", owner_id=requester.id)
+                external += (("requester-durable-tasks", json.dumps(remembered, ensure_ascii=False)),)
+            except (OSError, RuntimeError, httpx.HTTPError, ValueError):
+                logger.exception("Durable task recall unavailable")
+                instructions += "\n依頼台帳の読み出しに失敗した。保存・復元できたと報告しない。"
+        if entrusted_task is not None:
+            from .durable_tasks import view as task_view
+
+            external += (("redeemed-durable-task", json.dumps(task_view(entrusted_task), ensure_ascii=False)),)
+            instructions += (
+                "\n台帳から償還した依頼の元の依頼者へ、ゴール・進捗・待ち回答と次の一手を返す。"
+                "利用可能なWeb・社内検索で回答案を助言する。未検索・未完了は明示し、承認を拡張しない。"
+            )
         if str(channel).startswith("msteams"):
             from .presence import refresh
 
@@ -750,6 +775,7 @@ class TeammateAgent(AgentInterface):
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
             document_deliveries=document_deliveries, verified_requester=requester,
+            entrusted_task=entrusted_task,
             meeting_images=meeting_images,
         )
         meeting_proposals: list[str] = []
@@ -1108,6 +1134,7 @@ class TeammateAgent(AgentInterface):
         assets: ConversationAssets | None = None,
         document_deliveries: list[tuple[str, str]] | None = None,
         verified_requester: Requester | None = None,
+        entrusted_task: dict[str, Any] | None = None,
         meeting_images: list[tuple[bytes, str]] | None = None,
     ) -> list[Any]:
         """Tools that need the live conversation, so they are rebuilt every turn."""
@@ -1223,6 +1250,38 @@ class TeammateAgent(AgentInterface):
                 zone_name=user_clock(context)[0],
                 reference=reference,
             )
+
+        task_client = getattr(self, "task_client", None)
+        if task_client is not None and (verified_requester is not None or entrusted_task is not None):
+            from .durable_tasks import build_task_tools
+
+            if entrusted_task is not None:
+                tools += build_task_tools(
+                    task_client, owner_id=entrusted_task["owner_id"], owner_name=entrusted_task["owner_name"],
+                    source_id=entrusted_task["source_id"], reference=entrusted_task["reference"],
+                    zone=entrusted_task["timezone"], followup_id=entrusted_task["id"],
+                )
+            elif not scheduled and verified_requester is not None:
+                tools += build_task_tools(
+                    task_client, owner_id=verified_requester.id, owner_name=verified_requester.name,
+                    source_id=context.activity.id or "",
+                    reference=context.activity.get_conversation_reference().model_dump(
+                        mode="json", by_alias=True, exclude_none=True,
+                    ), zone=user_clock(context)[0],
+                )
+                from .task_recovery import build_recovery_tool
+
+                recovery = build_recovery_tool(
+                    client=task_client, graph_token=graph_token, activity=context.activity,
+                    requester_id=verified_requester.id, operator_id=os.getenv("TEAMMATE_OWNER_ID", ""),
+                    agent=os.getenv("AGENTIC_USER_ID", ""),
+                    tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                    domains={value.strip().casefold() for value in
+                             os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if value.strip()},
+                    zone=user_clock(context)[0],
+                )
+                if recovery is not None:
+                    tools.append(recovery)
 
         async def own_token(scope: str) -> str:
             return (await self._credential.get_token(scope)).token

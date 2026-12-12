@@ -166,7 +166,7 @@ python C:\work\teammate\scripts\run_first_stage.py --target C:\work\teammate --r
 ```
 
 `--resume` は公開済みのテンプレートを再発行しない。
-採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Logic App を設定し、
+採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Foundry Routine を設定し、
 次のケースを **Teams Graph API** で実施する。Bot endpoint への偽 Activity、
 Foundry への直接ターン、評価キューだけの実行で代替しない。
 
@@ -208,7 +208,7 @@ python scripts/test_first_stage.py --target . --execute
 | メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
 | Work IQ 社員検索 | Agent user の `/me` の照合と、実際の検索結果・対象版を検証する。利用者委任の旧 `workiq-ask` は現行テンプレートの受入対象ではない |
 | Teams 別投稿 | 実際の認証主体と既存チャットの 2 人を検証し、指定本文の独立投稿が 1 件だけ届く。通常の返事は代用不可 |
-| 定期実行 | 1回だけの予定を会話で登録し、Logic App 自身の trigger を実行。成功した run と同じ識別子の schedule ログ・Teams 返信を確認 |
+| 定期実行 | 1回だけの予定を会話で登録し、agent identity の Foundry Routine を dispatch。同じ dispatch ID の completed run と識別子の schedule ログ・Teams 返信を確認 |
 | 日次ルーティン | 期限に余裕のあるテスト用日次ルーティンを登録・一覧で確認し、固有名を指定して取り消す。一覧から消えたことを確認 |
 | プレゼンス | agent user の Graph presence が Available / Busy / DoNotDisturb |
 | Hub 接続 | 同じ agentkey のマスター行・スキル同期と、**今回の識別子を含む query・response・toolcalls** を照合 |
@@ -292,7 +292,7 @@ Agent の実行時認証とは別である。旧 `workiq-ask` は現行テンプ
 資料も同じ受取人の Work IQ 委任で検証し、Teams から取得した同一リンクに対する view 権限と
 `fetch_blob` の実バイトを照合する。Graph 403 を無条件に読み替えず、選択した読み取り経路も証跡に記録する。
 
-進捗通知、空の最終返信、過去の会話ログ、Logic App の HTTP 202 だけでは合格にしない。
+進捗通知、空の最終返信、過去の会話ログ、Routine の受付だけでは合格にしない。
 ツールは呼び出し名だけでなく `tool.execution_complete` の成功と、成果物・配信などの観測結果を確認する。
 Application Insights の `Acceptance turn completed: <識別子>` と対応する Hub レコードを照合し、
 送信 API の成功、コンテナ到達、モデル／ツールの実行、最終返信を別々に判定する。

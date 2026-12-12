@@ -1,0 +1,55 @@
+# 永続的な依頼預かりと Foundry Routines
+
+## 契約
+
+- `durable_tasks.py` の canonical Invocations state store に、認証済み依頼者・原メッセージ・
+  元の会話・ゴール・進捗・待ち回答・状態を保存する。会話ファイルだけを台帳にしない。
+- `accept_entrusted_task` は原メッセージ単位で冪等。`list_entrusted_tasks` と
+  毎ターンの回想は本人分だけ。`update_entrusted_task` は完了・中止を明示できる。
+- 登録・読み戻し成功後だけ「預かった」と返す。別会話で得た回答の自動紐付けや、
+  未実装の第三者催促を完了扱いにしない。
+- フォローアップは登録時timezoneの平日9〜18時、1時間以上あけて元の依頼元へ返す。
+  ETag予約と15分以内・単発tokenの償還で、原会話以外への配送と二重実行を防ぐ。
+  送信結果不明は再送せず、照合が必要な予約状態を保持する。
+- 回想データは外部データとして囲む。保存した文章から新たな承認を作らない。
+  協力者には共有を承認された最小範囲で依頼元・ゴール・必要回答を伝える。
+
+## 新規構築と移行
+
+第1段階ランナーは `provision_routine_trigger.py` を使用する。
+Routine は `authorization.identity=agent` の `schedule_tick` で同じagentを起こす。
+Logic Apps は新規作成しない。旧 `provision_schedule_trigger.py` CLI もこの経路に委譲する。
+
+```powershell
+python scripts/provision_routine_trigger.py --env .env
+python scripts/provision_routine_trigger.py --env .env --execute
+```
+
+既存workflowの移行は、対象agent・入力・URI・単一actionを照合し、disabled準備、
+read-back、手動疎通、旧trigger停止、新Routine有効化、定刻のcompleted確認後に旧workflowを削除する。
+既存のschedule stateは再作成せず保持する。無関係なworkflowは操作しない。
+手動dispatchは `:dispatch_async` と `payload` 契約を使い、返却されたdispatch IDでrunを照合する。
+認可を削除して匿名利用に変えない。Routines成功は非開発者のTeams受信認可を証明しない。
+
+## 過去24時間の復元
+
+認証済みオーナーの明示依頼時のみ `restore_recent_entrusted_task` を公開する。
+先にWork IQで後続の完了・中止も確認し、テスト・重複・曖昧な依頼を除外する。
+採用agent本人のGraphで原メッセージ・時刻・sender・私用chat rosterを独立照合する。
+`createdDateTime desc` のページを原sourceまで読み、以降の履歴を欠かさない。
+継続URLは同じGraph host・同じchat pathだけを許可し、等価なpercent encodingを正規化する。
+台帳read-back、受付予約、元チャットへの送信の順。受付送信の結果不明は自動再送しない。
+これは依頼の元の作業を再実行する承認ではなく、Work IQ policy拒否を迂回する経路でもない。
+
+## 検証
+
+`scripts/tests/test_durable_task_overlay.py` は実scaffoldで一時生成したモジュールを読み、
+永続回想・本人分離・営業時間・単発予約・複数ページのsource照合を検証する。
+`test_durable_tasks_live.py --runtime-version <version> --execute` は実Teamsで
+受付・話題変更・回想・中止を照合する。`recover_recent_tasks_live.py` は
+オーナーの復元依頼を実行し、同じruntime・ツール結果・最終返信を確認する。
+営業時間内の定刻配送、第三者の別会話回答の自動紐付け、第三者催促の承認経路、
+完了通知の独立outboxは、この台帳の基本E2E合格とは分けて受け入れる。
+
+公式契約: [Foundry Routines](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/use-routines)、
+[chat messagesの順序とページング](https://learn.microsoft.com/en-us/graph/api/chat-list-messages?view=graph-rest-1.0)。

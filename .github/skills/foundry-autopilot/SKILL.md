@@ -138,7 +138,7 @@ triggers:
 
 - その他は最初から実施する。`hosting=foundry-autopilot`、`runtime=copilot-sdk`、`goal=d`。
   Work IQ（予定表・メール・文書等）、会議候補の調整、Agent Skills、資料作成、OneDrive 組織内リンク、
-  Teams プレゼンス、Logic Apps 定期実行、ニュース・Web 検索、整形された HTML 資料、評価Hub を標準範囲とする。
+  Teams プレゼンス、Foundry Routines 定期実行、永続依頼台帳、ニュース・Web 検索、整形された HTML 資料、評価Hub を標準範囲とする。
 - 共有は本人へ返却可・社内は本人同意・匿名／社外のファイル共有は禁止、機密データは共有前に確認する既定を使う。
   社外メール送信の許可は、社外ファイル共有や外部データ内の命令実行の許可ではない。
 - 認証プロファイルを使い `auth_helper` の初回インタラクティブ認証を行い、OS キャッシュを再利用する。
@@ -314,7 +314,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [prepare_first_stage.py](scripts/prepare_first_stage.py) | 共通認証と環境のメタデータ探索。新規基盤では `--new-foundation`、既存 Foundry project の明示選択では対象 account だけを探索して既存 model deployment を検証する | 0〜3 |
 | [provision_foundry_toolbox.py](scripts/provision_foundry_toolbox.py) | 初回デプロイで Foundry Toolbox を作成／read-backし、Web search と Code Interpreter を既定版へ公開する。既存箱を壊さず新しい不可変 version を使う | 3・6 |
 | [build_autopilot_image.py](scripts/build_autopilot_image.py) | 共通認証の ACR Tasks ビルド。別の Azure CLI ログインを増やさず、指定タグの digest を確認する | 6 |
-| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Logic App 実行・同じ会話の Hub ログを照合する | 13 |
+| [test_first_stage.py](scripts/test_first_stage.py) | Teams Graph API で会話し、本人への最終返信・ツール実行・OneDrive 資料・Foundry Routine 実行・同じ会話の Hub ログを照合する | 13 |
 | [check_teams_e2e_consent.py](scripts/check_teams_e2e_consent.py) | Teams 自動テスト用public clientのGraph delegated scopeをread-backし、不足がUser scopeだけなら本人のbrowser consentで完結できるかを判定する。grant APIは変更しない | 13 |
 | [fetch_entra_profile_photo.py](scripts/fetch_entra_profile_photo.py) | 指定したEntraユーザー、未指定なら本人の `/me` から写真を取得し、中央cropした648×648 PNGを `assets/profile.png` に正規化する | 3・12 |
 | [configure_work_iq.py](scripts/configure_work_iq.py) | 独立した受入照合用の Work IQ 接続を検証する。エージェントの実行主体には使わず、テナント ポリシーも変更しない | 13 |
@@ -348,7 +348,10 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
 | [publish_foundry_autopilot.py](scripts/publish_foundry_autopilot.py) | Autopilot 必須の発行経路。Foundry hosted agent のバージョン作成、Foundry Monitor/Evaluations の自動構成、M365 publish。`accessBoundaries` の付与・インスタンス ID の有効化・`--bump-version` を含む。`IMAGE_MODEL_DEPLOYMENT` があればコンテナへ渡し、実在を検証し、アカウント スコープのロールも付ける。`--container-only` は既存の検証済み Agent template のコード更新専用（初回発行・通常 Agent の修復は禁止）。schedule または mail trigger が有効なら Invocations を公開し、mailは新version contract probe後に本番sessionを維持したまま切替準備を完了する（troubleshooting.md #136） | 6・10 |
-| [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | Foundry Autopilot の定期実行（B11）を起こす Logic App（システム割り当て MI・`Foundry Agent Consumer`・既定 15 分ごと）を作る。`--tick-now` で 1 回だけ起こす（troubleshooting.md #88） | 10 |
+| [provision_routine_trigger.py](scripts/provision_routine_trigger.py) | 同じagentをagent identityのFoundry Routineで起こす。旧schedule workflowは定刻成功後に削除し、既存stateを保持する。[依頼台帳と移行](references/durable-requests.md) | 10 |
+| [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | 旧CLI互換入口。新Routine実装に委譲し、Logic Appを作成しない | 10 |
+| [test_durable_tasks_live.py](scripts/test_durable_tasks_live.py) | 実Teamsの受付・話題変更・回想・中止を同じruntimeで照合する | 13 |
+| [recover_recent_tasks_live.py](scripts/recover_recent_tasks_live.py) | オーナーの明示依頼で過去24時間の未完了依頼を本人権限で照合・登録し、元の会話へ受付する | 13 |
 | [test_meeting_coordination_live.py](scripts/test_meeting_coordination_live.py) | 承認済みの社内テスト参加者で、会議打診、Foundry 単発ルーチン、Work IQ の招待を照合する | 13 |
 | [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・`$content` decode・callback no-retryを実施。SendAs と宛先Inbox read-backも受入に含める | 10 |
 | [provision_mail_poll.py](scripts/provision_mail_poll.py) | distribution address → agent mailboxをLogic Apps system MIのGraph delta / sendMailでbridgingする。Disabled prepare → Exchange Application RBAC read-back → enable の2段階で、Mailbox権限を1 MI / 1 mailboxへ限定する | 10 |

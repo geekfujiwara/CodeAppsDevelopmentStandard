@@ -43,6 +43,33 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_schedule_acceptance_uses_correlated_agent_identity_routine(self):
+        test = object.__new__(acceptance.Acceptance)
+        test.env = {"AGENT_NAME": "sample", "FOUNDRY_PROJECT_ENDPOINT": "https://example.test/api/projects/p"}
+        test.auth = Mock()
+        test.auth.get_session.return_value = nullcontext(object())
+        test.timeout, test.poll, test.prefix = 10, 0, "test"
+        routine = {"enabled": True, "authorization": {"identity": "agent"}, "action": {
+            "type": "invoke_agent_invocations_api", "agent_name": "sample", "input": {"type": "schedule_tick"},
+        }}
+        test.request = Mock(side_effect=[
+            routine, {"dispatch_id": "dispatch"}, {"data": [
+                {"dispatch_id": "other", "phase": "completed"},
+                {"dispatch_id": "dispatch", "phase": "completed", "error_status_code": None},
+            ]},
+        ])
+        test.wait_turn, test.wait_reply = Mock(return_value={}), Mock()
+        with patch.object(acceptance.time, "sleep"), patch.object(acceptance, "assert_case"):
+            test.schedule("marker", "time")
+        urls = [call.args[2] for call in test.request.call_args_list]
+        self.assertIn(":dispatch_async?", urls[1])
+        self.assertTrue(all("/routines/" in url for url in urls))
+        test.wait_turn.assert_called_once_with("marker", "schedule")
+        routine["authorization"]["identity"] = "creator"
+        test.request = Mock(return_value=routine)
+        with patch.object(acceptance.time, "sleep"), self.assertRaisesRegex(ValueError, "agent-identity"):
+            test.schedule("marker", "time")
+
     def test_early_work_iq_handoff_preserves_admin_progress_without_claiming_permission(self):
         from work_iq_readiness import TOOL_REVIEW, prepare_handoff
 
@@ -363,6 +390,8 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
             self.assertIn("--expected-version", diagnostic.stdout)
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
+            self.assertTrue((target / "scripts" / "test_durable_tasks_live.py").is_file())
+            self.assertTrue((target / "scripts" / "recover_recent_tasks_live.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
             self.assertTrue((target / "regression" / "scenarios.json").is_file())

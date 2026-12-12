@@ -242,7 +242,7 @@ def main() -> int:
                                             "provision-new-public-foundry"
                                         ), "discover",
                                         "scaffold", "hub", "publish", "approve/hire",
-                                        "instance", "logic-app", "Teams API + Hub acceptance"]}, indent=2))
+                                        "instance", "foundry-routine", "Teams API + Hub acceptance"]}, indent=2))
             return 0
 
         env_path = target / ".env"
@@ -378,7 +378,7 @@ def main() -> int:
             user["userPrincipalName"],
             "--execute",
         )
-        run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
+        run("provision_routine_trigger.py", "--env", str(env_path), "--execute")
         if not environment.get("TEAMS_E2E_GRAPH_CLIENT_ID"):
             raise ValueError(
                 "Set TEAMS_E2E_GRAPH_CLIENT_ID to the approved public client "

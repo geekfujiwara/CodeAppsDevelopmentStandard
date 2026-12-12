@@ -2,7 +2,7 @@
 
 A Foundry hosted session stops after its idle timeout, and everything in memory stops with it,
 including the Copilot SDK's own in-process scheduler. So schedules live in the Foundry state store,
-and an Azure Logic App calls the agent's Invocations endpoint on a timer. The tick runs whatever is
+and a Foundry Routine calls the agent's Invocations endpoint on a timer. The tick runs whatever is
 due as a proactive turn in the conversation the schedule was made in, then stops its own session so
 the compute is released until the next tick.
 
@@ -246,6 +246,11 @@ class MemoryRows:
 
     def __init__(self) -> None:
         self._rows: dict[str, tuple[dict[str, Any], str]] = {}
+
+    async def create(self, key: str, value: dict[str, Any]) -> None:
+        if key in self._rows:
+            raise Conflict(key)
+        await self.put(key, value)
 
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None:
         if etag is not None and (key not in self._rows or self._rows[key][1] != etag):

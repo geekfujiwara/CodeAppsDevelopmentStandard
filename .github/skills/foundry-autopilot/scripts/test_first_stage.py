@@ -1250,25 +1250,36 @@ class Acceptance:
         raise TimeoutError("The test meeting was not cancelled; inspect the marked calendar event.")
 
     def schedule(self, marker: str, sent_at: str) -> None:
-        # Invoke the real Logic App trigger, not a direct Foundry invocation under the developer's identity.
         time.sleep(150)
-        name = self.env.get("SCHEDULE_LOGIC_APP_NAME") or f"{self.env['AGENT_NAME']}-schedule"
-        workflow = (f"{ARM}/subscriptions/{self.env['AZURE_SUBSCRIPTION_ID']}/resourceGroups/"
-                    f"{self.env['AZURE_RESOURCE_GROUP']}/providers/Microsoft.Logic/workflows/{name}")
-        started = datetime.now(timezone.utc)
-        self.request(self.arm, "POST", f"{workflow}/triggers/Every_tick/run?api-version=2016-06-01")
-        deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            runs = self.collection(self.arm, f"{workflow}/runs?api-version=2016-06-01&$top=10")
-            if any(run.get("properties", {}).get("status") == "Succeeded"
-                   and graph_time(run["properties"]["startTime"]) >= started for run in runs):
-                turn = self.wait_turn(marker, "schedule")
-                assert_case({"id": "schedule-run", "tools": ["web_search|websearch"], "links": True},
-                            turn, self.prefix, marker)
-                self.wait_reply(turn, sent_at)
-                return
-            time.sleep(self.poll)
-        raise TimeoutError("No successful Logic App run and correlated schedule result.")
+        name = f"{self.env['AGENT_NAME']}-schedule"
+        url = f"{self.env['FOUNDRY_PROJECT_ENDPOINT'].rstrip('/')}/routines/{name}"
+        headers = {"Foundry-Features": "Routines=V2Preview"}
+        with self.auth.get_session("https://ai.azure.com/.default") as ai:
+            routine = self.request(ai, "GET", f"{url}?api-version=v1", headers=headers)
+            action = routine.get("action") or {}
+            require(routine.get("enabled") is True
+                    and (routine.get("authorization") or {}).get("identity") == "agent"
+                    and action.get("agent_name") == self.env["AGENT_NAME"]
+                    and action.get("type") == "invoke_agent_invocations_api"
+                    and action.get("input") == {"type": "schedule_tick"},
+                    "The native schedule routine does not match the agent-identity tick contract.")
+            dispatched = self.request(ai, "POST", f"{url}:dispatch_async?api-version=v1", headers=headers, json={})
+            dispatch_id = dispatched.get("dispatch_id")
+            require(bool(dispatch_id), "Native routine did not return a correlated dispatch ID.")
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                runs = self.request(ai, "GET", f"{url}/runs?api-version=v1&limit=100", headers=headers)
+                matched = [run for run in runs.get("data", []) if run.get("dispatch_id") == dispatch_id]
+                require(not any(run.get("phase") in {"failed", "cancelled"} for run in matched),
+                        "The native schedule routine dispatch failed.")
+                if any(run.get("phase") == "completed" and run.get("error_status_code") is None for run in matched):
+                    turn = self.wait_turn(marker, "schedule")
+                    assert_case({"id": "schedule-run", "tools": ["web_search|websearch"], "links": True},
+                                turn, self.prefix, marker)
+                    self.wait_reply(turn, sent_at)
+                    return
+                time.sleep(self.poll)
+        raise TimeoutError("No completed Foundry routine dispatch and correlated Teams schedule result.")
 
     def routine(self) -> None:
         title = self.run_id + "-routine"

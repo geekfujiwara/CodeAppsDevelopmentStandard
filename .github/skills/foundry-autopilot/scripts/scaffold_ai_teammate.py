@@ -944,7 +944,7 @@ def patch_turn_handling(path: Path) -> bool:
     return True
 
 
-# B11: the Logic App timer reaches the container on /invocations, which the Foundry gateway has
+# B11: the Foundry Routine reaches the container on /invocations, which the Foundry gateway has
 # already authenticated (and whose Authorization header it drops), so the Bot Service JWT check
 # must let that one path through. The schedule_run event handler is registered by the module.
 HEALTH_ROUTE_ANCHOR = re.compile(
@@ -1245,6 +1245,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "run_first_stage.py",
         "test_first_stage.py",
         "test_meeting_coordination_live.py",
+        "test_durable_tasks_live.py",
+        "recover_recent_tasks_live.py",
         "collect_agent_trace.py",
         "work_iq_readiness.py",
         "audit_existing_autopilot.py",
@@ -1279,7 +1281,7 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
                "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
                "regression/existing-autopilot-backups/", ".mcp/work-iq-readiness.json",
-               ".mcp/meeting-manual-e2e.json")
+               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")

@@ -460,7 +460,7 @@ def deploy(
         run_child(
             [
                 sys.executable,
-                str(SKILL_ROOT / "scripts" / "provision_schedule_trigger.py"),
+                str(SKILL_ROOT / "scripts" / "provision_routine_trigger.py"),
                 "--env",
                 str(env_path),
                 "--agent-name",

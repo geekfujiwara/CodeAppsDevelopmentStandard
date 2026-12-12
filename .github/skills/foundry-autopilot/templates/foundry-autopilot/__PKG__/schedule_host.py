@@ -2,7 +2,7 @@
 
 Invocations route (``/invocations``), reached with an Entra token:
 
-* ``{"type": "schedule_tick"}`` from the Azure Logic App timer: claims due schedules and, for each,
+* ``{"type": "schedule_tick"}`` from the Foundry Routine: claims due schedules and, for each,
   posts a ``schedule_run`` event to the agent's Activity route in the stored conversation.
 * ``{"type": "schedule_op", ...}`` from the agent's own chat turns: create, list, delete, redeem.
   Every read and write of the store happens here because Activity sessions see a different store.
@@ -23,6 +23,7 @@ from aiohttp.web import Application, Request, Response, json_response
 from microsoft_agents.activity import Activity, ChannelAccount
 
 from .meeting_state import RUN_EVENT as MEETING_EVENT, WAKE_TYPE as MEETING_WAKE
+from . import durable_tasks
 from .schedules import (
     OP_TYPE, RUN_EVENT, TICK_TYPE, handle_op, post_run_event, run_due, scheduled_message,
     stop_own_session,
@@ -124,6 +125,14 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             await run_due(host.agent_instance.schedule_book, lambda s: post_run_event(s, token))
         except Exception:
             logger.exception("Schedule tick failed")
+        ledger = getattr(host.agent_instance, "task_ledger", None)
+        if ledger is not None:
+            try:
+                await durable_tasks.dispatch_due(
+                    ledger, lambda task: post_run_event(task, token, event=durable_tasks.RUN_EVENT),
+                )
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("Durable task tick failed")
         try:
             # Stopping the session kills hub workers mid-job, leaving rows stuck in "running".
             for worker_name in ("_test_worker",):
@@ -145,10 +154,10 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             logger.warning("Rejected Foundry Invocations payload error=invalid_json")
             return json_response({"error": "invalid JSON invocation"}, status=400)
         received_body = body
-        supported_types = (TICK_TYPE, OP_TYPE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES)
+        supported_types = (TICK_TYPE, OP_TYPE, MEETING_WAKE, durable_tasks.OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES)
         body = _normalize_invocation_body(body, supported_types)
         kind = body.get("type") if isinstance(body, dict) else None
-        if kind not in (TICK_TYPE, OP_TYPE, MEETING_WAKE, CAPABILITY_TYPE, *MAIL_TYPES):
+        if kind not in supported_types:
             logger.warning(
                 "Rejected Foundry Invocations payload shape=%s",
                 _payload_shape(received_body),
@@ -157,6 +166,15 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         agent = host.agent_instance
         if agent is None:
             return json_response({"error": "agent is not initialized"}, status=409)
+        if kind == durable_tasks.OP_TYPE:
+            ledger = getattr(agent, "task_ledger", None)
+            if ledger is None:
+                return json_response({"error": "durable tasks are not enabled"}, status=409)
+            result, status = await durable_tasks.handle_op(ledger, body)
+            if running["release"] is not None:
+                running["release"].cancel()
+            running["release"] = asyncio.create_task(release_later())
+            return json_response(result, status=status)
         if kind == MEETING_WAKE:
             if set(body) != {"type", "key", "request_id"} or not all(
                 isinstance(body[field], str) for field in ("key", "request_id")
@@ -228,12 +246,37 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         current = running["tick"]
         if current is not None and not current.done():
             return json_response({"status": "busy"}, status=202)
-        # A Logic App HTTP action gives up after 120 s, so the tick answers first and works after.
+        # Acknowledge promptly; the tick can outlive the invoking HTTP request.
         running["tick"] = asyncio.create_task(tick())
         return json_response({"status": "accepted"}, status=202)
 
     async def on_run_event(context, _state) -> None:
         activity = context.activity
+        if getattr(activity, "name", "") == durable_tasks.RUN_EVENT:
+            agent = host.agent_instance
+            client = getattr(agent, "task_client", None)
+            if client is None:
+                logger.error("Durable task event received without a canonical client")
+                return
+            value = activity.value if isinstance(activity.value, dict) else {}
+            task = await client.call(
+                "redeem", task_id=str(value.get("schedule_id") or ""),
+                token=str(value.get("run_token") or ""),
+                conversation_id=str(getattr(activity.conversation, "id", "") or ""),
+            )
+            if task is None:
+                logger.warning("Durable task event could not be redeemed")
+                return
+            activity.from_property = ChannelAccount.model_validate(task["reference"]["user"])
+            activity.local_timezone = task["timezone"]
+            message = "預かっている依頼の進捗と、次に必要な回答・進め方を元の依頼者へ伝えてください。"
+            activity.text = message
+            reply = await agent.process_user_message(
+                message, host.agent_app.auth, host.auth_handler_name, context, entrusted_task=task,
+            )
+            await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
+            await client.call("delivered", owner_id=task["owner_id"], task_id=task["id"])
+            return
         if getattr(activity, "name", "") == MEETING_EVENT:
             agent = host.agent_instance
             if agent is not None and getattr(agent, "meeting_coordinator", None) is not None:
