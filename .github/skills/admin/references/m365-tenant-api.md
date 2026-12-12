@@ -69,9 +69,15 @@ python .github/skills/admin/scripts/manage_m365_users.py account `
 | Power Platform resource query | `POST https://<tenant-region>.tenant.api.powerplatform.com/resourcequery/resources/query` | `api-version` | `200` |
 
 Work IQ の Tool 一覧に `ask` / `do_action` 等が表示されても、個別実行の許可を意味しない。
-runtime の 403 は tenant policy の証拠として扱い、availability / Tools / Policy の UI 状態と分けて記録する。
-標準の初回デプロイで狙う状態は、Work IQ MCP を Block せず、13 tools を全部 Allow、
-Policy の create / partial update / replace / delete / action を必要に応じて Allow にする。
+[MCP 管理の公式手順](https://learn.microsoft.com/microsoft-agent-365/admin/manage-plugins-skills-mcp-servers#review-and-approve-mcp-requests)
+では `AI Administrator` が Tools 管理と MCP 承認に対応する。Work IQ Policy 固有の最小ロール名は同ポリシー記事には明記されないため、
+現在有効なロールと対象テナントでの保存権限を確認する。PIM の eligible のみ・OAuth scope のみを有効ロールと扱わない。
+設定担当は人間の管理者で、採用エージェントに管理ロールを付けない。初回 scaffold と並行して承認済み設定を先行し、
+保存時刻・読み戻しを記録する。デプロイ完了時に反映済みとは保証せず、実機で操作を照合する。
+runtime の 403 だけでは拒否した層は特定できない。Work IQ が明示した拒否理由と、availability / Tools / Policy の UI 状態を分けて記録する。
+テナント既定と信頼プラットフォームの設定を区別し、ホストの製品名だけで適用先を推定しない。
+変更は影響範囲を確認して承認を得たうえで、対象機能に必要なツール・パス・操作だけに絞る。予定作成のために更新・置換・削除まで一括で許可しない。
+[ポリシーの変更](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)は保存状態を読み戻し、最大24時間の反映時間を見込む。実効許可は対象ランタイムで検証する。
 write request の private API は、VS Code 統合ブラウザで正常 UI request を2回観測し、
 契約 hash と read-back を固定するまで適用しない。
 

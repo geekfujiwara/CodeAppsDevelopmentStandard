@@ -9,7 +9,8 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 import httpx
 import httpx2
@@ -19,7 +20,7 @@ from copilot.tools import ToolResult
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, Field
 
-from .teams_notice import AgentChatError, verify_private_agent_chat
+from .teams_notice import GRAPH_BASE, AgentChatError, verify_private_agent_chat
 
 logger = logging.getLogger(__name__)
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
@@ -54,6 +55,9 @@ class PeopleSearchParams(BaseModel):
         ),
     )
     limit: int = Field(default=10, ge=1, le=25)
+    direct_reports: bool = Field(
+        default=False, description="List all direct reports of the manager specified by full name or UPN.",
+    )
 
 
 def people_search_path(query: str, limit: int) -> str:
@@ -87,25 +91,48 @@ def people_result(result: Any) -> list[dict[str, Any]]:
             "people-search-result",
             "Work IQ did not return one verifiable employee-directory result.",
         )
-    values = (rows[0].get("data") or {}).get("value")
+    return directory_people(rows[0].get("data") or {})
+
+
+def directory_people(data: dict, *, strict: bool = False) -> list[dict[str, Any]]:
+    values = data.get("value")
     if not isinstance(values, list):
         raise WorkIQFailure(
             "people-search-shape",
             "Work IQ returned an unexpected employee-directory shape.",
         )
     people = []
+    seen = set()
     for value in values:
+        if strict:
+            if not isinstance(value, dict):
+                raise WorkIQFailure("reports-shape", "The direct report directory returned an invalid entry.")
+            if value.get("@odata.type") == "#microsoft.graph.orgContact":
+                continue
+            if not isinstance(value.get("accountEnabled"), bool) or value.get("userType") not in {"Member", "Guest"}:
+                raise WorkIQFailure("reports-fields", "Could not verify whether the direct reports are active members.")
         if not isinstance(value, dict):
             continue
         name = str(value.get("displayName") or "").strip()
+        if strict and value["accountEnabled"] and value["userType"] == "Member" and not name:
+            raise WorkIQFailure("reports-fields", "An active member has no readable directory name.")
         if (
             not name
             or value.get("accountEnabled") is not True
             or value.get("userType") != "Member"
         ):
             continue
+        person_id = str(value.get("id") or "")
+        if strict:
+            try:
+                person_id = str(UUID(person_id))
+            except ValueError as error:
+                raise WorkIQFailure("reports-shape", "An active member has no valid directory ID.") from error
+            if person_id in seen:
+                continue
+            seen.add(person_id)
         people.append({
-            "id": str(value.get("id") or ""),
+            "id": person_id,
             "displayName": name,
             "mail": str(value.get("mail") or ""),
             "userPrincipalName": str(value.get("userPrincipalName") or ""),
@@ -114,6 +141,90 @@ def people_result(result: Any) -> list[dict[str, Any]]:
             "officeLocation": str(value.get("officeLocation") or ""),
         })
     return people
+
+
+def exact_manager(people: list[dict], query: str) -> dict:
+    name = query.strip().casefold()
+    matches = [
+        person for person in people
+        if name and any(str(person.get(field) or "").casefold() == name
+                        for field in ("displayName", "userPrincipalName", "mail"))
+    ]
+    if len(matches) != 1:
+        raise WorkIQFailure("manager-unresolved", "Specify one manager by exact full name or work email.")
+    UUID(matches[0]["id"])
+    return matches[0]
+
+
+async def graph_directory_pages(client, token: str, path: str) -> list[dict]:
+    url = GRAPH_BASE + path
+    expected = urlsplit(url)
+    seen = set()
+    values = []
+    while url:
+        parts = urlsplit(url)
+        if (url in seen or len(seen) >= 100 or parts.fragment
+                or (parts.scheme, parts.netloc, parts.path) != (expected.scheme, expected.netloc, expected.path)):
+            raise WorkIQFailure("reports-pagination", "The directory did not return a safe, complete page sequence.")
+        seen.add(url)
+        response = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+        response.raise_for_status()
+        body = response.json()
+        rows = body.get("value") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise WorkIQFailure("reports-shape", "The directory returned an invalid page.")
+        values.extend(rows)
+        url = body.get("@odata.nextLink", "")
+        if not isinstance(url, str):
+            raise WorkIQFailure("reports-pagination", "The directory returned an invalid continuation.")
+    return values
+
+
+async def search_internal_people(
+    token: str, agent: str, query: str, limit: int, *, require_complete: bool = False,
+    direct_reports: bool = False,
+) -> list[dict]:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=httpx2.Timeout(60.0),
+        follow_redirects=False,
+    ) as client:
+        async with streamable_http_client(
+            WORK_IQ_ENDPOINT, http_client=client, terminate_on_close=False,
+        ) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                identity = await session.call_tool("fetch", {"entityUrls": ["/me?$select=id"]})
+                identities = (identity.structured_content or {}).get("results") if not identity.is_error else None
+                if (not isinstance(identities, list) or len(identities) != 1
+                        or identities[0].get("statusCode") != 200
+                        or str((identities[0].get("data") or {}).get("id") or "").casefold() != agent.casefold()):
+                    raise WorkIQFailure("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+                result = await session.call_tool("fetch", {"entityUrls": [people_search_path(query, limit)]})
+                rows = (result.structured_content or {}).get("results") if not result.is_error else None
+                people = people_result(result)
+                if direct_reports:
+                    if (rows[0].get("data") or {}).get("@odata.nextLink"):
+                        raise WorkIQFailure("reports-workiq-incomplete", "Work IQ returned a partial manager lookup.")
+                    manager = exact_manager(people, query)
+                    path = f"/users/{manager['id']}/directReports?{urlencode({'$select': DIRECTORY_FIELDS})}"
+                    result = await session.call_tool("fetch", {"entityUrls": [path]})
+                    reports = (result.structured_content or {}).get("results") if not result.is_error else None
+                    if not isinstance(reports, list) or len(reports) != 1 or reports[0].get("statusCode") != 200:
+                        status = (reports or [{}])[0].get("statusCode")
+                        code = "reports-workiq-unsupported" if status in {405, 501} else "reports-workiq-failed"
+                        raise WorkIQFailure(code, "Work IQ did not complete the directReports lookup.")
+                    data = reports[0].get("data") or {}
+                    if data.get("@odata.nextLink"):
+                        raise WorkIQFailure("reports-workiq-incomplete", "Work IQ returned a partial directReports lookup.")
+                    return directory_people(data, strict=True)
+                if require_complete and rows and (rows[0].get("data") or {}).get("@odata.nextLink"):
+                    if len(people) <= 1:
+                        raise WorkIQFailure("people-search-ambiguous", "Search for a more specific name.")
+                return people
 
 
 def build_work_iq_tools(
@@ -149,54 +260,43 @@ def build_work_iq_tools(
                 await verify_private_agent_chat(
                     identity_client, graph, chat_id, owner, agent
                 )
-            token = await graph_token(WORK_IQ_SCOPE)
-            if not token:
-                raise WorkIQFailure(
-                    "workiq-token-unavailable",
-                    "Work IQ delegated access is not available for the hired agent user.",
-                )
-            from mcp import ClientSession
-            from mcp.client.streamable_http import streamable_http_client
-
-            async with httpx2.AsyncClient(
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=httpx2.Timeout(60.0),
-                follow_redirects=False,
-            ) as http_client:
-                async with streamable_http_client(
-                    WORK_IQ_ENDPOINT,
-                    http_client=http_client,
-                    terminate_on_close=False,
-                ) as streams:
-                    async with ClientSession(*streams) as session:
-                        await session.initialize()
-                        identity = await session.call_tool(
-                            "fetch", {"entityUrls": ["/me?$select=id"]}
+                token = await graph_token(WORK_IQ_SCOPE)
+                route = "workiq"
+                try:
+                    if not token:
+                        raise WorkIQFailure(
+                            "workiq-token-unavailable",
+                            "Work IQ delegated access is not available for the hired agent user.",
                         )
-                        identity_rows = (
-                            (identity.structured_content or {}).get("results")
-                            if not identity.is_error
-                            else None
-                        )
-                        if (
-                            not isinstance(identity_rows, list)
-                            or len(identity_rows) != 1
-                            or identity_rows[0].get("statusCode") != 200
-                            or str((identity_rows[0].get("data") or {}).get("id") or "").casefold()
-                            != agent.casefold()
-                        ):
-                            raise WorkIQFailure(
-                                "workiq-agent-identity",
-                                "Work IQ did not verify the hired agent identity.",
-                            )
-                        people = people_result(
-                            await session.call_tool(
-                                "fetch",
-                                {"entityUrls": [
-                                    people_search_path(params.query, params.limit)
-                                ]},
-                            )
-                        )
+                    people = await search_internal_people(
+                        token, agent, params.query, 25 if params.direct_reports else params.limit,
+                        direct_reports=params.direct_reports,
+                    )
+                except (httpx.RequestError, httpx2.RequestError, WorkIQFailure, ExceptionGroup) as error:
+                    if not params.direct_reports or (
+                        isinstance(error, WorkIQFailure) and error.code not in {
+                            "reports-workiq-incomplete", "reports-workiq-unsupported", "reports-fields", "reports-shape",
+                        }
+                    ) or (isinstance(error, ExceptionGroup) and error.split(
+                        (httpx.RequestError, httpx2.RequestError)
+                    )[1] is not None):
+                        raise
+                    route = "graph"
+                    logger.info("Direct reports: using hired-agent Graph after incomplete Work IQ lookup")
+                    query = params.query.strip().replace("'", "''")
+                    if not query:
+                        raise WorkIQFailure("manager-unresolved", "Specify the manager's full name or work email.")
+                    query_string = urlencode({
+                        "$filter": f"displayName eq '{query}' or userPrincipalName eq '{query}' or mail eq '{query}'",
+                        "$select": DIRECTORY_FIELDS,
+                    })
+                    matches = await graph_directory_pages(identity_client, graph, f"/users?{query_string}")
+                    manager = exact_manager(directory_people({"value": matches}, strict=True), params.query)
+                    rows = await graph_directory_pages(
+                        identity_client, graph,
+                        f"/users/{manager['id']}/directReports?{urlencode({'$select': DIRECTORY_FIELDS})}",
+                    )
+                    people = directory_people({"value": rows}, strict=True)
         except (
             AgentChatError,
             ClientAuthenticationError,
@@ -218,8 +318,10 @@ def build_work_iq_tools(
                 )
             return ToolResult(
                 text_result_for_llm=(
-                    f"{str(error)} Do not claim that the employee is absent; the "
-                    "Work IQ directory lookup was not completed."
+                    (str(error) if isinstance(error, (WorkIQFailure, AgentChatError)) else
+                     f"Directory request failed (HTTP {error.response.status_code})."
+                     if isinstance(error, httpx.HTTPStatusError) else "Directory request failed.")
+                    + " Do not claim that the employee is absent; the directory lookup was not completed."
                 ),
                 result_type="failure",
                 error=code,
@@ -244,20 +346,21 @@ def build_work_iq_tools(
             )
         if people_match and version.isdecimal():
             logger.info(
-                "Work IQ people evidence: %s version=%s route=workiq "
+                "Work IQ people evidence: %s version=%s route=%s "
                 "queryHash=%s count=%d outcome=verified",
                 people_match[1],
                 version,
+                route,
                 hashlib.sha256(params.query.strip().casefold().encode()).hexdigest(),
                 len(people),
             )
         return json.dumps(
             {
-                "route": "workiq",
+                "route": route,
                 "identity": "hired-agent-user",
                 "query": params.query.strip(),
                 "count": len(people),
-                "people": people[:params.limit],
+                "people": people if params.direct_reports else people[:params.limit],
             },
             ensure_ascii=False,
         )
@@ -270,8 +373,11 @@ def build_work_iq_tools(
                 "identity. Use this before Dataverse, evaluation Hub, or list_agents "
                 "when the user asks for an employee, coworker, owner, candidate, display "
                 "name, email, department, or job title. Pass a name fragment; leave the "
-                "query empty only for a short active directory list. This is the only "
-                "directory route; never infer 'no match' when this tool fails."
+                "query empty only for a short active directory list. For direct reports "
+                "(not Teams membership), set direct_reports=true and pass the manager's full "
+                "name or work email. Only this relationship lookup may use hired-agent Graph "
+                "if Work IQ is incomplete or unsupported. This is read-only and does not "
+                "authorize distribution. Never infer 'no match' when the tool fails."
             ),
             handler=search_people,
             params_type=PeopleSearchParams,

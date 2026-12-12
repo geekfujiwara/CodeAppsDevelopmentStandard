@@ -9,7 +9,9 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-RUNTIME_DIR = Path(__file__).resolve().parents[5] / "src" / "hello_world_a365_agent"
+PKG_DIR = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
+_CANDIDATE_RUNTIME = Path(__file__).resolve().parents[5] / "src" / "hello_world_a365_agent"
+RUNTIME_DIR = _CANDIDATE_RUNTIME if _CANDIDATE_RUNTIME.is_dir() else PKG_DIR
 
 
 class FakeDataverse:

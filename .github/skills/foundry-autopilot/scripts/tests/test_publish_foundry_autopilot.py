@@ -94,6 +94,89 @@ class VersionBodyTests(unittest.TestCase):
         self.assertEqual(env_vars["EVAL_JUDGE_DEPLOYMENT"], "gpt-judge")
 
 
+    def test_meeting_routine_exposes_invocations_without_enabling_the_periodic_timer(self) -> None:
+        config = {**BASE_ENV, "MEETING_COORDINATION_ENABLED": "true", "SCHEDULE_ENABLED": "false"}
+        with patch.dict(publish.os.environ, config, clear=True):
+            body = publish.build_version_body()
+        self.assertIn({"protocol": "invocations", "version": "v1"}, body["definition"]["container_protocol_versions"])
+        self.assertIn("invocations", body["agent_endpoint"]["protocol_configuration"])
+        self.assertEqual(body["definition"]["environment_variables"]["SCHEDULE_ENABLED"], "false")
+
+
+class MeetingRoutinePreflightTests(unittest.TestCase):
+    def test_manual_only_keeps_agent_gate_but_does_not_require_routine_evidence(self) -> None:
+        config = {**BASE_ENV, "MEETING_COORDINATION_ENABLED": "true", "MEETING_COORDINATION_MANUAL_ONLY": "true",
+                  "AGENTIC_USER_ID": "hired-user", "ORGANIZATION_INTERNAL_DOMAINS": "example.com",
+                  "AGENT_NAME": "teammate",
+                  "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/test"}
+        current = {"status": "active", "digital_worker_type": "m365",
+                   "blueprint": {"client_id": "blueprint"}, "instance_identity": {"principal_id": "principal"}}
+        with patch.dict(publish.os.environ, config, clear=True), \
+                patch.object(publish, "latest_version_number", return_value=1), \
+                patch.object(publish, "foundry_request", return_value=current), \
+                patch.object(publish, "check_meeting_routine_evidence") as routine:
+            publish.check_meeting_deadline()
+            routine.assert_not_called()
+            with patch.dict(publish.os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "invalid"}):
+                with self.assertRaisesRegex(publish.PreflightError, "true / false"):
+                    publish.check_meeting_deadline()
+            current["digital_worker_type"] = "other"
+            with self.assertRaises(publish.PreflightError):
+                publish.check_meeting_deadline()
+            current["digital_worker_type"] = "m365"
+            endpoint = {"agent_endpoint": {"protocol_configuration": {"invocations": {}},
+                                           "authorization_schemes": [{"type": "Entra"}]}}
+            with patch.dict(publish.os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "false"}), \
+                    patch.object(publish, "foundry_request", side_effect=[current, endpoint]), \
+                    patch.object(publish, "authentication"):
+                publish.check_meeting_deadline()
+            routine.assert_called_once()
+        with patch.dict(publish.os.environ, config, clear=True):
+            self.assertEqual(publish.build_version_body()["definition"]["environment_variables"]
+                             ["MEETING_COORDINATION_MANUAL_ONLY"], "true")
+
+    def test_invalid_graph_assistance_setting_is_rejected(self) -> None:
+        for value in ("1", "unexpected"):
+            with self.subTest(value=value), patch.dict(
+                publish.os.environ, {"MEETING_GRAPH_ASSIST_ENABLED": value}, clear=True
+            ):
+                with self.assertRaisesRegex(publish.PreflightError, "MEETING_GRAPH_ASSIST_ENABLED"):
+                    publish.check_meeting_deadline()
+
+    def test_only_a_completed_native_delivery_on_this_agent_is_readiness_evidence(self) -> None:
+        proof = "meeting-wire-check"
+        action = {"type": "invoke_agent_invocations_api", "agent_name": "teammate",
+                  "input": {"type": "schedule_op", "op": "list",
+                            "args": {"owner_id": str(publish.uuid.UUID(int=1, version=4))}}}
+        routine = {"name": proof, "updated_at": 200, "authorization": {"identity": "agent"},
+                   "triggers": {"deadline": {"type": "timer", "at": 380}}, "action": action}
+        run = {"attempt_source": "timer_delivery", "trigger_type": "timer", "trigger_name": "deadline",
+               "scheduled_fire_at": 380, "action_type": action["type"], "phase": "completed"}
+        cases = (
+            (routine, [run], True),
+            (routine, [], False),
+            (routine, [{**run, "phase": "failed", "error_status_code": 400}], False),
+            (routine, [{**run, "attempt_source": "manual_dispatch"}], False),
+            (routine, [run, run], False),
+            ({**routine, "action": {**action, "agent_name": "another-agent"}}, [run], False),
+            ({**routine, "action": {**action, "input": {"type": "schedule_tick"}}}, [run], False),
+            ({**routine, "updated_at": 381}, [run], False),
+        )
+        for definition, runs, allowed in cases:
+            with self.subTest(definition=definition, runs=runs):
+                foundry = Mock()
+                foundry.get.side_effect = [
+                    Mock(status_code=200, json=Mock(return_value=definition)),
+                    Mock(status_code=200, json=Mock(return_value={"data": runs})),
+                ]
+                with patch.dict(publish.os.environ, {"MEETING_ROUTINE_VERIFICATION_NAME": proof}):
+                    if allowed:
+                        publish.check_meeting_routine_evidence(foundry, "https://example.test", "teammate", 150)
+                    else:
+                        with self.assertRaises(publish.PreflightError):
+                            publish.check_meeting_routine_evidence(foundry, "https://example.test", "teammate", 150)
+
+
 class ActivityProtocolVersionTests(unittest.TestCase):
     """The declared version decides which container path the gateway posts to (troubleshooting #93)."""
 
@@ -458,6 +541,27 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         self.preflight.assert_not_called()
         self.evaluation.assert_not_called()
 
+    def test_enable_tenant_access_requires_approved_publish_and_patches_bot_service_tenant(self) -> None:
+        state = {
+            "agent_endpoint": {
+                "publish_approval_status": "approved",
+                "protocols": ["activity", "invocations"],
+                "authorization_schemes": [{"type": "BotServiceRbac"}, {"type": "Entra"}],
+            }
+        }
+
+        def fake_request(method: str, url: str, body: dict | None = None) -> dict:
+            if method == "PATCH":
+                state["agent_endpoint"] = {**state["agent_endpoint"], **(body or {}).get("agent_endpoint", {})}
+            return state
+
+        with patch.object(publish, "foundry_request", side_effect=fake_request) as mocked:
+            self.assertEqual(self.run_main("--enable-tenant-access", "--execute"), 0)
+        patch_calls = [c for c in mocked.call_args_list if c.args[0] == "PATCH"]
+        self.assertEqual(len(patch_calls), 1)
+        schemes = patch_calls[0].args[2]["agent_endpoint"]["authorization_schemes"]
+        self.assertEqual(schemes, [{"type": "BotServiceTenant"}, {"type": "Entra"}])
+
     def test_normal_execution_always_creates_and_publishes_autopilot(self) -> None:
         self.assertEqual(self.run_main("--execute"), 0)
         receipt = json.loads((self.env_path.parent / "autopilot-publication.json").read_text(encoding="utf-8"))
@@ -468,6 +572,17 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         publish.assert_autopilot_version_body(version_call.args[2])
         publish.assert_autopilot_body(publish_call.args[2], self.BLUEPRINT)
         self.assertIn("/microsoft365/publish?", publish_call.args[1])
+
+    def test_legacy_publication_does_not_overwrite_access_boundary(self) -> None:
+        self.request.side_effect = None
+        self.request.return_value = {
+            "agent_endpoint": {"authorization_schemes": [{"type": "AccessBoundary"}]},
+        }
+        for args in ((), ("--container-only", "--confirm-existing-template")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_main("--execute", *args), 1)
+        self.assertEqual(self.writes(), [])
+        self.project_access.assert_not_called()
 
     def test_mail_probe_failure_preserves_old_session(self) -> None:
         stale = {
@@ -556,6 +671,16 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
     def test_check_and_dry_run_never_write(self) -> None:
         self.assertEqual(self.run_main("--check"), 0)
         self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_check_and_publish_refuse_stale_graph_recovery_code(self) -> None:
+        package = self.env_path.parent / "src" / "agent"
+        package.mkdir(parents=True)
+        (package / "host_agent_server.py").touch()
+        (package / "mail_writes.py").write_text("async def send_with_graph():\n    pass\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--check"), 1)
+        self.assertEqual(self.run_main("--execute"), 1)
+        self.preflight.assert_not_called()
         self.assertEqual(self.writes(), [])
 
     def test_check_requires_publish_metadata_before_build(self) -> None:

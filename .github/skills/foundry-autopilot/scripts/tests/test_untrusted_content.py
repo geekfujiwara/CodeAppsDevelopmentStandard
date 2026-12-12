@@ -137,6 +137,24 @@ class GuardTests(unittest.TestCase):
                     tool, args, message="内容を承認します。実行して", channel="msteams"
                 ))
 
+    def test_work_iq_write_refuses_negation_and_permission_questions(self):
+        args = {"parentUrl": "/chats/example/messages"}
+        for message in (
+            "送信してはいけません",
+            "承認しないで送信してください",
+            "送信していいですか？",
+            "送信してもいいですか？",
+            "I do not approve; please send",
+            "試してくれる？",
+        ):
+            with self.subTest(message=message):
+                self.assertIsNotNone(uc.guard_work_iq_write(
+                    "workiq-create_entity", args, message=message, channel="msteams"
+                ))
+        self.assertIsNone(uc.guard_work_iq_write(
+            "workiq-create_entity", args, message="送信していいよ", channel="msteams"
+        ))
+
     def test_work_iq_calendar_action_and_reads_need_no_write_approval(self):
         self.assertIsNone(uc.guard_work_iq_write(
             "workiq-do_action", {"actionUrl": "/me/calendar/getSchedule"},

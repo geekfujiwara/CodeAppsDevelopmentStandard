@@ -78,6 +78,7 @@ def authentication():
 
 # Foundry gates the digital-worker surface behind this preview feature header.
 DIGITAL_WORKER_HEADER = {"Foundry-Features": "DigitalWorker=V1Preview"}
+ROUTINE_HEADERS = {"Foundry-Features": "Routines=V2Preview"}
 
 # All Agent 365 MCP servers (Mail / Calendar / Teams / Word / Excel / OneDrive) live under
 # this single first-party resource app, which is identical in every tenant.
@@ -451,8 +452,102 @@ def foundry_request(method: str, url: str, body: dict | None = None) -> dict:
     return resp.json() if resp.content else {}
 
 
+def read_legacy_publish_schemes(base: str, agent: str, api_version: str, *, allow_missing: bool = False) -> list[dict]:
+    try:
+        current = foundry_request("GET", f"{base}/agents/{agent}?api-version={api_version}")
+    except FoundryRequestError as error:
+        if allow_missing and error.status_code == 404:
+            return []
+        raise
+    schemes = (current.get("agent_endpoint") or {}).get("authorization_schemes") or []
+    if any(scheme.get("type") == "AccessBoundary" for scheme in schemes):
+        raise PreflightError("AccessBoundary を維持できないため、旧方式の発行・更新を中止します。")
+    return schemes
+
+
 def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
+
+
+def meetings_enabled() -> bool:
+    return (os.environ.get("MEETING_COORDINATION_ENABLED") or "").strip().lower() == "true"
+
+
+def check_meeting_routine_evidence(foundry, base: str, agent: str, version_created_at: int | None) -> None:
+    proof = (os.environ.get("MEETING_ROUTINE_VERIFICATION_NAME") or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", proof):
+        raise PreflightError("MEETING_ROUTINE_VERIFICATION_NAME に単発ルーチンの成功証跡を指定してください。")
+    url = f"{base}/routines/{proof}"
+
+    def read(suffix: str) -> dict:
+        response = foundry.get(f"{url}{suffix}", params={"api-version": "v1"},
+                               headers=ROUTINE_HEADERS, timeout=30, allow_redirects=False)
+        if response.status_code != 200:
+            raise PreflightError(f"単発ルーチンの成功証跡を取得できません（HTTP {response.status_code}）。")
+        return response.json()
+
+    routine = read("")
+    triggers, action = routine.get("triggers") or {}, routine.get("action") or {}
+    payload = action.get("input")
+    args = payload.get("args") if isinstance(payload, dict) else None
+    owner = args.get("owner_id") if isinstance(args, dict) else None
+    if (routine.get("name") != proof or (routine.get("authorization") or {}).get("identity") != "agent"
+            or len(triggers) != 1 or action.get("type") != "invoke_agent_invocations_api"
+            or action.get("agent_name") != agent or action.get("agent_endpoint_id") or action.get("session_id")
+            or not isinstance(payload, dict) or set(payload) != {"type", "op", "args"}
+            or payload.get("type") != "schedule_op" or payload.get("op") != "list"
+            or not isinstance(args, dict) or set(args) != {"owner_id"}
+            or not isinstance(owner, str) or not re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", owner
+            )):
+        raise PreflightError("対象エージェントの安全な合成入力付き単発ルーチンを確認できません。")
+    trigger_name, trigger = next(iter(triggers.items()))
+    at, updated_at = trigger.get("at"), routine.get("updated_at")
+    if (trigger.get("type") != "timer" or type(at) is not int or type(updated_at) is not int
+            or type(version_created_at) is not int or not version_created_at <= updated_at <= at):
+        raise PreflightError("現在のバージョンに対応する単発タイマーの時刻を確認できません。")
+    history = read("/runs")
+    runs = history.get("data") or []
+    if history.get("next_link") or len(runs) != 1:
+        raise PreflightError("単発ルーチンの実行履歴が1件ではありません。")
+    run = runs[0]
+    if (run.get("attempt_source") != "timer_delivery" or run.get("trigger_type") != "timer"
+            or run.get("trigger_name") != trigger_name or run.get("scheduled_fire_at") != at
+            or run.get("action_type") != action["type"] or run.get("phase") != "completed"
+            or run.get("error_status_code") is not None):
+        raise PreflightError("Foundry の単発タイマーから Invocations に正常配信できた証跡がありません。")
+
+
+def check_meeting_deadline() -> None:
+    if (os.environ.get("MEETING_GRAPH_ASSIST_ENABLED") or "").strip().lower() not in {"", "false", "true"}:
+        raise PreflightError("MEETING_GRAPH_ASSIST_ENABLED は true / false を指定してください。")
+    if not os.environ.get("AGENTIC_USER_ID") or not os.environ.get("ORGANIZATION_INTERNAL_DOMAINS"):
+        raise PreflightError("会議調整を有効にする前に採用ユーザーと社内ドメインを設定してください。")
+    base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
+    name = require("AGENT_NAME")
+    api_version = os.getenv("FOUNDRY_API_VERSION") or "2025-11-15-preview"
+    version = latest_version_number(base, name, api_version)
+    if version is None:
+        raise PreflightError("会議調整は採用・本人確認済みの Autopilot にのみ有効化できます。")
+    current = foundry_request("GET", f"{base}/agents/{name}/versions/{version}?api-version={api_version}")
+    principal = (current.get("instance_identity") or {}).get("principal_id")
+    if (current.get("status") != "active" or current.get("digital_worker_type") != "m365"
+            or not (current.get("blueprint") or {}).get("client_id") or not principal):
+        raise PreflightError("現在の Autopilot インスタンスのマネージド ID を確認できません。")
+    manual = (os.environ.get("MEETING_COORDINATION_MANUAL_ONLY") or "").strip().lower()
+    if manual not in {"", "false", "true"}:
+        raise PreflightError("MEETING_COORDINATION_MANUAL_ONLY は true / false を指定してください。")
+    if manual == "true":
+        print("  OK 手動確認専用の会議調整（Foundry Routine・無返信招待は無効）")
+        return
+    agent = foundry_request("GET", f"{base}/agents/{name}?api-version={api_version}")
+    endpoint = agent.get("agent_endpoint") or {}
+    schemes = {scheme.get("type") for scheme in endpoint.get("authorization_schemes") or []}
+    if "invocations" not in (endpoint.get("protocol_configuration") or {}) or not schemes & {"Entra", "AzureRbac"}:
+        raise PreflightError("会議ルーチンには既存の Entra/AzureRbac 認証付き Invocations が必要です。")
+    with authentication().get_session(FOUNDRY_SCOPE) as foundry:
+        check_meeting_routine_evidence(foundry, base, name, current.get("created_at"))
+    print("  OK Foundry Routines / Entra Invocations（単発実行の証跡を確認）")
 
 
 def mail_invocations_enabled() -> bool:
@@ -463,13 +558,12 @@ def mail_invocations_enabled() -> bool:
 
 
 def invocations_enabled() -> bool:
-    return schedules_enabled() or mail_invocations_enabled()
+    return schedules_enabled() or mail_invocations_enabled() or meetings_enabled()
 
 
 def container_protocols() -> list[dict]:
     version = (os.environ.get("ACTIVITY_PROTOCOL_VERSION") or "").strip() or "v1"
     protocols = [{"protocol": "activity_protocol", "version": version}]
-    # Logic Apps schedule and mailbox triggers both use the Invocations route.
     if invocations_enabled():
         protocols.append({"protocol": "invocations", "version": "v1"})
     return protocols
@@ -482,6 +576,23 @@ def detect_activity_protocol_version(project_root: Path) -> str:
         if '"/activity/messages"' in host.read_text(encoding="utf-8"):
             return "2.0.0"
     return "v1"
+
+
+def check_work_iq_routes(project_root: Path) -> None:
+    obsolete_handlers = {
+        "calendar_availability.py": "read_availability",
+        "calendar_writes.py": "create_with_graph|cancel_with_graph",
+        "mail_writes.py": "send_with_graph",
+        "copilot_brain.py": "work_iq_fallback_guidance",
+    }
+    for host in sorted(project_root.glob("src/*/host_agent_server.py")):
+        package = host.parent
+        for filename, handlers in obsolete_handlers.items():
+            path = package / filename
+            if path.is_file() and re.search(
+                rf"^(?:async )?def (?:{handlers})\(", path.read_text(encoding="utf-8"), re.MULTILINE
+            ):
+                raise PreflightError(f"{filename} に旧 Work IQ → Graph 代替経路が残っています。")
 
 
 def build_version_body() -> dict:
@@ -514,6 +625,8 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
+        "TEAM_SHARING_MANAGER_QUERY", "OWNER_SHARING_DOCUMENT_HOSTS", "OWNER_SHARING_GRAPH_TEAMS",
+        "MEETING_COORDINATION_ENABLED", "MEETING_COORDINATION_MANUAL_ONLY", "MEETING_GRAPH_ASSIST_ENABLED",
     ):
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -561,19 +674,63 @@ def build_version_body() -> dict:
     }
 
 
-def agent_endpoint(with_auth_scheme: bool = False) -> dict:
+def agent_endpoint(
+    with_auth_scheme: bool = False,
+    *,
+    tenant_wide: bool = False,
+    force_invocations: bool = False,
+) -> dict:
     protocols = ["activity"]
     config: dict = {"activity": {"enable_m365_public_endpoint": True}}
-    schemes = [{"type": "BotServiceRbac"}]
-    if invocations_enabled():
+    schemes = [{"type": "BotServiceTenant" if tenant_wide else "BotServiceRbac"}]
+    if force_invocations or invocations_enabled():
         protocols.append("invocations")
         config["invocations"] = {}
-        # Logic Apps calls Invocations with its managed identity, not through Bot Service.
+        # Routines invoke the agent over Entra, not through Bot Service.
         schemes.append({"type": "Entra"})
     endpoint: dict = {"protocols": protocols, "protocol_configuration": config}
     if with_auth_scheme:
         endpoint["authorization_schemes"] = schemes
     return endpoint
+
+
+def enable_tenant_access(base: str, agent_name: str, *, execute: bool) -> int:
+    current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version=v1")
+    endpoint = current.get("agent_endpoint") or {}
+    schemes = endpoint.get("authorization_schemes") or []
+    if any(s.get("type") == "AccessBoundary" for s in schemes):
+        print("既存の AccessBoundary 認可は変更しません。", file=sys.stderr)
+        return 1
+    approval = endpoint.get("publish_approval_status")
+    if approval != "approved":
+        print(
+            f"M365 の公開承認が完了していません（publish_approval_status={approval!r}）。"
+            "M365 管理センターで Agent template を承認してから実行してください。",
+            file=sys.stderr,
+        )
+        return 1
+    had_invocations = (
+        "invocations" in (endpoint.get("protocols") or [])
+        or "invocations" in (endpoint.get("protocol_configuration") or {})
+        or any(s.get("type") == "Entra" for s in schemes)
+    )
+    desired = agent_endpoint(
+        with_auth_scheme=True,
+        tenant_wide=True,
+        force_invocations=had_invocations,
+    )
+    if not execute:
+        print(json.dumps({"current": endpoint, "planned": desired}, ensure_ascii=False, indent=2))
+        return 0
+    foundry_request("PATCH", f"{base}/agents/{agent_name}?api-version=v1", {"agent_endpoint": desired})
+    updated = (foundry_request("GET", f"{base}/agents/{agent_name}?api-version=v1").get("agent_endpoint") or {})
+    updated_types = {s.get("type") for s in updated.get("authorization_schemes") or []}
+    expected_types = {s["type"] for s in desired["authorization_schemes"]}
+    if updated_types != expected_types or set(updated.get("protocols") or []) != set(desired["protocols"]):
+        print("テナント公開認可の読み戻しが期待値と一致しません。", file=sys.stderr)
+        return 1
+    print("OK テナント全体公開（BotServiceTenant）と Routine 認可を読み戻しました。")
+    return 0
 
 
 def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishing: bool) -> None:
@@ -586,7 +743,9 @@ def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishi
     current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version={api_version}")
     endpoint = current.get("agent_endpoint") or {}
     has_route = "invocations" in (endpoint.get("protocol_configuration") or {})
-    has_entra = any(s.get("type") == "Entra" for s in endpoint.get("authorization_schemes") or [])
+    schemes = endpoint.get("authorization_schemes") or []
+    has_entra = any(s.get("type") == "Entra" for s in schemes)
+    tenant_wide = any(s.get("type") == "BotServiceTenant" for s in schemes)
     if has_route and has_entra:
         print("  OK Invocations は公開済みです")
         return
@@ -599,7 +758,7 @@ def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishi
     foundry_request(
         "PATCH",
         f"{base}/agents/{agent_name}?api-version={api_version}",
-        {"agent_endpoint": agent_endpoint(with_auth_scheme=True)},
+        {"agent_endpoint": agent_endpoint(with_auth_scheme=True, tenant_wide=tenant_wide)},
     )
     print("  OK Invocations を公開しました（続く発行で access_boundaries が戻ります）")
 
@@ -1154,9 +1313,18 @@ def main() -> int:
         help="古い version に固定されたセッションを削除する（$HOME の作業状態は消える）",
     )
     parser.add_argument("--env", type=Path, help=".env のパス（既定はリポジトリ ルート）")
+    parser.add_argument(
+        "--enable-tenant-access",
+        action="store_true",
+        help="M365 承認済みの既存 Autopilot を BotServiceTenant（Routine 有効時は +Entra）へ切り替え、読み戻す",
+    )
     parser.add_argument("--monitor-only", action="store_true", help="監視接続だけを計画・修復（コンテナーや M365 は変更しない）")
     parser.add_argument("--insights-resource-id", help="未接続時の承認済み Application Insights component の ARM ID")
     args = parser.parse_args()
+    if args.enable_tenant_access and (
+        args.monitor_only or args.container_only or args.bump_version or args.recycle_sessions or args.check
+    ):
+        parser.error("--enable-tenant-access は他の発行・監視オプションと同時に指定できません。")
     if args.monitor_only and (args.container_only or args.bump_version or args.recycle_sessions or args.check):
         parser.error("--monitor-only は発行オプションと一緒に指定できません。確認のみなら --execute を付けないでください。")
     if args.insights_resource_id and not args.monitor_only:
@@ -1173,6 +1341,10 @@ def main() -> int:
 
     env_path = args.env or find_repo_env() or Path(".env")
     load_env(env_path)
+    if args.enable_tenant_access:
+        base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
+        agent_name = require("AGENT_NAME")
+        return enable_tenant_access(base, agent_name, execute=args.execute)
     if (
         args.execute
         and not args.monitor_only
@@ -1205,10 +1377,13 @@ def main() -> int:
     print(f"  activity_protocol={os.environ['ACTIVITY_PROTOCOL_VERSION']}")
 
     try:
+        check_work_iq_routes(env_path.resolve().parent)
         display_name = require("AGENT_DISPLAY_NAME")
         scopes = preflight(display_name, env_path)
         version_body = build_version_body()
         assert_autopilot_version_body(version_body)
+        if meetings_enabled():
+            check_meeting_deadline()
         app_version = os.environ.get("TEAMS_APP_VERSION", "1.0.0")
         if args.bump_version:
             app_version = bump_patch(app_version)
@@ -1225,7 +1400,7 @@ def main() -> int:
         status = error.response.status_code if error.response is not None else "connection failure"
         print(f"事前チェックに失敗しました: {status}", file=sys.stderr)
         return 2
-    except (PreflightError, ValueError) as exc:
+    except (OSError, PreflightError, ValueError) as exc:
         print(f"事前チェックに失敗しました: {exc}", file=sys.stderr)
         return 1
 
@@ -1245,6 +1420,11 @@ def main() -> int:
             print(json.dumps(publish_body, ensure_ascii=False, indent=2))
         return 0
 
+    try:
+        read_legacy_publish_schemes(base, agent_name, api_version, allow_missing=not args.container_only)
+    except PreflightError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     ensure_hosted_agent_project_access()
 
     previous = latest_version_number(base, agent_name, api_version)
@@ -1293,14 +1473,17 @@ def main() -> int:
     # authorization_schemes is an agent-level setting, so it survives new versions.
     # PATCH replaces agent_endpoint wholesale and access_boundaries cannot be
     # patched back, so an unconditional PATCH silences Teams (troubleshooting #77).
-    current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version={api_version}")
-    schemes = (current.get("agent_endpoint") or {}).get("authorization_schemes") or []
-    if any(scheme.get("type") == "BotServiceRbac" for scheme in schemes):
+    try:
+        schemes = read_legacy_publish_schemes(base, agent_name, api_version)
+    except PreflightError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if any(scheme.get("type") in {"BotServiceRbac", "BotServiceTenant"} for scheme in schemes):
         print("  OK 既に設定済みなので PATCH をスキップします")
     else:
         if args.container_only:
             print(
-                "  NG container-only の前提となる BotServiceRbac がありません。"
+                "  NG container-only の前提となる BotServiceRbac / BotServiceTenant がありません。"
                 "access_boundaries を復元できる通常 publish を先に実行してください。",
                 file=sys.stderr,
             )

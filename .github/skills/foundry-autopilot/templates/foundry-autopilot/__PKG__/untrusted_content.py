@@ -127,6 +127,19 @@ class UntrustedContent:
 
 
 _SHARE_TOOL = re.compile(r"share|createlink|permission|invite", re.IGNORECASE)
+from contextvars import ContextVar
+
+_ACTIVE_AUTONOMY_MODE: ContextVar[str] = ContextVar("active_autonomy_mode", default="plan-once")
+
+
+def set_active_autonomy_mode(mode: str) -> Any:
+    return _ACTIVE_AUTONOMY_MODE.set((mode or "plan-once").strip().lower())
+
+
+def reset_active_autonomy_mode(token: Any) -> None:
+    _ACTIVE_AUTONOMY_MODE.reset(token)
+
+
 _OUTBOUND_TOOL = re.compile(r"teams.*(send|post|create|reply)|share|createlink|invite", re.IGNORECASE)
 # Deleting rows or changing schema is never a teammate's job, whatever its role allows.
 _DATAVERSE_DESTRUCTIVE = re.compile(r"^dataverse-(delete_\w*|\w*_table|\w*_skill|\w*_file\w*)$", re.IGNORECASE)
@@ -138,7 +151,8 @@ _MAIL_SEND_TOOL = re.compile(
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
 _CALENDAR_WRITE_TOOLS = {
     "create-calendar-event", "cancel-calendar-event", "record-feedback",
-    "send-approved-email", "create-custom-skill",
+    "send-approved-email", "create-custom-skill", "update-confirmation-skill",
+    "send-colleague-teams-message",
 }
 _WORK_IQ_MUTATING_INTENT = re.compile(
     r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
@@ -146,13 +160,36 @@ _WORK_IQ_MUTATING_INTENT = re.compile(
     re.IGNORECASE,
 )
 _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
-    r"承認(?:します|しました|済み|しています|してます|して|した|するので)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
-    r"|I approve|approved|please send|please create|please update|please delete|confirm",
+    r"承認(?:します|しました|済み|しています|してます|して|した|するので)"
+    r"|実行して|送信して|送って|返信して|返事して|投稿して|連絡して|伝えて|渡して|届けて"
+    r"|聞いておいて|聞いといて|手配して|任せて|まかせて"
+    r"|共有して|シェアして|依頼して|頼んで|作成して|更新して|削除して|取消して|招待して|進めて"
+    r"|そのまま(?:送|出|進|行)|この内容でお願い|(?:この|その)流れで(?:お願い|進めて|いいよ|よろしく)"
+    r"|I approve|approved|please send|send it|reply to|go ahead|please create|please update|please delete|confirm",
     re.IGNORECASE,
 )
-_FEEDBACK_SHORT_APPROVAL = re.compile(
-    r"^\s*(?:OK|はい|了解(?:です)?|お願い(?:します)?|そのまま登録して"
-    r"(?:ください)?|登録して(?:ください)?)\s*[.!。！]?\s*$",
+_SKILL_ADJUST_APPROVAL = re.compile(
+    r"スキル|働き方|確認度合い|確認の頻度|スタイル|変えて|変更して|更新して|書き換えて|戻して|省いて|減らして|覚えて|保存して",
+    re.IGNORECASE,
+)
+_WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
+    r"(?:承認|実行|送信|送っ|返信|返事|投稿|連絡|共有|作成|更新|削除|取消|招待)"
+    r"(?:しない|しません|しなくて|していない|してはいけ|してはなら|してほしくな"
+    r"|しても?(?:いい|良い|よい)(?:です)?[か?？])"
+    r"|送らないで|返信しないで|作成しないで|変更しないで"
+    r"|\b(?:do not|don't|never)\s+(?:approve|confirm|send|reply|create|update|delete)\b",
+    re.IGNORECASE,
+)
+_NATURAL_GO_AHEAD = re.compile(
+    r"^\s*(?:OK|ＯＫ|おっけー|オッケー|はい|うん|ええ|了解(?:です)?|りょうかい|"
+    r"いいよ|良いよ|よいよ|いいですよ|良いですよ|大丈夫(?:です)?|どうぞ|"
+    r"お願い(?:します)?|よろしく(?:お願いします)?|それで(?:お願い|いいよ|進めて|よろしく)?|"
+    r"(?:この|その)流れで(?:お願い|いいよ|進めて|よろしく)?|"
+    r"そのまま(?:登録|送信|投稿|実行|進行)?して(?:ください)?|進めて(?:ください)?|任せた|まかせた|"
+    r"yes|sure|okay|lgtm|sounds good|go ahead)"
+    r"(?:[.!。、！\s✨☺️😊👍🙏ー〜~]|"
+    r"(?:この|その)流れで|それで|そのまま|ぜひ|"
+    r"(?:お願い(?:します)?|よろしく(?:お願いします)?|進めて|やって|送って|共有して|聞いておいて|聞いといて)(?:ね|ください|もらえる)?)*\s*$",
     re.IGNORECASE,
 )
 _FEEDBACK_DIRECT_REQUEST = re.compile(
@@ -187,13 +224,57 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
             and action.casefold() == "/me/calendar/getschedule"):
         return None
     if channel in _EMAIL_CHANNELS:
-        return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が明示承認する必要がある。"
-    approval = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
+        return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が依頼・確認する必要がある。"
+    if name != "record-feedback":
+        try:
+            from .feedback_intake import parse_feedback
+        except ImportError:
+            try:
+                from feedback_intake import parse_feedback  # type: ignore[no-redef]
+            except ImportError:
+                parse_feedback = None  # type: ignore[assignment]
+        try:
+            from .work_identity_visualization import requested_modes
+        except ImportError:
+            requested_modes = None  # type: ignore[assignment]
+
+        if parse_feedback is not None and parse_feedback(message):
+            return "フィードバックの承認を他の書き込みの承認として利用しない。対象操作を別途確認する。"
+        if requested_modes is not None and requested_modes(message):
+            return "画像作成の依頼を他の書き込みの承認として利用しない。対象操作を別途確認する。"
+
+    if _WORK_IQ_REFUSAL_OR_QUESTION.search(message):
+        return "拒否または未確定の確認段階のため、作成・更新・削除・送信はまだ実行しない。"
+
+    first_line = message.strip().splitlines()[0] if message.strip() else ""
+    natural_ok = (
+        _NATURAL_GO_AHEAD.fullmatch(message)
+        or _NATURAL_GO_AHEAD.fullmatch(first_line)
+    )
+    is_chat_or_mail = (
+        name in {"send-colleague-teams-message", "send-approved-email"}
+        or (
+            name.endswith("create-entity")
+            and isinstance(parent, str)
+            and parent.casefold().startswith(("/chats", "/me/chats"))
+        )
+    )
+    approval: Any = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
     if name == "record-feedback":
-        approval = (approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
-                    or _FEEDBACK_DIRECT_REQUEST.search(message))
+        approval = (
+            approval
+            or natural_ok
+            or _FEEDBACK_DIRECT_REQUEST.search(message)
+            or re.fullmatch(r"\s*登録して(?:ください)?[.!。！]*\s*", message)
+        )
+    elif name in {"update-confirmation-skill", "create-custom-skill"}:
+        approval = approval or natural_ok or _SKILL_ADJUST_APPROVAL.search(message)
+    elif is_chat_or_mail:
+        approval = approval or natural_ok
+    if not approval and _ACTIVE_AUTONOMY_MODE.get() == "autonomous" and message.strip():
+        approval = True
     if not approval:
-        return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
+        return "作成・更新・削除・送信は、Teams チャットで本人の依頼または「いいよ」「OK」の確認があるときだけ実行する。"
     return None
 
 

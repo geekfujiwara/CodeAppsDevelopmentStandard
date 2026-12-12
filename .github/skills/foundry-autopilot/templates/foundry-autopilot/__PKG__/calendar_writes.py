@@ -1,4 +1,4 @@
-"""Approved calendar writes with a deterministic Work IQ first, Graph fallback path."""
+"""Approved calendar writes using the hired agent's delegated Work IQ."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote, urlencode
 
-import httpx
 import httpx2
 from azure.core.exceptions import ClientAuthenticationError
 from copilot import Tool, define_tool
@@ -17,8 +17,6 @@ from mcp.shared.exceptions import MCPError
 from pydantic import AwareDatetime, BaseModel, Field
 
 from .calendar_availability import WORK_IQ_ENDPOINT, WORK_IQ_SCOPE
-from .reactions import GRAPH_BASE
-from .teams_notice import AgentChatError, verify_private_agent_chat
 
 logger = logging.getLogger(__name__)
 CREATE_TOOL = "create_calendar_event"
@@ -120,124 +118,72 @@ async def work_iq_payload(
                 identity = await session.call_tool("fetch", {"entityUrls": ["/me?$select=id"]})
                 identity_payload = identity.structured_content or {}
                 rows = identity_payload.get("results") if isinstance(identity_payload, dict) else None
-                if (
-                    identity.is_error
-                    or not isinstance(rows, list)
-                    or len(rows) != 1
-                    or rows[0].get("statusCode") != 200
-                    or (rows[0].get("data") or {}).get("id") != agent
-                ):
-                    raise CalendarWriteBlocked(
-                        "workiq-agent-identity", "Work IQ did not verify the hired agent identity."
-                    )
-                result = await session.call_tool(tool, arguments)
-                payload = result.structured_content
-                if result.is_error or not isinstance(payload, dict):
-                    raise CalendarWriteBlocked(
-                        "workiq-policy-denied", "Work IQ did not authorize the approved calendar write."
-                    )
-                status = payload.get("statusCode")
-                if isinstance(status, int) and status >= 400:
-                    if status in {401, 403}:
-                        code = f"workiq-http-{status}"
-                    else:
-                        code = "workiq-invalid-result"
-                    raise CalendarWriteBlocked(code, "Work IQ did not complete the approved calendar write.")
-                return payload
-
-
-async def create_with_graph(
-    client: httpx.AsyncClient, token: str, chat_id: str, owner: str, agent: str,
-    params: CreateEventParams, address: str,
-) -> dict[str, Any]:
-    await verify_private_agent_chat(client, token, chat_id, owner, agent)
-    start, end = event_dates(params.start, params.end)
-    response = await client.post(
-        f"{GRAPH_BASE}/me/events",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "subject": params.subject,
-            "start": start,
-            "end": end,
-            "attendees": [{"emailAddress": {"address": address}, "type": "required"}],
-            "isOnlineMeeting": True,
-            "onlineMeetingProvider": "teamsForBusiness",
-        },
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if (
-        payload.get("subject") != params.subject
-        or not same_graph_time((payload.get("start") or {}).get("dateTime"), params.start)
-        or not same_graph_time((payload.get("end") or {}).get("dateTime"), params.end)
-    ):
-        raise ValueError("Microsoft Graph returned a different calendar event.")
+                verified = (
+                    not identity.is_error and isinstance(rows, list) and len(rows) == 1
+                    and isinstance(rows[0], dict) and rows[0].get("statusCode") == 200
+                    and isinstance(rows[0].get("data"), dict) and rows[0]["data"].get("id") == agent
+                )
+                result = await session.call_tool(tool, arguments) if verified else None
+    if result is None:
+        raise CalendarWriteBlocked("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+    payload = result.structured_content
+    status = payload.get("statusCode") if isinstance(payload, dict) else None
+    if type(status) is int and status >= 400:
+        raise CalendarWriteBlocked(f"workiq-http-{status}", "Work IQ reported a downstream failure.")
+    if result.is_error:
+        denied = any(
+            getattr(item, "text", "").strip().casefold() in {
+                "path is not in the policy allowlist.", "access denied by workiq policy.",
+            }
+            for item in result.content
+        )
+        raise CalendarWriteBlocked(
+            "workiq-policy-denied" if denied else "workiq-tool-error",
+            "Work IQ rejected the operation or returned an unverified outcome.",
+        )
+    if not isinstance(payload, dict):
+        raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ returned no structured result.")
     return payload
 
 
 async def work_iq_find_event(token: str, agent: str, subject: str) -> str:
     escaped = subject.replace("'", "''")
+    query = urlencode({"$filter": f"subject eq '{escaped}'", "$select": "id,subject,isOrganizer"})
     payload = await work_iq_payload(
-        token, agent, "fetch",
-        {"entityUrls": [f"/me/events?$filter=subject eq '{escaped}'&$select=id,subject"]},
+        token, agent, "fetch", {"entityUrls": [f"/me/events?{query}"]},
     )
     rows = payload.get("results")
-    if not isinstance(rows, list) or len(rows) != 1 or rows[0].get("statusCode") != 200:
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+            or rows[0].get("statusCode") != 200):
         raise CalendarWriteBlocked("workiq-event-unresolved", "Work IQ did not resolve one exact event.")
-    events = (rows[0].get("data") or {}).get("value")
-    matches = [item for item in events if item.get("subject") == subject] if isinstance(events, list) else []
-    if len(matches) != 1 or not isinstance(matches[0].get("id"), str):
+    data = rows[0].get("data")
+    events = data.get("value") if isinstance(data, dict) and not data.get("@odata.nextLink") else None
+    if not isinstance(events, list) or not all(isinstance(item, dict) for item in events):
         raise CalendarWriteBlocked("workiq-event-unresolved", "Work IQ did not resolve one exact event.")
-    return matches[0]["id"]
+    matches = [item for item in events if item.get("subject") == subject]
+    event_id = matches[0].get("id") if len(matches) == 1 else None
+    if (not isinstance(event_id, str) or not event_id.strip() or event_id in {".", ".."}
+            or matches[0].get("isOrganizer") is not True):
+        raise CalendarWriteBlocked("workiq-event-unresolved", "Work IQ did not resolve one event organized by the agent.")
+    return event_id
 
 
-async def cancel_with_graph(
-    client: httpx.AsyncClient, token: str, chat_id: str, owner: str, agent: str,
-    organizer_address: str, subject: str,
-) -> None:
-    await verify_private_agent_chat(client, token, chat_id, owner, agent)
-    response = await client.get(
-        f"{GRAPH_BASE}/me/events",
-        headers={"Authorization": f"Bearer {token}"},
-        params={"$filter": f"subject eq '{subject.replace(chr(39), chr(39) * 2)}'",
-                "$select": "id,subject,organizer"},
-    )
-    response.raise_for_status()
-    events = [item for item in response.json().get("value", []) if item.get("subject") == subject]
-    if len(events) != 1:
-        raise ValueError("Microsoft Graph did not resolve one exact event to cancel.")
-    organizer = ((events[0].get("organizer") or {}).get("emailAddress") or {}).get("address", "")
-    if organizer.casefold() != organizer_address.casefold():
-        raise ValueError("The exact subject resolves to an event organized by another user.")
-    response = await client.delete(
-        f"{GRAPH_BASE}/me/events/{events[0]['id']}",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    response.raise_for_status()
-    if response.status_code not in {202, 204}:
-        raise ValueError("Microsoft Graph did not cancel the exact event.")
-
-
-def fallback_code(error: BaseException) -> str:
+def calendar_error_code(error: BaseException) -> str:
     if isinstance(error, BaseExceptionGroup):
-        if error.subgroup((KeyboardInterrupt, SystemExit)):
+        if error.subgroup(lambda item: not isinstance(
+            item, (BaseExceptionGroup, ClientAuthenticationError, MCPError, httpx2.HTTPError,
+                   TimeoutError, ValueError)
+        )):
             raise error
-        codes = [fallback_code(item) for item in error.exceptions]
-        return next((code for code in codes if definite_work_iq_rejection(code)), "workiq-transport")
+        codes = [calendar_error_code(item) for item in error.exceptions]
+        return next((code for code in codes if code != "workiq-transport"), "workiq-transport")
     if isinstance(error, ClientAuthenticationError):
         return "workiq-consent"
     if isinstance(error, CalendarWriteBlocked):
         return error.code
-    if isinstance(error, (httpx2.HTTPError, MCPError)):
+    if isinstance(error, (httpx2.HTTPError, MCPError, TimeoutError)):
         return "workiq-transport"
     return "workiq-invalid-result"
-
-
-def definite_work_iq_rejection(code: str) -> bool:
-    return code in {
-        "workiq-consent", "workiq-policy-denied", "workiq-http-401",
-        "workiq-http-403", "workiq-event-unresolved",
-    }
 
 
 def build_calendar_write_tools(
@@ -259,20 +205,28 @@ def build_calendar_write_tools(
         return []
     domains = {item.strip().lower() for item in internal_domains.split(",") if item.strip()}
 
-    def evidence(operation: str, route: str, outcome: str, reason: str = "") -> None:
+    def evidence(operation: str, outcome: str) -> None:
         marker = (_CREATE_MARKER if operation == "create" else _CANCEL_MARKER).search(question)
         if marker and version.isdecimal():
-            suffix = f" fallbackReason={reason}" if reason else ""
             logger.info(
-                "Calendar write evidence: %s version=%s operation=%s route=%s%s outcome=%s",
-                marker.group(0), version, operation, route, suffix, outcome,
+                "Calendar write evidence: %s version=%s operation=%s route=workiq outcome=%s",
+                marker.group(0), version, operation, outcome,
             )
+
+    def blocked(operation: str, error: BaseException) -> ToolResult:
+        code = calendar_error_code(error)
+        logger.warning("Calendar %s blocked: %s", operation, code)
+        evidence(operation, code)
+        return ToolResult(
+            text_result_for_llm=f"Work IQ did not verify calendar {operation} ({code}). Do not retry or switch routes.",
+            result_type="failure",
+            error=code,
+        )
 
     async def create(params: CreateEventParams, _invocation) -> str | ToolResult:
         try:
             address = calendar_address(params.attendee, owner_address, agent_address, domains)
-            event_dates(params.start, params.end)
-            start, end = graph_utc(params.start), graph_utc(params.end)
+            start, end = event_dates(params.start, params.end)
             body = {
                 "subject": params.subject,
                 "start": start,
@@ -284,40 +238,22 @@ def build_calendar_write_tools(
             token = await graph_token(WORK_IQ_SCOPE)
             if not token:
                 raise CalendarWriteBlocked("workiq-consent", "No delegated Work IQ token is available.")
-            await work_iq_payload(token, agent, "create_entity", {
+            result = await work_iq_payload(token, agent, "create_entity", {
                 "parentUrl": "/me/events", "jsonBody": json.dumps(body, ensure_ascii=False),
             })
-        except (
-            ClientAuthenticationError, MCPError, httpx2.HTTPError, CalendarWriteBlocked,
-            ValueError, BaseExceptionGroup,
-        ) as error:
-            code = fallback_code(error)
-            if not definite_work_iq_rejection(code):
-                evidence("create", "workiq", "blocked", code)
-                return ToolResult(
-                    text_result_for_llm="The Work IQ calendar write could not be verified; no fallback was attempted.",
-                    result_type="failure",
-                    error=code,
-                )
-            try:
-                graph = await graph_token("https://graph.microsoft.com/.default")
-                if not graph:
-                    raise AgentChatError("no-agent-token", "No delegated Graph token is available.")
-                async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-                    await create_with_graph(client, graph, chat_id, owner, agent, params, address)
-            except (AgentChatError, httpx.HTTPError, ValueError) as graph_error:
-                evidence("create", "graph-fallback", "blocked", code)
-                return ToolResult(
-                    text_result_for_llm="Neither the approved Work IQ route nor its Graph fallback created the event.",
-                    result_type="failure",
-                    error=graph_error.code if isinstance(graph_error, AgentChatError) else "graph-create-failed",
-                )
-            evidence("create", "graph-fallback", "verified", code)
-            return (
-                f"Created and invited the attendee to {params.subject}; "
-                f"starts {params.start.isoformat()} and ends {params.end.isoformat()}."
-            )
-        evidence("create", "workiq", "verified")
+            event = result.get("data")
+            actual_start = event.get("start") if isinstance(event, dict) else None
+            actual_end = event.get("end") if isinstance(event, dict) else None
+            if (result.get("statusCode") != 201 or not isinstance(event, dict)
+                    or not isinstance(event.get("id"), str) or not event["id"].strip()
+                    or event.get("subject") != params.subject
+                    or not isinstance(actual_start, dict) or not same_graph_time(actual_start.get("dateTime"), params.start)
+                    or not isinstance(actual_end, dict) or not same_graph_time(actual_end.get("dateTime"), params.end)):
+                raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ did not confirm the created event.")
+        except (ClientAuthenticationError, MCPError, httpx2.HTTPError, TimeoutError,
+                ValueError, BaseExceptionGroup) as error:
+            return blocked("create", error)
+        evidence("create", "verified")
         return f"Created {params.subject} with the approved attendee using Work IQ."
 
     async def cancel(params: CancelEventParams, _invocation) -> str | ToolResult:
@@ -326,48 +262,23 @@ def build_calendar_write_tools(
             if not token:
                 raise CalendarWriteBlocked("workiq-consent", "No delegated Work IQ token is available.")
             event_id = await work_iq_find_event(token, agent, params.subject)
-            await work_iq_payload(
-                token, agent, "delete_entity", {"entityUrl": f"/me/events/{event_id}"}
+            result = await work_iq_payload(
+                token, agent, "delete_entity", {"entityUrl": f"/me/events/{quote(event_id, safe='')}"}
             )
-        except (
-            ClientAuthenticationError, MCPError, httpx2.HTTPError, CalendarWriteBlocked,
-            ValueError, BaseExceptionGroup,
-        ) as error:
-            code = fallback_code(error)
-            if not definite_work_iq_rejection(code):
-                evidence("cancel", "workiq", "blocked", code)
-                return ToolResult(
-                    text_result_for_llm="The Work IQ cancellation could not be verified; no fallback was attempted.",
-                    result_type="failure",
-                    error=code,
-                )
-            try:
-                graph = await graph_token("https://graph.microsoft.com/.default")
-                if not graph:
-                    raise AgentChatError("no-agent-token", "No delegated Graph token is available.")
-                async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-                    await cancel_with_graph(
-                        client, graph, chat_id, owner, agent, agent_address, params.subject
-                    )
-            except (AgentChatError, httpx.HTTPError, ValueError) as graph_error:
-                evidence("cancel", "graph-fallback", "blocked", code)
-                return ToolResult(
-                    text_result_for_llm="Neither the approved Work IQ route nor its Graph fallback cancelled the event.",
-                    result_type="failure",
-                    error=graph_error.code if isinstance(graph_error, AgentChatError) else "graph-cancel-failed",
-                )
-            evidence("cancel", "graph-fallback", "verified", code)
-            return f"Cancelled the exact event {params.subject}."
-        evidence("cancel", "workiq", "verified")
+            if result.get("statusCode") != 204:
+                raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ did not confirm the cancellation.")
+        except (ClientAuthenticationError, MCPError, httpx2.HTTPError, TimeoutError,
+                ValueError, BaseExceptionGroup) as error:
+            return blocked("cancel", error)
+        evidence("cancel", "verified")
         return f"Cancelled {params.subject} using Work IQ."
 
     return [
         define_tool(
             CREATE_TOOL,
             description=(
-                "Create one approved meeting for the current verified requester. The tool first attempts Work IQ "
-                "create_entity and, only on a definite consent or M365 policy denial, uses the hired agent's Graph "
-                "calendar as a same-turn fallback. Use attendee=requester for the current person."
+                "Create one approved meeting through the hired agent's Work IQ access. "
+                "If Work IQ fails, stop and report the failure. Use attendee=requester for the current person."
             ),
             handler=create,
             params_type=CreateEventParams,
@@ -375,9 +286,8 @@ def build_calendar_write_tools(
         define_tool(
             CANCEL_TOOL,
             description=(
-                "Cancel one explicitly approved event by exact subject. The tool first attempts Work IQ fetch and "
-                "delete_entity and, only on a definite consent or M365 policy denial, uses the hired agent's Graph "
-                "calendar as a same-turn fallback."
+                "Cancel one explicitly approved event by exact subject through Work IQ. "
+                "Only events organized by the hired agent can be cancelled. If Work IQ fails, stop and report it."
             ),
             handler=cancel,
             params_type=CancelEventParams,

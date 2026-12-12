@@ -390,9 +390,9 @@ Teams 実行主体が使う媒体別 MCP、Work IQ の書き込みの成功を�
 空き状況など、利用者本人ではなく採用済み agent user の権限でよい場面は、Foundry の caller-context に依存しない。
 `setup_autopilot_instance.py` が `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` を
 agent user のみ（`consentType=Principal`）へ同意し、ToolingManifest の直接 Work IQ MCP に全13 tools を公開する。
-Teams 実行では予定の `fetch /me` + `do_action /me/calendar/getSchedule` を最初に使い、
-ツール同意・M365 ポリシー・管理センターの Block で使えない場合だけ Graph の空き状況フォールバックを使う。
-通常の初回 E2E は両経路のどちらを使ったかを Hub と Application Insights へ残す。
+Teams 実行では予定の `fetch /me` + `do_action /me/calendar/getSchedule` を使う。
+ツール同意・M365 ポリシー・管理センターの Block などで使えない場合は未確認として止め、Graph へ切り替えない。
+初回 E2E は Hub と Application Insights の Work IQ 実行証跡を、検証者の独立した Graph 読み取りと照合する。
 
 管理操作の最小ロールは **AI Administrator**。読み取りは AI Reader（または Global Reader）、
 Global Administrator は広い代替である。M365 管理センターの **Agents → Tools → Work IQ MCP**

@@ -446,8 +446,11 @@ scaffold 単体を呼んだ場合も、第1段階の Python ランナー・回�
 | `skill_sync.py` | 同梱スキルを評価ハブの `<prefix>_skill` へ同期（→ [cowork-skills.md](cowork-skills.md)） |
 | `test_worker.py` | 評価ハブのキューから回帰テストを実行（→ [regression-tests.md](regression-tests.md)） |
 | `image_tools.py` | 画像生成（B17）。生成した画像を会話へ直接投稿する（→ [image-generation.md](image-generation.md)） |
-| `file_delivery.py` | `deliver_file` ツール（B14）。成果物を自分の OneDrive に保存し、組織内リンクを返す。特定の人への共有は同じテナントのドメインだけ |
+| `file_delivery.py` | `deliver_file` ツール（B14）。成果物を自分の OneDrive に保存し、組織内または指定ユーザー限定リンクを返す |
+| `attachment_tools.py` | 添付読み取り（`read_attached_file`: `.md`/`.svg`/Office 等）と同僚への Teams 送信・添付受け渡し（`send_colleague_teams_message`: 既存 1対1 再利用＋`scope="users"` 限定リンク） |
+| `owner_sharing.py` / `team_access.py` | 直属チーム判定と、チーム外利用者からの持ち主承認付き資料共有（Invocations 共有 State Store 連携） |
 | `incoming_files.py` | 添付の受け取り（B16）。貼り付け画像とクリップのファイルを Graph で取得（→ troubleshooting.md #84） |
+| `outbound_formatting.py` | Teams 向け Markdown 正規化と、依頼者が参加していない 1対1 チャット URL の自動除去 |
 | `untrusted_content.py` | ツール結果のフェンスと実害操作のガード（→ [prompt-injection.md](prompt-injection.md)） |
 
 `hosting: "foundry-autopilot"` は **`runtime` を `copilot-sdk` に固定する**。

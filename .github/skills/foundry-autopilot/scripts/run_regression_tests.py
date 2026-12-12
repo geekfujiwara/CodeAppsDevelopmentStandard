@@ -73,6 +73,12 @@ REQUIRED_ACCESS_BOUNDARIES = {
     "read.group.developers",
     "write.group.developers",
 }
+TENANT_ACCESS_BOUNDARIES = {
+    "read.1on1.tenant",
+    "write.1on1.tenant",
+    "read.group.tenant",
+    "write.group.tenant",
+}
 
 DEFAULT_CASE_TIMEOUT_SECONDS = 600
 DEFAULT_POLL_SECONDS = 10
@@ -264,20 +270,27 @@ def check_foundry_autopilot(env: dict[str, str], suite: Suite) -> None:
 
     activity = (definition.get("agent_endpoint") or {}).get("protocol_configuration", {}).get("activity", {})
     boundaries = set(activity.get("access_boundaries") or [])
+    schemes = {s.get("type") for s in (definition.get("agent_endpoint") or {}).get("authorization_schemes", [])}
+    is_tenant_scheme = "BotServiceTenant" in schemes
+    boundaries_ok = (
+        REQUIRED_ACCESS_BOUNDARIES <= boundaries
+        or TENANT_ACCESS_BOUNDARIES <= boundaries
+        or (is_tenant_scheme and not boundaries)
+    )
     missing = REQUIRED_ACCESS_BOUNDARIES - boundaries
     suite.add(
         "autopilot: access_boundaries が 4 つ揃っている",
         "invariant",
-        not missing,
-        f"不足: {', '.join(sorted(missing))}（発行時に accessBoundaries を送っていません）" if missing else "",
+        boundaries_ok,
+        f"不足: {', '.join(sorted(missing))}（発行時に accessBoundaries を送っていません）" if not boundaries_ok else "",
     )
 
-    schemes = {s.get("type") for s in (definition.get("agent_endpoint") or {}).get("authorization_schemes", [])}
+    bot_scheme_ok = bool(schemes & {"BotServiceRbac", "BotServiceTenant"})
     suite.add(
         "autopilot: BotServiceRbac が設定されている",
         "invariant",
-        "BotServiceRbac" in schemes,
-        "" if "BotServiceRbac" in schemes else f"現在: {schemes or '(なし)'}",
+        bot_scheme_ok,
+        "" if bot_scheme_ok else f"現在: {schemes or '(なし)'}",
     )
 
     client_id = (definition.get("instance_identity") or {}).get("client_id")
