@@ -94,6 +94,7 @@ KPI / バブル / 傾向が不要なら SPEC に `N/A` と理由を記録し、s
 | [異常系・トラブルシュート](references/troubleshooting.md) | 実際に踏んだ失敗と恒久対策 |
 | [結果の見せ方（Render UI のグラフ・表・HTML レポート）](references/visual-output.md) | 提案するスキル・数字を扱うスキルの出力の標準。差し込む共通ルール [display-rules.md](references/display-rules.md)・ひな形 [report-template.html](references/report-template.html) |
 | [Dataverse master 保守パターン](references/master-maintenance-pattern.md) | account / email alias / product / validation / human supportをmetadata契約・承認表・write read-backで保守する |
+| [業務スキルパッケージのライフサイクル](references/skill-package-lifecycle.md) | skill-only ZIP、個人install、enabled / connected / executedを5状態で検証する |
 
 ## パッケージ構成（業務 Skills。remote connector はフォールバックのみ）
 
@@ -158,6 +159,7 @@ OAuth 作成・クライアント登録・接続診断・専用クライアン�
 | [scripts/build_cowork_publish_payloads.py](scripts/build_cowork_publish_payloads.py) | `stageCustomApp()` の結果から新規公開（finalize / allow / deploy）または更新（UPDATEAPP）の plan payload を生成（Step 8 / 10） |
 | [scripts/manage_oauth_registration_api.py](scripts/manage_oauth_registration_api.py) | Developer Portal OAuth registration の CRUD（Step 5）。plan → hash 承認 → CLI から送信 → 読み戻し → `.env` に生の ID。重複は事前に止める。`--transport browser` で統合ブラウザ用の plan だけを出す |
 | [scripts/install_agent_package_personal.py](scripts/install_agent_package_personal.py) | 作成者が自分だけにインストール／アンインストールする（Step 8 の前の個人テスト）。ZIP の事前検証 → plan → hash 承認 → launchInfo で照合 |
+| [scripts/build_skill_package.py](scripts/build_skill_package.py) | 標準接続向け skill-only ZIP を汎用にビルド。`folder`、frontmatter、include、connector 0、secret・placeholderを検証 |
 | [scripts/rehearse_plugin.py](scripts/rehearse_plugin.py) | 公開前リハーサル。プラグインの SKILL.md と tools 定義を、実際の Dataverse MCP と Azure OpenAI で通しで動かし、会話とツール呼び出しを記録する（専用クライアントの `setup-client` / ツール名の差の `tools` / 依頼から登録までの `run`。既定は書き込みを送らない）（Step 7 の後） |
 | [scripts/get_developer_account.py](scripts/get_developer_account.py) | プラグインの作成者（`developer.name` / `metadata.author`）にする開発中のサインイン アカウントを Graph `/me` で取得。`--write-env` で `COWORK_DEVELOPER_NAME` を書き、`--check-manifest` で manifest と照合（Step 2 / 6） |
 | [../admin/scripts/manage_m365_portal_api.py](../admin/scripts/manage_m365_portal_api.py) | Agent Registry の Finalize / Allow / Install / Update / Permission plan を検証（Step 8 / 10） |
@@ -546,6 +548,16 @@ Save すると **OAuth client registration ID** が発行される。これを *
 標準経路のためにダミーの registration ID・テナント ID を設定して使わない。
 以下の OAuth 注入・カスタムクライアントのリハーサルはフォールバック時だけ適用する。
 
+```powershell
+python .github/skills/cowork/scripts/build_skill_package.py `
+  --plugin-root <plugin-root> --output dist/<package>.zip
+```
+
+`agentSkills[].folder` ごとに ZIP 内の実 `SKILL.md` と frontmatter `name` を照合し、
+`agentConnectors` 0 件、manifest root、未展開 include、`.env`、未解決 placeholder を止める。
+パッケージ状態の完了は「ビルド済み」にせず、次 Step の install / enabled / connected /
+executed まで [lifecycle](references/skill-package-lifecycle.md)で分けて記録する。
+
 **manifest.json をルートに**置いて圧縮する（フォルダごと圧縮しない）。`mcpToolDescription` を書いた場合だけ、そのツール説明 JSON も含める。
 **`.env` から `COWORK_OAUTH_REGISTRATION_ID` を読み `__COWORK_OAUTH_REGISTRATION_ID__` に注入**してから zip 化する
 （手作業で referenceId を manifest に直接埋めない＝取り違え・コミット事故を防ぐ）。
@@ -597,6 +609,8 @@ JSON などの文字列が壊れていないか（[troubleshooting #38〜#45](re
 > ```powershell
 > python .github/skills/cowork/scripts/install_agent_package_personal.py install --package <zip>
 > # 承認後、同じ引数に --expected-hash <APPROVED_HASH> --apply。外すときは uninstall --title-id <titleId>
+> # 5状態の証跡: packaged / installed / enabled / connected / executed
+> # --evidence-out spec/evidence/cowork-install.json で launchInfo を残す
 > ```
 
 **private API を正常系にする**（UI ウィザードと同じ request を、ログイン済み VS Code 統合ブラウザの同一 session から送る）。

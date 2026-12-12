@@ -2,6 +2,41 @@
 
 正常系は [../SKILL.md](../SKILL.md) を参照。ここでは実際に遭遇したエラーと対処を記録する。
 
+## skill-only ZIP の manifest が `folder` を使っているのに install validation が `id` を探す
+
+**症状**: `agentSkills` に `{ "folder": "./skills/<name>" }` があり ZIP 内にも
+`skills/<name>/SKILL.md` があるのに、personal install の事前検査が「スキルフォルダがない」
+と誤判定する。または単にいずれかの `skills/` を見つけて全エントリを合格扱いする。
+
+**対処**: 各 `agentSkills[].folder` を正規化し、その path の実 `SKILL.md` を検査する。
+folder 名と frontmatter `name`、含まれる skill 数も一致させる。`id` は fallback にせず、
+manifest 契約に沿った `folder` を必須にする。
+`install_agent_package_personal.py` の `read_package()` がこの検査を正常系でも毎回実行する。
+
+## Installed と表示されるが Cowork にスキルを使えない
+
+ZIP upload、personal install、launchInfo の成功を、Cowork の enabled / connected / executed
+に置き換えない。Customize → Plugins で対象パッケージがオンか、標準 Dataverse / Fabric IQ
+plugin が本人で接続済みかを確認し、新しい task でスキルの trigger を使う。
+書き込みを含む場合は承認前 write 0、承認後 1 件、version / before / after / audit の
+exact read-back を保存する。[skill package lifecycle](skill-package-lifecycle.md)で5状態を記録する。
+
+## 個人インストールの browser authentication が state mismatch / timeout
+
+Title API の OAuth redirect が old tab や browser request と混在すると
+`state mismatch`、`Request denied`、300 秒 timeout になる。
+同じ ZIP を再ビルド・再生成せず、最初の package SHA / PLAN_HASH を保持したまま、
+キャッシュ優先で1回だけ再認証する。続けて失敗した場合は、ログイン済み Cowork の
+Add → Upload → Only you を使い、作成された title ID と version を read-back する。
+UI upload で古い版と新しい版が両方残った場合は、古い title を無効化して二重選択を防ぐ。
+
+## 個人インストールの `launchInfo` は package contents の正本ではない
+
+`launchInfo` は name / version / developer / blockStatus / skill / connector 数を返すが、
+ZIP 内の参照ファイル、未展開 include、secret、folder mismtach を完全に検証するものではない。
+install 前に `build_skill_package.py` と `install_agent_package_personal.py read_package` の両方で
+ZIP を検査し、install 後は launchInfo と package metadata の対応を別途確認する。
+
 ## InvalidAgentSkill: unexpected frontmatter fields
 
 Cowork 配布用 `SKILL.md` のトップレベルで許可されるのは `name`、`description`、
