@@ -53,3 +53,6 @@ read-back、手動疎通、旧trigger停止、新Routine有効化、定刻のcom
 
 公式契約: [Foundry Routines](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/use-routines)、
 [chat messagesの順序とページング](https://learn.microsoft.com/en-us/graph/api/chat-list-messages?view=graph-rest-1.0)。
+
+非開発者の会話、直属メンバーの照会、チーム外への共有の違いは
+[会話認可と業務データ共有](interaction-and-sharing.md) を参照。

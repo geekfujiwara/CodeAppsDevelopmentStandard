@@ -452,6 +452,19 @@ def foundry_request(method: str, url: str, body: dict | None = None) -> dict:
     return resp.json() if resp.content else {}
 
 
+def read_legacy_publish_schemes(base: str, agent: str, api_version: str, *, allow_missing: bool = False) -> list[dict]:
+    try:
+        current = foundry_request("GET", f"{base}/agents/{agent}?api-version={api_version}")
+    except FoundryRequestError as error:
+        if allow_missing and error.status_code == 404:
+            return []
+        raise
+    schemes = (current.get("agent_endpoint") or {}).get("authorization_schemes") or []
+    if any(scheme.get("type") == "AccessBoundary" for scheme in schemes):
+        raise PreflightError("AccessBoundary を維持できないため、旧方式の発行・更新を中止します。")
+    return schemes
+
+
 def schedules_enabled() -> bool:
     return (os.environ.get("SCHEDULE_ENABLED") or "").strip().lower() == "true"
 
@@ -1347,6 +1360,11 @@ def main() -> int:
             print(json.dumps(publish_body, ensure_ascii=False, indent=2))
         return 0
 
+    try:
+        read_legacy_publish_schemes(base, agent_name, api_version, allow_missing=not args.container_only)
+    except PreflightError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     ensure_hosted_agent_project_access()
 
     previous = latest_version_number(base, agent_name, api_version)
@@ -1395,8 +1413,11 @@ def main() -> int:
     # authorization_schemes is an agent-level setting, so it survives new versions.
     # PATCH replaces agent_endpoint wholesale and access_boundaries cannot be
     # patched back, so an unconditional PATCH silences Teams (troubleshooting #77).
-    current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version={api_version}")
-    schemes = (current.get("agent_endpoint") or {}).get("authorization_schemes") or []
+    try:
+        schemes = read_legacy_publish_schemes(base, agent_name, api_version)
+    except PreflightError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     if any(scheme.get("type") == "BotServiceRbac" for scheme in schemes):
         print("  OK 既に設定済みなので PATCH をスキップします")
     else:

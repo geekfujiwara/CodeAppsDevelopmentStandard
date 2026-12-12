@@ -5,6 +5,8 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import httpx
@@ -26,12 +28,50 @@ sys.modules[PACKAGE.__name__] = PACKAGE
 tasks = importlib.import_module(f"{PACKAGE.__name__}.durable_tasks")
 schedules = importlib.import_module(f"{PACKAGE.__name__}.schedules")
 recovery = importlib.import_module(f"{PACKAGE.__name__}.task_recovery")
+directory = importlib.import_module(f"{PACKAGE.__name__}.work_iq_tools")
 
 OWNER, OTHER = str(UUID(int=1)), str(UUID(int=2))
 NOW = datetime(2026, 12, 14, 0, tzinfo=timezone.utc)
 
 
 class DurableOverlayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_generated_roster_uses_agent_graph_for_unsupported_not_denied_work_iq(self):
+        agent = str(UUID(int=3))
+        activity = SimpleNamespace(type="message", channel_id="msteams", id="msg", text="list direct reports",
+                                   from_property=SimpleNamespace(aad_object_id=OWNER),
+                                   conversation=SimpleNamespace(id="chat"))
+        manager = {"id": OWNER, "displayName": "Example Manager", "accountEnabled": True, "userType": "Member"}
+        member = {**manager, "id": OTHER, "displayName": "Example Report"}
+        work_iq = AsyncMock(side_effect=directory.WorkIQFailure("reports-workiq-unsupported", "unsupported"))
+        graph = AsyncMock(side_effect=[[manager], [member]])
+        token = AsyncMock(side_effect=lambda scope: "agent-graph" if scope == directory.GRAPH_SCOPE else "agent-workiq")
+        with (
+            patch.object(directory, "define_tool", side_effect=lambda name, **kwargs: kwargs["handler"]),
+            patch.object(directory, "verify_private_agent_chat", new_callable=AsyncMock),
+            patch.object(directory, "search_internal_people", work_iq),
+            patch.object(directory, "graph_directory_pages", graph),
+        ):
+            handler, = directory.build_work_iq_tools(context=SimpleNamespace(activity=activity), owner=OWNER,
+                                                      agent=agent, graph_token=token)
+            params = directory.PeopleSearchParams(query=manager["displayName"], direct_reports=True)
+            result = await handler(params, None)
+            self.assertIn(member["displayName"], result)
+            work_iq.assert_awaited_once_with("agent-workiq", agent, manager["displayName"], 25, direct_reports=True)
+            self.assertEqual(graph.await_args.args[1], "agent-graph")
+            self.assertTrue(graph.await_args.args[2].startswith(f"/users/{OWNER}/directReports?"))
+            graph.reset_mock()
+            work_iq.side_effect = directory.WorkIQFailure("reports-workiq-failed", "denied")
+            self.assertEqual((await handler(params, None)).error, "reports-workiq-failed")
+            graph.assert_not_awaited()
+
+    async def test_generated_roster_rejects_untrusted_next_page(self):
+        def respond(request):
+            return httpx.Response(200, json={"value": [], "@odata.nextLink": "https://other.example/next"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with self.assertRaisesRegex(directory.WorkIQFailure, "safe, complete page"):
+                await directory.graph_directory_pages(client, "agent-graph", f"/users/{OWNER}/directReports")
+
     async def test_recovery_reads_later_pages_with_equivalent_graph_encoding(self):
         agent, tenant = str(UUID(int=3)), str(UUID(int=4))
         params = recovery.RestoreRequest(

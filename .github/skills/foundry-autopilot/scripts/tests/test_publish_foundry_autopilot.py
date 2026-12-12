@@ -552,6 +552,17 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         publish.assert_autopilot_body(publish_call.args[2], self.BLUEPRINT)
         self.assertIn("/microsoft365/publish?", publish_call.args[1])
 
+    def test_legacy_publication_does_not_overwrite_access_boundary(self) -> None:
+        self.request.side_effect = None
+        self.request.return_value = {
+            "agent_endpoint": {"authorization_schemes": [{"type": "AccessBoundary"}]},
+        }
+        for args in ((), ("--container-only", "--confirm-existing-template")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_main("--execute", *args), 1)
+        self.assertEqual(self.writes(), [])
+        self.project_access.assert_not_called()
+
     def test_mail_probe_failure_preserves_old_session(self) -> None:
         stale = {
             "agent_session_id": publish.MAIL_PRODUCTION_SESSION,
