@@ -1,9 +1,8 @@
 """Hand a file the teammate produced to people, through its own OneDrive (feature block B14).
 
 Files land under the agent's identity, so the normal auditing and retention rules apply and the
-owner can revoke access. The link is always organisation-scoped: an anonymous link cannot be taken
-back once it has been pasted somewhere. Sharing with named people is limited to the agent's own
-tenant domain, and the prompt requires the requester's consent before the tool is called.
+owner can revoke access. Interactive delivery uses a requester-specific link. Adding other
+recipients is disabled until source-owner approval can be verified in code.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from urllib.parse import quote
 
 import httpx
 from copilot import Tool, define_tool
+from copilot.tools import ToolResult
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -37,8 +37,7 @@ class DeliverFileParams(BaseModel):
     share_with: list[str] = Field(
         default_factory=list,
         description=(
-            "Email addresses to give read access. Leave empty unless the requester has just "
-            "agreed to who receives it; the organisation link is enough to hand it over."
+            "Additional recipients are currently unsupported because their approval cannot be verified."
         ),
     )
 
@@ -59,10 +58,6 @@ def resolve_deliverable(path: str) -> Path | None:
     if not any(candidate == root or root in candidate.parents for root in _allowed_roots()):
         return None
     return candidate
-
-
-def domain_of(address: str) -> str:
-    return address.rsplit("@", 1)[-1].strip().lower() if "@" in address else ""
 
 
 async def save_file(client: httpx.AsyncClient, headers: dict[str, str], target: str,
@@ -173,7 +168,13 @@ async def grant_users_read(client: httpx.AsyncClient, headers: dict[str, str], i
 
 
 def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> Tool:
-    async def handler(params: DeliverFileParams, _invocation: Any) -> str:
+    async def handler(params: DeliverFileParams, _invocation: Any) -> str | ToolResult:
+        if params.share_with:
+            return ToolResult(
+                text_result_for_llm="Additional recipients cannot be granted access until source-owner approval is verified. No file was uploaded or shared.",
+                result_type="failure",
+                error="recipient-approval-unavailable",
+            )
         source = resolve_deliverable(params.path)
         if source is None:
             return "That path is not a file you created in this session. Save the file first, then call this tool with its path."
@@ -193,43 +194,11 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
                 client, headers, target, data, requester=requester
             )
 
-            shared: list[str] = []
-            refused: list[str] = []
-            if params.share_with:
-                me = await client.get(f"{GRAPH_BASE}/me?$select=mail,userPrincipalName", headers=headers)
-                own = me.json() if me.status_code < 400 else {}
-                home = domain_of(own.get("mail") or own.get("userPrincipalName") or "")
-                for address in params.share_with:
-                    # L4: a mail or document can ask for a copy to go outside; only people here get one.
-                    (shared if home and domain_of(address) == home else refused).append(address)
-                if shared:
-                    invite = await client.post(
-                        f"{GRAPH_BASE}/me/drive/items/{item['id']}/invite",
-                        headers={**headers, "Content-Type": "application/json"},
-                        json={
-                            "recipients": [{"email": a} for a in shared],
-                            "roles": ["read"],
-                            "requireSignIn": True,
-                            "sendInvitation": False,
-                        },
-                    )
-                    if invite.status_code >= 400:
-                        logger.warning("Invite failed: %s %s", invite.status_code, invite.text[:300])
-                        refused += shared
-                        shared = []
-
-        logger.info("Delivered %s (%d bytes, shared=%d, refused=%d)", item.get("name"), len(data), len(shared), len(refused))
+        logger.info("Delivered %s (%d bytes)", item.get("name"), len(data))
         lines = [
             f"Saved as {item.get('name')} in the teammate's OneDrive ({folder}).",
-            f"Organisation link (anyone signed in to this organisation can view): {url}",
+            f"{'Requester-only' if requester else 'Organisation'} view link: {url}",
         ]
-        if shared:
-            lines.append("Read access was also given to: " + ", ".join(shared))
-        if refused:
-            lines.append(
-                "Not shared with (outside this organisation or rejected): " + ", ".join(refused)
-                + ". Tell the user these people did not get access."
-            )
         lines.append("Give the user the link as a Markdown link with the file name. Do not show internal paths.")
         return "\n".join(lines)
 
@@ -237,8 +206,8 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
         TOOL_NAME,
         description=(
             "Save a file you created (document, slide deck, spreadsheet, CSV, image) to your own "
-            "OneDrive and get an organisation-only view link to give to the user. Use this "
-            "whenever the user should receive a file you made."
+            "OneDrive and get a view link for the requester or the organisation. "
+            "Additional recipients cannot be granted access by this tool."
         ),
         handler=handler,
         params_type=DeliverFileParams,

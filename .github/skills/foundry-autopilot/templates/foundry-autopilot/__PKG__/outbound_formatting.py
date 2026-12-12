@@ -1,10 +1,13 @@
-"""Normalize Teams bold markers without changing protected Markdown source."""
+"""Format Teams replies and outbound chat bodies."""
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from bisect import bisect_right
+from html import escape
+from typing import Any
 
 from markdown_it import MarkdownIt
 
@@ -16,6 +19,122 @@ _URL = re.compile(
     re.IGNORECASE,
 )
 _MARKDOWN = MarkdownIt("commonmark")
+_CHAT_MESSAGES = re.compile(r"/(?:me/)?chats/[^/?#]+/messages", re.IGNORECASE)
+_TEAMS_DEEP_LINK_MD = re.compile(
+    r"\[([^\[\]\r\n]+)\]\(\s*(https://teams\.microsoft\.com/l/(?:message|chat)/([^/?#\s)]+)[^\s)]*)\s*\)",
+    re.IGNORECASE,
+)
+_TEAMS_DEEP_LINK_RAW = re.compile(
+    r"https://teams\.microsoft\.com/l/(?:message|chat)/([^/?#\s<>\"')]+)[^\s<>\"')]*",
+    re.IGNORECASE,
+)
+_ONE_ON_ONE_CHAT = re.compile(
+    r"^19:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@unq\.gbl\.spaces$",
+    re.IGNORECASE,
+)
+
+
+def _requester_can_access_chat(
+    encoded_chat_id: str,
+    *,
+    requester_id: str = "",
+    current_chat_id: str = "",
+    accessible_chat_ids: set[str] | None = None,
+) -> bool:
+    from urllib.parse import unquote
+
+    conv_id = unquote(encoded_chat_id).strip()
+    allowed = {c.casefold() for c in (accessible_chat_ids or set()) if c}
+    if current_chat_id:
+        allowed.add(current_chat_id.casefold())
+    if conv_id.casefold() in allowed:
+        return True
+    match = _ONE_ON_ONE_CHAT.fullmatch(conv_id)
+    if match:
+        if not requester_id:
+            return False
+        return requester_id.casefold() in {match.group(1).casefold(), match.group(2).casefold()}
+    # Group or channel chat: allow only when explicitly confirmed accessible to the requester
+    return False
+
+
+def strip_inaccessible_teams_links(
+    text: str,
+    *,
+    requester_id: str = "",
+    current_chat_id: str = "",
+    accessible_chat_ids: set[str] | None = None,
+) -> str:
+    """Remove Teams chat/message URLs when the requester is not a participant in that chat."""
+    if "teams.microsoft.com/l/" not in text.casefold():
+        return text
+
+    def _replace_md(match: re.Match[str]) -> str:
+        label, _url, conv_part = match.group(1), match.group(2), match.group(3)
+        if _requester_can_access_chat(
+            conv_part,
+            requester_id=requester_id,
+            current_chat_id=current_chat_id,
+            accessible_chat_ids=accessible_chat_ids,
+        ):
+            return match.group(0)
+        return label
+
+    cleaned = _TEAMS_DEEP_LINK_MD.sub(_replace_md, text)
+
+    def _replace_raw(match: re.Match[str]) -> str:
+        if _requester_can_access_chat(
+            match.group(1),
+            requester_id=requester_id,
+            current_chat_id=current_chat_id,
+            accessible_chat_ids=accessible_chat_ids,
+        ):
+            return match.group(0)
+        return ""
+
+    return _TEAMS_DEEP_LINK_RAW.sub(_replace_raw, cleaned)
+
+
+def teams_text_body(text: str) -> dict[str, str]:
+    if "\n" not in text and "\r" not in text:
+        return {"contentType": "text", "content": text}
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return {"contentType": "html", "content": "<br>".join(escape(line) for line in lines)}
+
+
+def format_work_iq_chat_post(tool_name: str, args: Any) -> dict[str, Any] | None:
+    name = re.sub(r"[-_]+", "_", tool_name.casefold()).removeprefix("mcp_")
+    if name != "workiq_create_entity" or not isinstance(args, dict):
+        return None
+    path = args.get("parentUrl")
+    if not isinstance(path, str) or not _CHAT_MESSAGES.fullmatch(path):
+        return None
+    raw = args.get("jsonBody")
+    if isinstance(raw, str):
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise ValueError("Teams 投稿の jsonBody が有効な JSON ではありません。") from error
+    elif isinstance(raw, dict):
+        payload = raw
+    else:
+        raise ValueError("Teams 投稿の jsonBody は JSON オブジェクトまたは JSON 文字列で指定してください。")
+    body = payload.get("body") if isinstance(payload, dict) else None
+    if not isinstance(body, dict) or not isinstance(body.get("content"), str):
+        raise ValueError("Teams 投稿の body.content は文字列で指定してください。")
+    content_type = body.get("contentType")
+    if not isinstance(content_type, str) or content_type.casefold() not in {"text", "html"}:
+        raise ValueError("Teams 投稿の body.contentType は text または html で指定してください。")
+    formatted = teams_text_body(body["content"]) if content_type.casefold() == "text" else None
+    if formatted and formatted["contentType"] == "html":
+        payload = {**payload, "body": {**body, **formatted}}
+    elif isinstance(raw, str):
+        return None
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Teams 投稿の jsonBody を JSON 文字列に変換できません。") from error
+    return {**args, "jsonBody": encoded}
 
 
 def _needs_separator(character: str) -> bool:

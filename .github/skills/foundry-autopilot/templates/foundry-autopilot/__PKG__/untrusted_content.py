@@ -138,7 +138,7 @@ _MAIL_SEND_TOOL = re.compile(
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
 _CALENDAR_WRITE_TOOLS = {
     "create-calendar-event", "cancel-calendar-event", "record-feedback",
-    "send-approved-email", "create-custom-skill",
+    "send-approved-email", "create-custom-skill", "send-colleague-teams-message",
 }
 _WORK_IQ_MUTATING_INTENT = re.compile(
     r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
@@ -146,20 +146,26 @@ _WORK_IQ_MUTATING_INTENT = re.compile(
     re.IGNORECASE,
 )
 _WORK_IQ_EXPLICIT_APPROVAL = re.compile(
-    r"承認(?:します|しました|済み|しています|してます|して|した|するので)|実行して|送信して|投稿して|共有して|作成して|更新して|削除して|取消して"
-    r"|I approve|approved|please send|please create|please update|please delete|confirm",
+    r"承認(?:します|しました|済み|しています|してます|して|した|するので)"
+    r"|実行して|送信して|送って|返信して|返事して|投稿して|連絡して|伝えて|渡して|届けて"
+    r"|共有して|シェアして|依頼して|頼んで|相談して|作成して|更新して|削除して|取消して|招待して|進めて"
+    r"|そのまま(?:送|出|進|行)|この内容でお願い"
+    r"|I approve|approved|please send|send it|reply to|go ahead|please create|please update|please delete|confirm",
     re.IGNORECASE,
 )
 _WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
-    r"(?:承認|実行|送信|投稿|共有|作成|更新|削除|取消|招待)"
+    r"(?:承認|実行|送信|送っ|返信|返事|投稿|連絡|共有|作成|更新|削除|取消|招待)"
     r"(?:しない|しません|しなくて|していない|してはいけ|してはなら|してほしくな"
     r"|しても?(?:いい|良い|よい)(?:です)?[か?？])"
-    r"|\b(?:do not|don't|never)\s+(?:approve|confirm|send|create|update|delete)\b",
+    r"|送らないで|返信しないで"
+    r"|\b(?:do not|don't|never)\s+(?:approve|confirm|send|reply|create|update|delete)\b",
     re.IGNORECASE,
 )
 _FEEDBACK_SHORT_APPROVAL = re.compile(
-    r"^\s*(?:OK|はい|了解(?:です)?|お願い(?:します)?|そのまま登録して"
-    r"(?:ください)?|登録して(?:ください)?)\s*[.!。！]?\s*$",
+    r"^\s*(?:OK|ＯＫ|はい|うん|ええ|了解(?:です)?|りょうかい|いいよ|いいですよ|大丈夫(?:です)?|"
+    r"お願い(?:します)?|よろしく(?:お願いします)?|それでお願い(?:します)?|それでいいよ|"
+    r"そのまま(?:登録|送信|投稿)?して(?:ください)?|登録して(?:ください)?|"
+    r"yes|sure|okay|lgtm)(?:\s*[.!。！✨👍🙏]*)\s*$",
     re.IGNORECASE,
 )
 _FEEDBACK_DIRECT_REQUEST = re.compile(
@@ -195,10 +201,43 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
         return None
     if channel in _EMAIL_CHANNELS:
         return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が明示承認する必要がある。"
+    if name != "record-feedback":
+        try:
+            from .feedback_intake import parse_feedback
+        except ImportError:
+            try:
+                from feedback_intake import parse_feedback  # type: ignore[no-redef]
+            except ImportError:
+                parse_feedback = None  # type: ignore[assignment]
+        try:
+            from .work_identity_visualization import requested_modes
+        except ImportError:
+            requested_modes = None  # type: ignore[assignment]
+
+        if parse_feedback is not None and parse_feedback(message):
+            return "フィードバックの承認を他の書き込みの承認として利用しない。対象操作を別途確認する。"
+        if requested_modes is not None and requested_modes(message):
+            return "画像作成の依頼を他の書き込みの承認として利用しない。対象操作を別途確認する。"
+    is_teams_chat_or_mail = (
+        name in {"send-colleague-teams-message", "send-approved-email"}
+        or (
+            name.endswith("create-entity")
+            and isinstance(parent, str)
+            and parent.casefold().startswith(("/chats", "/me/chats"))
+        )
+    )
     approval = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
     if name == "record-feedback":
         approval = (approval or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
                     or _FEEDBACK_DIRECT_REQUEST.search(message))
+    elif is_teams_chat_or_mail:
+        # Strip trailing Acceptance marker line if present when checking short confirmations like "Ok"
+        first_line = message.strip().splitlines()[0] if message.strip() else ""
+        approval = (
+            approval
+            or _FEEDBACK_SHORT_APPROVAL.fullmatch(message)
+            or _FEEDBACK_SHORT_APPROVAL.fullmatch(first_line)
+        )
     if not approval or _WORK_IQ_REFUSAL_OR_QUESTION.search(message):
         return "Work IQ の作成・更新・削除・送信は、Teams で本人が明示承認した後だけ実行する。"
     return None

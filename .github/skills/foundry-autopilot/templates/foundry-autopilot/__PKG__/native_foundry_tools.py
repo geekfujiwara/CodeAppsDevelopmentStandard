@@ -412,7 +412,8 @@ def build_native_tools(
                 # The sharing URL is an opaque credential; don't let the model reconstruct it.
                 await on_document(item["name"], url)
                 return "Saved in OneDrive and posted in this chat. Acknowledge the delivery without repeating the link."
-            return f"Saved in OneDrive. Return this organization-only link: [{params.filename}]({url})"
+            scope_label = "requester-only" if requester else "organization-only"
+            return f"Saved in OneDrive. Return this {scope_label} link: [{params.filename}]({url})"
         except (httpx.HTTPError, ValueError) as error:
             return failed("HTML creation", error)
 
@@ -560,7 +561,7 @@ def build_native_tools(
         ))
         tools.append(define_tool(
             "create_html_document", description="Create a static HTML report in the managed code interpreter and deliver the "
-            "real file through an organization-only OneDrive link. Provide the full brief and verified citations.",
+            "real file through a requester-scoped or organization OneDrive link. Provide the full brief and verified citations.",
             handler=document, params_type=HtmlDocumentParams, skip_permission=True,
         ))
         if assets is not None:

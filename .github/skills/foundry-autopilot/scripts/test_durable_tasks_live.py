@@ -55,9 +55,9 @@ def main() -> int:
         report["steps"].append({"step": suffix, "tool": tool, **runtime})
         return record
 
-    goal = "合成テストの未完了ゴール: 次の水曜日に確認する候補をまとめる"
+    goal = "次の水曜日に確認する候補をまとめる"
     try:
-        turn("task-intake", f"これは永続依頼預かりの合成テストです。「{goal}」を台帳に預かって。"
+        turn("task-intake", f"これは永続依頼預かりの合成テストです。未完了ゴール「{goal}」を台帳に預かって。"
              "今は実行しないで、他の人への連絡・予定作成もしないで。受付結果とタスクIDを返して。",
              "accept_entrusted_task")
         turn("task-topic", "テスト中の話題変更です。今日は短い前向きな一言をひとつだけ。新しいタスク登録は不要です。")

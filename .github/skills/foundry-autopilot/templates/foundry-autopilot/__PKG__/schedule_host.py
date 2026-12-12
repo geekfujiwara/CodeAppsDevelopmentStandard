@@ -23,10 +23,10 @@ from aiohttp.web import Application, Request, Response, json_response
 from microsoft_agents.activity import Activity, ChannelAccount
 
 from .meeting_state import RUN_EVENT as MEETING_EVENT, WAKE_TYPE as MEETING_WAKE
-from . import durable_tasks
+from . import durable_tasks, owner_sharing
 from .schedules import (
-    OP_TYPE, RUN_EVENT, TICK_TYPE, handle_op, post_run_event, run_due, scheduled_message,
-    stop_own_session,
+    OP_TYPE, RUN_EVENT, StateStoreRows, TICK_TYPE, handle_op, post_run_event, run_due,
+    scheduled_message, stop_own_session,
 )
 from .mail_invocations import (
     CAPABILITY_TYPE,
@@ -154,7 +154,10 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             logger.warning("Rejected Foundry Invocations payload error=invalid_json")
             return json_response({"error": "invalid JSON invocation"}, status=400)
         received_body = body
-        supported_types = (TICK_TYPE, OP_TYPE, MEETING_WAKE, durable_tasks.OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES)
+        supported_types = (
+            TICK_TYPE, OP_TYPE, MEETING_WAKE, durable_tasks.OP_TYPE,
+            owner_sharing.OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES,
+        )
         body = _normalize_invocation_body(body, supported_types)
         kind = body.get("type") if isinstance(body, dict) else None
         if kind not in supported_types:
@@ -166,6 +169,18 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         agent = host.agent_instance
         if agent is None:
             return json_response({"error": "agent is not initialized"}, status=409)
+        if kind == owner_sharing.OP_TYPE:
+            if getattr(agent, "_credential", None) is None:
+                return json_response({"error": "agent is not initialized"}, status=409)
+            rows = StateStoreRows(agent._credential, name=owner_sharing.STORE, ttl=7 * 86400)
+            try:
+                result, status = await owner_sharing.handle_op(rows, body)
+            finally:
+                await rows.close()
+            if running["release"] is not None:
+                running["release"].cancel()
+            running["release"] = asyncio.create_task(release_later())
+            return json_response(result, status=status)
         if kind == durable_tasks.OP_TYPE:
             ledger = getattr(agent, "task_ledger", None)
             if ledger is None:
@@ -272,7 +287,8 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             message = "預かっている依頼の進捗と、次に必要な回答・進め方を元の依頼者へ伝えてください。"
             activity.text = message
             reply = await agent.process_user_message(
-                message, host.agent_app.auth, host.auth_handler_name, context, entrusted_task=task,
+                message, host.agent_app.auth, host.auth_handler_name, context,
+                entrusted_task=task, redeemed_routine=True,
             )
             await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
             await client.call("delivered", owner_id=task["owner_id"], task_id=task["id"])
@@ -300,7 +316,9 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         activity.text = message
         activity.local_timezone = schedule["timezone"]
         logger.info("Running schedule %s", schedule["id"])
-        reply = await agent.process_user_message(message, host.agent_app.auth, host.auth_handler_name, context)
+        reply = await agent.process_user_message(
+            message, host.agent_app.auth, host.auth_handler_name, context, redeemed_routine=True,
+        )
         await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
 
     handler_config = {"auth_handlers": [host.auth_handler_name]} if host.auth_handler_name else {}

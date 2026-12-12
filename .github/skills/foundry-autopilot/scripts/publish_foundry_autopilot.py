@@ -625,6 +625,7 @@ def build_version_body() -> dict:
         "REACTIONS_ENABLED",
         "EXTERNAL_EMAIL_ENABLED", "IMAGE_GENERATION_ENABLED", "ORGANIZATION_INTERNAL_DOMAINS",
         "AGENTIC_USER_ID", "TEAMMATE_WELCOME_MESSAGE", "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
+        "TEAM_SHARING_MANAGER_QUERY", "OWNER_SHARING_DOCUMENT_HOSTS", "OWNER_SHARING_GRAPH_TEAMS",
         "MEETING_COORDINATION_ENABLED", "MEETING_COORDINATION_MANUAL_ONLY", "MEETING_GRAPH_ASSIST_ENABLED",
     ):
         value = (os.environ.get(name) or "").strip()
@@ -673,19 +674,63 @@ def build_version_body() -> dict:
     }
 
 
-def agent_endpoint(with_auth_scheme: bool = False) -> dict:
+def agent_endpoint(
+    with_auth_scheme: bool = False,
+    *,
+    tenant_wide: bool = False,
+    force_invocations: bool = False,
+) -> dict:
     protocols = ["activity"]
     config: dict = {"activity": {"enable_m365_public_endpoint": True}}
-    schemes = [{"type": "BotServiceRbac"}]
-    if invocations_enabled():
+    schemes = [{"type": "BotServiceTenant" if tenant_wide else "BotServiceRbac"}]
+    if force_invocations or invocations_enabled():
         protocols.append("invocations")
         config["invocations"] = {}
-        # Logic Apps calls Invocations with its managed identity, not through Bot Service.
+        # Routines invoke the agent over Entra, not through Bot Service.
         schemes.append({"type": "Entra"})
     endpoint: dict = {"protocols": protocols, "protocol_configuration": config}
     if with_auth_scheme:
         endpoint["authorization_schemes"] = schemes
     return endpoint
+
+
+def enable_tenant_access(base: str, agent_name: str, *, execute: bool) -> int:
+    current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version=v1")
+    endpoint = current.get("agent_endpoint") or {}
+    schemes = endpoint.get("authorization_schemes") or []
+    if any(s.get("type") == "AccessBoundary" for s in schemes):
+        print("既存の AccessBoundary 認可は変更しません。", file=sys.stderr)
+        return 1
+    approval = endpoint.get("publish_approval_status")
+    if approval != "approved":
+        print(
+            f"M365 の公開承認が完了していません（publish_approval_status={approval!r}）。"
+            "M365 管理センターで Agent template を承認してから実行してください。",
+            file=sys.stderr,
+        )
+        return 1
+    had_invocations = (
+        "invocations" in (endpoint.get("protocols") or [])
+        or "invocations" in (endpoint.get("protocol_configuration") or {})
+        or any(s.get("type") == "Entra" for s in schemes)
+    )
+    desired = agent_endpoint(
+        with_auth_scheme=True,
+        tenant_wide=True,
+        force_invocations=had_invocations,
+    )
+    if not execute:
+        print(json.dumps({"current": endpoint, "planned": desired}, ensure_ascii=False, indent=2))
+        return 0
+    foundry_request("PATCH", f"{base}/agents/{agent_name}?api-version=v1", {"agent_endpoint": desired})
+    updated = (foundry_request("GET", f"{base}/agents/{agent_name}?api-version=v1").get("agent_endpoint") or {})
+    updated_types = {s.get("type") for s in updated.get("authorization_schemes") or []}
+    expected_types = {s["type"] for s in desired["authorization_schemes"]}
+    if updated_types != expected_types or set(updated.get("protocols") or []) != set(desired["protocols"]):
+        print("テナント公開認可の読み戻しが期待値と一致しません。", file=sys.stderr)
+        return 1
+    print("OK テナント全体公開（BotServiceTenant）と Routine 認可を読み戻しました。")
+    return 0
 
 
 def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishing: bool) -> None:
@@ -698,7 +743,9 @@ def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishi
     current = foundry_request("GET", f"{base}/agents/{agent_name}?api-version={api_version}")
     endpoint = current.get("agent_endpoint") or {}
     has_route = "invocations" in (endpoint.get("protocol_configuration") or {})
-    has_entra = any(s.get("type") == "Entra" for s in endpoint.get("authorization_schemes") or [])
+    schemes = endpoint.get("authorization_schemes") or []
+    has_entra = any(s.get("type") == "Entra" for s in schemes)
+    tenant_wide = any(s.get("type") == "BotServiceTenant" for s in schemes)
     if has_route and has_entra:
         print("  OK Invocations は公開済みです")
         return
@@ -711,7 +758,7 @@ def ensure_invocations(base: str, agent_name: str, api_version: str, *, publishi
     foundry_request(
         "PATCH",
         f"{base}/agents/{agent_name}?api-version={api_version}",
-        {"agent_endpoint": agent_endpoint(with_auth_scheme=True)},
+        {"agent_endpoint": agent_endpoint(with_auth_scheme=True, tenant_wide=tenant_wide)},
     )
     print("  OK Invocations を公開しました（続く発行で access_boundaries が戻ります）")
 
@@ -1266,9 +1313,18 @@ def main() -> int:
         help="古い version に固定されたセッションを削除する（$HOME の作業状態は消える）",
     )
     parser.add_argument("--env", type=Path, help=".env のパス（既定はリポジトリ ルート）")
+    parser.add_argument(
+        "--enable-tenant-access",
+        action="store_true",
+        help="M365 承認済みの既存 Autopilot を BotServiceTenant（Routine 有効時は +Entra）へ切り替え、読み戻す",
+    )
     parser.add_argument("--monitor-only", action="store_true", help="監視接続だけを計画・修復（コンテナーや M365 は変更しない）")
     parser.add_argument("--insights-resource-id", help="未接続時の承認済み Application Insights component の ARM ID")
     args = parser.parse_args()
+    if args.enable_tenant_access and (
+        args.monitor_only or args.container_only or args.bump_version or args.recycle_sessions or args.check
+    ):
+        parser.error("--enable-tenant-access は他の発行・監視オプションと同時に指定できません。")
     if args.monitor_only and (args.container_only or args.bump_version or args.recycle_sessions or args.check):
         parser.error("--monitor-only は発行オプションと一緒に指定できません。確認のみなら --execute を付けないでください。")
     if args.insights_resource_id and not args.monitor_only:
@@ -1285,6 +1341,10 @@ def main() -> int:
 
     env_path = args.env or find_repo_env() or Path(".env")
     load_env(env_path)
+    if args.enable_tenant_access:
+        base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")
+        agent_name = require("AGENT_NAME")
+        return enable_tenant_access(base, agent_name, execute=args.execute)
     if (
         args.execute
         and not args.monitor_only
@@ -1418,12 +1478,12 @@ def main() -> int:
     except PreflightError as error:
         print(str(error), file=sys.stderr)
         return 1
-    if any(scheme.get("type") == "BotServiceRbac" for scheme in schemes):
+    if any(scheme.get("type") in {"BotServiceRbac", "BotServiceTenant"} for scheme in schemes):
         print("  OK 既に設定済みなので PATCH をスキップします")
     else:
         if args.container_only:
             print(
-                "  NG container-only の前提となる BotServiceRbac がありません。"
+                "  NG container-only の前提となる BotServiceRbac / BotServiceTenant がありません。"
                 "access_boundaries を復元できる通常 publish を先に実行してください。",
                 file=sys.stderr,
             )

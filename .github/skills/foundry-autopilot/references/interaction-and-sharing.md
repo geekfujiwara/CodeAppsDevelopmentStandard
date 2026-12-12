@@ -12,12 +12,12 @@ Microsoft の [Autopilot TypeSpec](https://github.com/Azure/azure-rest-api-specs
 
 [採用できる人](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/autopilot-lifecycle)、採用済みインスタンスに話しかけられる人、業務データを受け取れる人は別々に設定する。社内のチーム外協力者も、会話させるにはインスタンスの会話許可対象に含める。職制だけで許可リストへ自動連動するとは仮定しない。
 
-`AccessBoundary` は同一エンドポイントの唯一のスキーム。旧 publish の `accessBoundaries` や一般 Agent の `BotServiceTenant` と同一ではない。[Routine の呼び出しは `AzureRbac` / `Entra` が必要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-endpoint-authorization#routine-authorization)。既存インスタンスの設定を削除したり、利用者へ開発権限を付与したりして代用しない。別エンドポイント案も、採用済み ID と Teams 経路、元の状態ストア、Routine の本人実行・元会話返却を保持できる正式な手順を検証するまで有効にしない。
+`AccessBoundary` は同一エンドポイントの唯一のスキームであり、`Entra` スキームを必要とする Foundry Routine（`/invocations`）とは同一エンドポイントで併用できない。一方で、M365 管理センターで Agent template を承認（`publish_approval_status == "approved"`）した後に `publish_foundry_autopilot.py --enable-tenant-access --execute` で `authorization_schemes` を `[{"type": "BotServiceTenant"}, {"type": "Entra"}]` へ更新すると、採用済み ID と Routine の定期・単発起動を維持したまま `.developers` 境界を外して同一テナントの利用者と Teams 1対1 会話できる（本番実機検証済み）。
 
-## チーム外共有の受け入れ仕様（未実装）
+## チーム外共有と会話分離の実装（検証済）
 
-- 会話に応じることと、第三者の業務情報を読み込んで回答することを分ける。判定はサーバー側で認証済みテナントと Entra object ID を使い、表示名・モデルの申告・前回の名簿だけを信頼しない。
-- 直属メンバー同士では、チーム共有可と確認でき、受領者の元データ権限や組織ポリシーに適合する情報を、都度承認なしで共有できる。所属はデータの閲覧・再配布権限を上書きしない。
-- チーム外の同一テナント協力者には、雑談・公開情報・本人に返せる内容で会話できる。他者の社内情報は、所有者または共有を許可できる原依頼者に、文書やメッセージの版、宛先、範囲を示して確認する。承認のない段階では本文・要約・リンク・添付・機微なメタデータを返さない。
-- 承認は認証済みの承認者、出典・版、受領者、共有範囲、有効期限に結び付ける。承認後も利用規程・ラベル・アクセス権を再検証し、拒否・失効・権限不明は共有しない。モデルには未認可の本文を渡さず、Teams の返信だけでなくメール、ファイル、定期配信、検索・台帳の出力も同じ境界で扱う。
-- 実機受入は同じ採用済みインスタンスと実行版で、直属メンバーへの共有可、チーム外との会話可、承認前の漏洩なし、承認後の限定共有、別人・別資料・変更版への承認流用不可、会話許可外の拒否、異動時の共有停止、Routine 継続を個別に照合する。
+- 会話に応じることと、業務データ・ツール・履歴にアクセスすることをサーバー側（`teammate_agent.py`・`team_access.py`・`owner_sharing.py`）で分離する。判定は Graph で照合した認証済みテナント ID と Entra object ID を使い、表示名やモデルの自己申告を信頼しない。
+- オーナーおよび `TEAM_SHARING_MANAGER_QUERY` で直属と確認できたメンバーは通常のチーム業務機能を利用できる。直属と確認できない同一テナント利用者は、業務プロンプト・ツール・添付・履歴を持たない単発モデル呼び出し（`_general_conversation`、アカウントオリジン `AsyncOpenAI`）で会話に応じる。
+- チーム外利用者からの社内ファイル共有依頼は `owner_sharing.py` が処理する。承認前は一切の本文・要約・リンクを返さず、Work IQ / Graph で特定した実所有者の Teams 1対1 チャットへ承認依頼を送る。所有者が特定ユーザー権限を付与して `共有承認 <id>` を返した後にのみ、`cTag` と所有者を再照合して依頼者へ正規リンクを届ける（[詳細](document-sharing.md)）。
+- 社内同僚への Teams 連絡（`send_colleague_teams_message`）では既存の 1対1 チャットを優先再利用してウェルカム挨拶の重複を防ぎ、依頼者が参加していない 1対1 チャットの URL は `strip_inaccessible_teams_links` で応答から自動除去する。添付ファイル（`.md`・`.svg`・Office 文書等）は `read_attached_file` でローカル安全ディレクトリから読み取り、依頼者・受取人限定の `scope="users"` リンクで受け渡す。
+

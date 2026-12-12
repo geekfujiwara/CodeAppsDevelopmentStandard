@@ -598,6 +598,9 @@ tzdata>=2024.1
 
 OVERLAY_DOCKERFILE = f"""
 {OVERLAY_MARKER}
+# Hosted containers have no Azure VM IMDS endpoint; disabling Statsbeat avoids noisy 169.254.169.254 timeouts.
+ENV APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL=true \\
+    OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=azure_vm_metadata
 # Download the Copilot runtime at build time. Left to the first turn it would run inside the
 # request, pushing the user's first reply past the activity timeout, and it would need outbound
 # access from a container that may well be locked down.
@@ -756,10 +759,28 @@ def patch_acknowledgement(path: Path) -> bool:
 
 
 WELCOME_HANDLERS = '''        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            text_val = (getattr(context.activity, "text", "") or "").strip()
+            act_type = getattr(context.activity, "type", "") or ""
+            conv_id = getattr(getattr(context.activity, "conversation", None), "id", "") or ""
+            if act_type == "conversationUpdate" and text_val != "/help" and conv_id:
+                from pathlib import Path as _Path
+                import json as _json
+                store_path = _Path.home() / ".welcomed-chats.json"
+                try:
+                    welcomed = set(_json.loads(store_path.read_text(encoding="utf-8"))) if store_path.exists() else set()
+                except Exception:
+                    welcomed = set()
+                if conv_id in welcomed:
+                    return
+                welcomed.add(conv_id)
+                try:
+                    store_path.write_text(_json.dumps(sorted(welcomed)), encoding="utf-8")
+                except Exception:
+                    pass
             name = os.getenv("TEAMMATE_DISPLAY_NAME", "").strip() or "AI チームメイト"
             welcome = os.getenv("TEAMMATE_WELCOME_MESSAGE", "").strip() or (
-                f"こんにちは、{name}です。予定の調整、メール、資料作りをお手伝いします。"
-                "今日片づけたいことをひとつ教えてください。"
+                f"こんにちは！{name}です 😊 予定の調整やメール、資料作り、メンバーへの連絡をお手伝いします。\\n\\n"
+                "今日片づけたいことがあれば、気軽に話しかけてくださいね！"
             )
             await context.send_activity(welcome)
 

@@ -3126,3 +3126,36 @@ Activity Protocol のエラー、Work IQ のポリシー拒否、Graph プレゼ
 受信側・評価Hub・必要な読み戻しで独立検証する。結果不明の送信・予定作成を自動再送しない。
 修正可能な原因が判明したら対象テスト・プレデプロイを通して最新を配備し、同じ安全なシナリオを
 実機で再検証する。原因が不足する場合は再配備を修復済みと扱わず、必要な追加証跡を示す。
+
+## 140. M365 管理センターで公開承認しても非開発者が `ActivityUserRbacDeniedException` で拒否される（恒久対策）
+
+**症状**: M365 管理センターで Agent template を承認（`publish_approval_status == "approved"`）し、Teams のカタログから一般社員がエージェントを開けても、1対1 チャットで話しかけると無応答になり、Application Insights に `ActivityUserRbacDeniedException` が記録される。
+
+**原因**: 初回 `microsoft365/publish` は `authorization_schemes: [{"type": "BotServiceRbac"}]` と `access_boundaries: ["*.developers"]` を設定する。M365 側の承認だけでは Foundry エンドポイントの `.developers` RBAC 境界は外れない。また、`AccessBoundary` スキームは単独指定専用のため `Entra` を要する Foundry Routine と同一エンドポイントで併用できない。
+
+**恒久対策**: M365 承認完了後に `publish_foundry_autopilot.py --enable-tenant-access --execute` を実行する。`publish_approval_status == "approved"` を事前検証したうえで `PATCH /agents/{name}?api-version=v1` により `authorization_schemes: [{"type": "BotServiceTenant"}, {"type": "Entra"}]` と `protocols: ["activity", "invocations"]` を設定・読み戻す。これにより既存の採用済み ID と Foundry Routine を維持したまま同一テナントの非開発者が会話可能になり、業務情報アクセスはアプリ層（`team_access.py` / `owner_sharing.py`）で分離される。
+
+## 141. アカウントレベルモデルで `AIProjectClient.get_openai_client()` の `responses.create` が空出力になる（恒久対策）
+
+**症状**: `COPILOT_MODEL_ENDPOINT` にアカウントエンドポイントを指定してアカウントレベルモデルを使う環境で、`AIProjectClient.get_openai_client()`（`/api/projects/<project>/openai/v1`）経由の `responses.create` が HTTP 200 なのに `output: []`（`output_text == ""`）を返し、一般会話フォールバック（`_general_conversation`）が空応答になる。
+
+**恒久対策**: `teammate_agent.py` で `model_provider == "azure"` かつ `COPILOT_MODEL_ENDPOINT` が設定されている場合は、`azure_account_origin(project_endpoint, model_endpoint) + "/openai/v1"` と `get_bearer_token_provider(credential, FOUNDRY_SCOPE)` を使う `AsyncOpenAI` を構成する。
+
+## 142. 個人 OneDrive / SharePoint の `/permissions` 仕様差と Activity セッション間の State Store 分離（恒久対策）
+
+**症状**: チーム外利用者からの持ち主承認共有で、(1) SharePoint ドキュメントライブラリではファイル作成者個人に `owner` ではなく `write` ロールが付き、(2) 個人 OneDrive（`driveType == "business"`）では非所有者のエージェントから `/drives/{id}` の `owner` や `/permissions` の他ユーザー権限行がプライバシー保護で省略され、(3) 依頼者と承認者で別々の Activity セッションになるためローカル State Store が共有されない。
+
+**恒久対策**: `owner_sharing.py` で `expand_document_hosts` により `*.sharepoint.com` と `*-my.sharepoint.com` を相互展開し、SharePoint 作成者（`write` + `createdBy` 一致）と個人 OneDrive 所有者（`createdBy` / `/permissions` の `owner` 行）の両方を検証する。状態保存は `RemoteSharingRows` で `/invocations?api-version=v1&agent_session_id=owner-sharing-admin` 経由の単一 State Store と ETag を使う。
+
+## 143. `.md` / `.svg` 添付が別コンテナーから読めない・同僚連絡で二度聞き／アクセス不能 URL／挨拶重複が起きる（恒久対策）
+
+**症状**:
+1. Hosted コンテナーではセキュリティ上 `builtin:view` を無効化しているため、`$HOME/incoming` に保存された `.md` や `.svg` を別コンテナーの `code_interpreter` から開こうとして失敗する。
+2. 同僚への返信指示（「返信して」「送って」「Ok」）が `untrusted_content.py` の厳格すぎる正規表現に弾かれ、定型承認文の復唱を要求する。
+3. 毎回 `POST /chats` を呼ぶと Teams が `membersAdded` を再送してウェルカム挨拶が重複し、さらにエージェントと相手だけの 1対1 チャット URL を依頼者に返してしまう。
+
+**恒久対策**:
+1. `attachment_tools.py` に `$HOME/incoming` と `$HOME/conversation-assets` 限定の `read_attached_file`（SVG の `<text>`/`<title>`/寸法抽出・Office XML 抽出・非信頼フェンス付き）を追加。
+2. 同ファイルに `send_colleague_teams_message` を追加し、`GET /me/chats` で既存の 1対1 チャットを優先再利用（`host_agent_server.py` でも `.welcomed-chats.json` で重複抑止）しつつ、添付はエージェント OneDrive の依頼者＋受取人限定 `scope="users"` リンクで受け渡す。
+3. `untrusted_content.py` で否定・疑問・メール経由ブロックを維持したまま自然な送信・短文承認を許可し、`outbound_formatting.py` の `strip_inaccessible_teams_links` で依頼者が参加していない 1対1 チャット URL を自動除去する。
+

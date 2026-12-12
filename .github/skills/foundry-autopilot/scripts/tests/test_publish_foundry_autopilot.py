@@ -541,6 +541,27 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
         self.preflight.assert_not_called()
         self.evaluation.assert_not_called()
 
+    def test_enable_tenant_access_requires_approved_publish_and_patches_bot_service_tenant(self) -> None:
+        state = {
+            "agent_endpoint": {
+                "publish_approval_status": "approved",
+                "protocols": ["activity", "invocations"],
+                "authorization_schemes": [{"type": "BotServiceRbac"}, {"type": "Entra"}],
+            }
+        }
+
+        def fake_request(method: str, url: str, body: dict | None = None) -> dict:
+            if method == "PATCH":
+                state["agent_endpoint"] = {**state["agent_endpoint"], **(body or {}).get("agent_endpoint", {})}
+            return state
+
+        with patch.object(publish, "foundry_request", side_effect=fake_request) as mocked:
+            self.assertEqual(self.run_main("--enable-tenant-access", "--execute"), 0)
+        patch_calls = [c for c in mocked.call_args_list if c.args[0] == "PATCH"]
+        self.assertEqual(len(patch_calls), 1)
+        schemes = patch_calls[0].args[2]["agent_endpoint"]["authorization_schemes"]
+        self.assertEqual(schemes, [{"type": "BotServiceTenant"}, {"type": "Entra"}])
+
     def test_normal_execution_always_creates_and_publishes_autopilot(self) -> None:
         self.assertEqual(self.run_main("--execute"), 0)
         receipt = json.loads((self.env_path.parent / "autopilot-publication.json").read_text(encoding="utf-8"))
