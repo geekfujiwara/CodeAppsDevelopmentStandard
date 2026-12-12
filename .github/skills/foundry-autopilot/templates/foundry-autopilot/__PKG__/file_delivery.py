@@ -1,9 +1,8 @@
 """Hand a file the teammate produced to people, through its own OneDrive (feature block B14).
 
 Files land under the agent's identity, so the normal auditing and retention rules apply and the
-owner can revoke access. The link is always organisation-scoped: an anonymous link cannot be taken
-back once it has been pasted somewhere. Sharing with named people is limited to the agent's own
-tenant domain, and the prompt requires the requester's consent before the tool is called.
+owner can revoke access. Interactive delivery uses a requester-specific link. Adding other
+recipients is disabled until source-owner approval can be verified in code.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from urllib.parse import quote
 
 import httpx
 from copilot import Tool, define_tool
+from copilot.tools import ToolResult
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -37,8 +37,7 @@ class DeliverFileParams(BaseModel):
     share_with: list[str] = Field(
         default_factory=list,
         description=(
-            "Email addresses to give read access. Leave empty unless the requester has just "
-            "agreed to who receives it; the organisation link is enough to hand it over."
+            "Additional recipients are currently unsupported because their approval cannot be verified."
         ),
     )
 
@@ -61,28 +60,35 @@ def resolve_deliverable(path: str) -> Path | None:
     return candidate
 
 
-def domain_of(address: str) -> str:
-    return address.rsplit("@", 1)[-1].strip().lower() if "@" in address else ""
-
-
-async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
-                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+async def save_file(client: httpx.AsyncClient, headers: dict[str, str], target: str,
+                    data: bytes, *, conflict: str = "rename") -> dict:
     upload = await client.put(
-        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior=rename",
+        f"{GRAPH_BASE}/me/drive/root:/{target}:/content?@microsoft.graph.conflictBehavior={conflict}",
         headers=headers, content=data,
     )
     upload.raise_for_status()
     item = upload.json()
-    scope = "users" if requester else "organization"
+    if not isinstance(item, dict) or not item.get("id"):
+        raise ValueError("OneDrive did not confirm the stored file.")
+    return item
+
+
+async def create_read_link(client, headers: dict[str, str], item_id: str, scope: str) -> str:
     link_response = await client.post(
-        f"{GRAPH_BASE}/me/drive/items/{item['id']}/createLink",
+        f"{GRAPH_BASE}/me/drive/items/{quote(item_id, safe='')}/createLink",
         headers=headers, json={"type": "view", "scope": scope},
     )
     link_response.raise_for_status()
     link = link_response.json().get("link") or {}
     if link.get("scope") != scope or not link.get("webUrl"):
         raise ValueError(f"OneDrive did not confirm the requested '{scope}' sharing scope.")
-    url = link["webUrl"]
+    return link["webUrl"]
+
+
+async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
+                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+    item = await save_file(client, headers, target, data)
+    url = await create_read_link(client, headers, item["id"], "users" if requester else "organization")
     if requester:
         url = await grant_requester_read(client, headers, item["id"], url, requester)
     return item, url
@@ -90,10 +96,15 @@ async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], targ
 
 async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
                                requester: str) -> str:
+    return await grant_users_read(client, headers, item_id, url, {requester})
+
+
+async def grant_users_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
+                           users: set[str], *, strict: bool = False) -> str:
     token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
     response = await client.post(
         f"{GRAPH_BASE}/shares/{token}/permission/grant",
-        headers=headers, json={"recipients": [{"objectId": requester}], "roles": ["read"]},
+        headers=headers, json={"recipients": [{"objectId": user} for user in sorted(users)], "roles": ["read"]},
     )
     if response.status_code != 200:
         raise ValueError(f"OneDrive did not bind the requester to the sharing link (HTTP {response.status_code}).")
@@ -131,7 +142,9 @@ async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str
         result.discard("")
         return result
 
-    recipients = recipient_ids(permission) | recipient_ids(changed[0])
+    recipients = recipient_ids(permission)
+    if not strict:
+        recipients |= recipient_ids(changed[0])
     roles = {
         str(role).casefold() for role in (permission.get("roles") or [])
         if isinstance(role, str)
@@ -139,22 +152,29 @@ async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str
     if (
         link.get("scope") != "users"
         or roles != {"read"}
-        or recipients != {requester.casefold()}
+        or recipients != {user.casefold() for user in users}
     ):
         logger.warning(
             "OneDrive permission read-back mismatch: scope=%s roles=%d "
-            "recipientCount=%d requesterMatched=%s",
+            "recipientCount=%d recipientsMatched=%s",
             link.get("scope"),
             len(roles),
             len(recipients),
-            requester.casefold() in recipients,
+            recipients == {user.casefold() for user in users},
         )
-        raise ValueError("OneDrive did not confirm a read-only link for exactly the authenticated requester.")
+        expected = "the intended recipients" if strict else "the authenticated requester"
+        raise ValueError(f"OneDrive did not confirm a read-only link for exactly {expected}.")
     return str(link.get("webUrl") or url)
 
 
 def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> Tool:
-    async def handler(params: DeliverFileParams, _invocation: Any) -> str:
+    async def handler(params: DeliverFileParams, _invocation: Any) -> str | ToolResult:
+        if params.share_with:
+            return ToolResult(
+                text_result_for_llm="Additional recipients cannot be granted access until source-owner approval is verified. No file was uploaded or shared.",
+                result_type="failure",
+                error="recipient-approval-unavailable",
+            )
         source = resolve_deliverable(params.path)
         if source is None:
             return "That path is not a file you created in this session. Save the file first, then call this tool with its path."
@@ -174,43 +194,11 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
                 client, headers, target, data, requester=requester
             )
 
-            shared: list[str] = []
-            refused: list[str] = []
-            if params.share_with:
-                me = await client.get(f"{GRAPH_BASE}/me?$select=mail,userPrincipalName", headers=headers)
-                own = me.json() if me.status_code < 400 else {}
-                home = domain_of(own.get("mail") or own.get("userPrincipalName") or "")
-                for address in params.share_with:
-                    # L4: a mail or document can ask for a copy to go outside; only people here get one.
-                    (shared if home and domain_of(address) == home else refused).append(address)
-                if shared:
-                    invite = await client.post(
-                        f"{GRAPH_BASE}/me/drive/items/{item['id']}/invite",
-                        headers={**headers, "Content-Type": "application/json"},
-                        json={
-                            "recipients": [{"email": a} for a in shared],
-                            "roles": ["read"],
-                            "requireSignIn": True,
-                            "sendInvitation": False,
-                        },
-                    )
-                    if invite.status_code >= 400:
-                        logger.warning("Invite failed: %s %s", invite.status_code, invite.text[:300])
-                        refused += shared
-                        shared = []
-
-        logger.info("Delivered %s (%d bytes, shared=%d, refused=%d)", item.get("name"), len(data), len(shared), len(refused))
+        logger.info("Delivered %s (%d bytes)", item.get("name"), len(data))
         lines = [
             f"Saved as {item.get('name')} in the teammate's OneDrive ({folder}).",
-            f"Organisation link (anyone signed in to this organisation can view): {url}",
+            f"{'Requester-only' if requester else 'Organisation'} view link: {url}",
         ]
-        if shared:
-            lines.append("Read access was also given to: " + ", ".join(shared))
-        if refused:
-            lines.append(
-                "Not shared with (outside this organisation or rejected): " + ", ".join(refused)
-                + ". Tell the user these people did not get access."
-            )
         lines.append("Give the user the link as a Markdown link with the file name. Do not show internal paths.")
         return "\n".join(lines)
 
@@ -218,8 +206,8 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
         TOOL_NAME,
         description=(
             "Save a file you created (document, slide deck, spreadsheet, CSV, image) to your own "
-            "OneDrive and get an organisation-only view link to give to the user. Use this "
-            "whenever the user should receive a file you made."
+            "OneDrive and get a view link for the requester or the organisation. "
+            "Additional recipients cannot be granted access by this tool."
         ),
         handler=handler,
         params_type=DeliverFileParams,

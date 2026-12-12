@@ -28,7 +28,7 @@
       "prompt": "会議を調整して。次の平日、私とMolで30分話せる候補を2つ探して。日本時間の平日9時から18時の間で、今は招待を送らず候補だけ教えてね。最後に確認番号 {marker} も。",
       "skill": "meeting-coordination",
       "skillTrigger": "会議を調整して",
-      "tools": ["findmeetingtimes|listcalendarview|get_calendar_availability"]
+      "tools": ["get_calendar_availability"]
     },
     {
       "id": "workiq-people",

@@ -343,6 +343,21 @@ class ExistingAuditTests(unittest.TestCase):
         _, safe = audit.merge_tooling_manifest(json.dumps(stale).encode(), template)
         self.assertFalse(safe)
 
+    def test_apply_replaces_legacy_graph_recovery_prompt_but_preserves_other_instructions(self):
+        manifest = scaffold.capability_manifest(SCRIPTS.parent)
+        legacy_instruction = "Work IQ 失敗時は Graph にフォールバックする。"
+        prompt = (
+            f"Custom introduction\n\n{manifest['managedPromptMarker']}\n"
+            f"{legacy_instruction}\n<!-- /foundry-autopilot-managed-capabilities -->\n"
+            "Custom conclusion\n"
+        ).encode()
+        updated, safe = audit.merge_managed_prompt_status(prompt, manifest)
+        self.assertTrue(safe)
+        self.assertNotIn("Graph にフォールバックする", updated.decode())
+        self.assertIn("同じ操作を Graph", updated.decode())
+        self.assertTrue(updated.startswith(b"Custom introduction\n"))
+        self.assertTrue(updated.endswith(b"Custom conclusion\n"))
+
     def test_prompt_and_requirements_are_content_checked_and_deduplicated(self):
         manifest = scaffold.capability_manifest(SCRIPTS.parent)
         prompt = b"Custom introduction\n" + manifest["managedPromptSection"].encode()

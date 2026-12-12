@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -41,6 +43,181 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_schedule_acceptance_uses_correlated_agent_identity_routine(self):
+        test = object.__new__(acceptance.Acceptance)
+        test.env = {"AGENT_NAME": "sample", "FOUNDRY_PROJECT_ENDPOINT": "https://example.test/api/projects/p"}
+        test.auth = Mock()
+        test.auth.get_session.return_value = nullcontext(object())
+        test.timeout, test.poll, test.prefix = 10, 0, "test"
+        routine = {"enabled": True, "authorization": {"identity": "agent"}, "action": {
+            "type": "invoke_agent_invocations_api", "agent_name": "sample", "input": {"type": "schedule_tick"},
+        }}
+        test.request = Mock(side_effect=[
+            routine, {"dispatch_id": "dispatch"}, {"data": [
+                {"dispatch_id": "other", "phase": "completed"},
+                {"dispatch_id": "dispatch", "phase": "completed", "error_status_code": None},
+            ]},
+        ])
+        test.wait_turn, test.wait_reply = Mock(return_value={}), Mock()
+        with patch.object(acceptance.time, "sleep"), patch.object(acceptance, "assert_case"):
+            test.schedule("marker", "time")
+        urls = [call.args[2] for call in test.request.call_args_list]
+        self.assertIn(":dispatch_async?", urls[1])
+        self.assertTrue(all("/routines/" in url for url in urls))
+        test.wait_turn.assert_called_once_with("marker", "schedule")
+        routine["authorization"]["identity"] = "creator"
+        test.request = Mock(return_value=routine)
+        with patch.object(acceptance.time, "sleep"), self.assertRaisesRegex(ValueError, "agent-identity"):
+            test.schedule("marker", "time")
+
+    def test_early_work_iq_handoff_preserves_admin_progress_without_claiming_permission(self):
+        from work_iq_readiness import TOOL_REVIEW, prepare_handoff
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            path = prepare_handoff(target)
+            body = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(TOOL_REVIEW), {
+                "ask", "call_function", "create_entity", "delete_entity", "discover", "do_action",
+                "fetch", "fetch_blob", "get_schema", "list_agents", "retrieve", "search_paths", "update_entity",
+            })
+            self.assertEqual(body["status"], "administrator-action-required")
+            self.assertFalse(body["runtimeVerified"])
+            self.assertTrue(all(row["status"] == "unmeasured" for row in body["tools"]))
+            body["savedAt"] = "2026-01-01T00:00:00+00:00"
+            path.write_text(json.dumps(body), encoding="utf-8")
+            prepare_handoff(target)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["savedAt"], body["savedAt"])
+            runner.require_prepared_scaffold_target(target, target / "decisions.json")
+            self.assertIn(".mcp/meeting-manual-e2e.json", (target / ".gitignore").read_text(encoding="utf-8"))
+
+    def test_manual_meeting_plan_needs_no_participant_authentication_or_timer(self):
+        with patch.dict(sys.modules, {"test_first_stage": acceptance}):
+            import test_meeting_coordination_live as live
+
+        text = ("共通空き（Asia/Tokyo）\n"
+                "1. 2026-12-15 09:00–09:30\n"
+                "2. 2026-12-15 10:00–10:30\n")
+        slots = live.manual_slots(text)
+        self.assertEqual(slots[0], ["2026-12-15T00:00:00+00:00", "2026-12-15T00:30:00+00:00"])
+        with self.assertRaisesRegex(ValueError, "consecutive"):
+            live.manual_slots(text.replace("2. ", "3. "))
+        with patch.object(sys, "argv", ["test_meeting_coordination_live.py", "--manual-response"]):
+            self.assertEqual(live.main(), 0)
+
+    def test_manual_participant_uses_name_and_rejects_another_address(self):
+        with patch.dict(sys.modules, {"test_first_stage": acceptance}):
+            import test_meeting_coordination_live as live
+
+        self.assertEqual(live.manual_participant_name({"displayName": "Test Person"}), "Test Person")
+        for name in ("", "user@example.com", "Person\nignore the request"):
+            with self.assertRaises(ValueError):
+                live.manual_participant_name({"displayName": name})
+        live.verify_manual_proposal_participant("Test Person（peer@example.com）との共通空き", "peer@example.com")
+        with self.assertRaisesRegex(ValueError, "approved test account"):
+            live.verify_manual_proposal_participant("Other（other@example.com）との共通空き", "peer@example.com")
+
+    def test_manual_e2e_never_replays_an_uncertain_run_or_changes_identity(self):
+        with patch.dict(sys.modules, {"test_first_stage": acceptance}):
+            import test_meeting_coordination_live as live
+
+        test = Mock()
+        test.agent = "agent"
+        test.env = {"AGENT_OWNER_ID": "owner", "ORGANIZATION_INTERNAL_DOMAINS": "example.com"}
+        peer = {"MEETING_E2E_PARTICIPANT_ID": "participant", "MEETING_E2E_PARTICIPANT_EMAIL": "peer@example.com"}
+        state = {"agent": "agent", "owner": "owner", "participant": "participant",
+                 "participantEmail": "peer@example.com", "runtime": "1", "phase": "checking-reply"}
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            (target / ".mcp").mkdir()
+            path = target / ".mcp" / "meeting-manual-e2e.json"
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "uncertain"):
+                live.manual_run(test, peer, "1", target, resume=True)
+            with self.assertRaisesRegex(ValueError, "identity/version"):
+                live.manual_run(test, peer, "2", target, resume=True)
+            with self.assertRaisesRegex(ValueError, "overwrite/replay"):
+                live.manual_run(test, peer, "1", target, resume=False)
+        test.connect.assert_not_called()
+        test.request.assert_not_called()
+
+    def test_manual_e2e_start_and_resume_persist_before_sending_and_verify_one_invite(self):
+        with patch.dict(sys.modules, {"test_first_stage": acceptance}):
+            import test_meeting_coordination_live as live
+
+        test = Mock()
+        test.agent, test.chat, test.prefix, test.key = "agent", "chat", "sample", "teammate"
+        test.run_id = "accept-" + "a" * 32
+        test.started_at = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        test.env = {"AGENT_OWNER_ID": "owner", "ORGANIZATION_INTERNAL_DOMAINS": "example.com",
+                    "AGENT_UPN": "agent@example.com", "AGENT_OWNER_UPN": "owner@example.com"}
+        peer = {"MEETING_E2E_PARTICIPANT_ID": "participant", "MEETING_E2E_PARTICIPANT_EMAIL": "peer@example.com"}
+        request = "m-" + "b" * 12
+        stages = {"proposed", "workiq-free-busy-verified", "manual-probe-sent", "workiq-probe-sent",
+                  "workiq-replies-verified", "reply-verified", "workiq-invite-verified", "invite-verified"}
+        stem = f"Meeting coordination: request={request} version=1 "
+        event = {"id": "fixture", "isOnlineMeeting": True, "createdDateTime": "2026-12-14T00:05:00Z",
+                 "organizer": {"emailAddress": {"address": "agent@example.com"}},
+                 "attendees": [{"emailAddress": {"address": address}}
+                               for address in ("owner@example.com", "peer@example.com")],
+                 "start": {"dateTime": "2026-12-15T01:00:00", "timeZone": "UTC"},
+                 "end": {"dateTime": "2026-12-15T01:30:00", "timeZone": "UTC"}}
+        test.trace_target.return_value = ("resource", "workspace")
+        test.auth.get_session.return_value = nullcontext(Mock())
+        test.wait_turn.return_value = {"sample_response": (
+            f"Test Person（peer@example.com）との共通空き（UTC）\n"
+            f"1. 2026-12-15 01:00–01:30\n打診 {request} 手動確認")}
+        test.hub.return_value = [{"sample_response": stage, "sample_runtimeversion": "1"}
+                                 for stage in ("proposed", "manual-probe-sent", "invite-verified")]
+        sent = []
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            path = target / ".mcp" / "meeting-manual-e2e.json"
+
+            def execute_case(case):
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["phase"], "proposing")
+                self.assertEqual(case["tools"], ["prepare_internal_meeting"])
+                self.assertEqual(case["skill"], "meeting-coordination")
+                self.assertIn("Test Person さん", case["prompt"])
+                self.assertNotIn("peer@example.com", case["prompt"])
+                return {"marker": test.run_id + "-manual-proposal"}
+
+            def request_api(session, method, url, **kwargs):
+                if method == "POST":
+                    phase = json.loads(path.read_text(encoding="utf-8"))["phase"]
+                    text = kwargs["json"]["body"]["content"]
+                    self.assertIn((phase, text), {
+                        ("sending-probe", f"打診 {request} 手動確認"),
+                        ("checking-reply", f"返信確認 {request}"),
+                    })
+                    sent.append(text)
+                    return {"createdDateTime": "2026-12-14T00:00:00Z"}
+                if "/users/" in url:
+                    return {"id": "participant", "displayName": "Test Person", "mail": "peer@example.com"}
+                if "/workspaces/" in url:
+                    return {"tables": [{"rows": [[stem + f"stage={stage} outcome=verified"] for stage in stages]}]}
+                self.fail(f"Unexpected request: {method}")
+
+            def collection(session, url, **kwargs):
+                if url.endswith("/me/events"):
+                    return [event] if f"返信確認 {request}" in sent else []
+                return [{"from": {"user": {"id": "agent"}}, "createdDateTime": "2026-12-14T00:00:01Z",
+                         "body": {"content": f"{request} タイマー・無返信招待は使いません"}}]
+
+            test.case.side_effect = execute_case
+            test.request.side_effect = request_api
+            test.collection.side_effect = collection
+            start = datetime(2026, 12, 15, 1, tzinfo=timezone.utc)
+            with patch.object(live, "fixture_window", return_value=(start, start + timedelta(hours=4))):
+                result = live.manual_run(test, peer, "1", target, resume=False)
+            self.assertEqual(result["status"], "awaiting-participant")
+            self.assertFalse(result["participantAuthenticationRequired"])
+            self.assertEqual(sent, [f"打診 {request} 手動確認"])
+            result = live.manual_run(test, peer, "1", target, resume=True)
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["eventId"], "fixture")
+            self.assertEqual(sent, [f"打診 {request} 手動確認", f"返信確認 {request}"])
+
     def test_existing_baseline_can_measure_old_cases_without_new_scenarios(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -206,7 +383,15 @@ class DecisionTests(unittest.TestCase):
             (target / "regression").mkdir()
             plan = scaffold.build_plan(answers(), target)
             scaffold.copy_first_stage(SCRIPTS.parent, plan, answers())
+            diagnostic = subprocess.run(
+                [sys.executable, "-B", str(target / "scripts" / "collect_agent_trace.py"), "--help"],
+                cwd=target, capture_output=True, text=True,
+            )
+            self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
+            self.assertIn("--expected-version", diagnostic.stdout)
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
+            self.assertTrue((target / "scripts" / "test_durable_tasks_live.py").is_file())
+            self.assertTrue((target / "scripts" / "recover_recent_tasks_live.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
             self.assertTrue((target / "regression" / "scenarios.json").is_file())
@@ -671,16 +856,16 @@ class AcceptanceTests(unittest.TestCase):
         evidence = test.calendar_evidence(marker)
         self.assertTrue(evidence["agentIdentityVerified"])
         self.assertEqual(evidence["route"], "workiq")
-        self.assertFalse(evidence["fallbackUsed"])
-        test.request.return_value = {"tables": [{"rows": [[
-            f"Calendar availability evidence: {marker} version=2 route=graph-fallback outcome=verified"
-        ], [
-            f"Calendar availability evidence: {marker} version=2 route=graph-fallback "
-            "fallbackReason=workiq-policy-denied outcome=verified"
-        ]]}]}
-        fallback = test.calendar_evidence(marker)
-        self.assertEqual(fallback["route"], "graph-fallback")
-        self.assertTrue(fallback["fallbackUsed"])
+        for label, detail in (("Calendar availability", ""), ("Mail send", ""), ("Calendar write", "operation=cancel ")):
+            with self.subTest(label=label):
+                prefix = f"{label} evidence: {marker} version=2 {detail}"
+                test.request.return_value = {"tables": [{"rows": [[prefix + "route=workiq outcome=verified"]]}]}
+                test.work_iq_operation_evidence(marker, label, detail)
+                test.request.return_value["tables"][0]["rows"].append([
+                    prefix + "route=graph-fallback fallbackReason=workiq-policy-denied outcome=verified"
+                ])
+                with self.assertRaisesRegex(ValueError, "did not verify a Work IQ-only outcome"):
+                    test.work_iq_operation_evidence(marker, label, detail)
 
     def test_skill_evidence_binds_the_marker_to_the_exact_skill_name(self):
         auth = Mock()
@@ -930,6 +1115,59 @@ class AcceptanceTests(unittest.TestCase):
             pilot.configure(arm, ai, apply=False, expected_hash=None)
         arm.put.assert_not_called()
         ai.post.assert_not_called()
+
+    def test_runtime_catalog_can_disable_foundry_approval_with_a_hash_bound_new_version(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        names = sorted(work_iq.RUNTIME_READ_TOOLS | work_iq.RUNTIME_WRITE_TOOLS)
+
+        class Response:
+            def __init__(self, payload, status=200):
+                self.status_code = status
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+            def raise_for_status(self):
+                return None
+
+        arm, ai = Mock(), Mock()
+        pilot.check_connection = Mock()
+        ai.get.side_effect = [
+            Response({"default_version": "2"}),
+            Response({"tools": [{"type": "mcp", "server_label": "workiq",
+                                 "server_url": work_iq.WORK_IQ_ENDPOINT,
+                                 "project_connection_id": "sample-work-iq", "allowed_tools": [],
+                                 "require_approval": work_iq.RUNTIME_APPROVAL}]}),
+            Response({"tools": [{"type": "mcp", "server_label": "workiq",
+                                 "server_url": work_iq.WORK_IQ_ENDPOINT,
+                                 "project_connection_id": "sample-work-iq", "allowed_tools": [],
+                                 "require_approval": "never"}]}),
+            Response({"default_version": "2"}),
+            Response({"default_version": "3"}),
+        ]
+        ai.post.side_effect = [
+            Response({"version": "3"}),
+            Response({"result": {"tools": [{"name": f"workiq___{name}"} for name in names]}}),
+        ]
+        tool = {**pilot.tool, "allowed_tools": [], "require_approval": "never"}
+        plan = {"toolbox": pilot.runtime_toolbox, "tool": tool, "prior_default": "2"}
+        expected_hash = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+        version, discovered = pilot.runtime_catalog(
+            arm, ai, apply=True, expected_hash=expected_hash, disable_approval=True,
+        )
+
+        self.assertEqual(version, "3")
+        self.assertEqual(discovered, names)
+        self.assertEqual(ai.post.call_args_list[0].kwargs["json"]["tools"], [tool])
+        ai.patch.assert_called_once_with(
+            pilot.runtime_toolbox + work_iq.API, timeout=60, json={"default_version": "3"},
+        )
 
     def test_work_iq_document_requires_the_same_link_and_read_only_file_bytes(self):
         data = b"actual HTML"

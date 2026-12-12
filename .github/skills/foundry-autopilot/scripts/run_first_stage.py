@@ -47,7 +47,7 @@ def skill_root(target: Path) -> Path:
 
 
 SCAFFOLD_PREPARATION_ENTRIES = {
-    ".env", ".env.example", ".git", ".github", ".gitignore", ".vscode",
+    ".env", ".env.example", ".git", ".github", ".gitignore", ".vscode", ".mcp",
     "README.md", "LICENSE", "assets", "spec", "infra",
     "decisions.json", "first-stage.decisions.json",
 }
@@ -236,13 +236,13 @@ def main() -> int:
                               ),
                               "resourceGroup": decisions["resourceGroup"],
                               "foundryProject": existing_foundry,
-                              "steps": [(
+                              "steps": ["early-work-iq-policy-handoff", (
                                             "reuse-existing-foundry-project"
                                             if existing_foundry else
                                             "provision-new-public-foundry"
                                         ), "discover",
                                         "scaffold", "hub", "publish", "approve/hire",
-                                        "instance", "logic-app", "Teams API + Hub acceptance"]}, indent=2))
+                                        "instance", "foundry-routine", "Teams API + Hub acceptance"]}, indent=2))
             return 0
 
         env_path = target / ".env"
@@ -259,6 +259,11 @@ def main() -> int:
                 raise RuntimeError(f"{script} failed (exit {result.returncode}); first stage is NOT complete.")
 
         target.mkdir(parents=True, exist_ok=True)
+        from work_iq_readiness import prepare_handoff
+
+        handoff = prepare_handoff(target)
+        print(f"Work IQ administrator handoff: {handoff}. Start approved policy preparation now; "
+              "continue deployment in parallel. This file does not enable or verify tenant policy.", flush=True)
         state_path = target / "first-stage-state.json"
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
         if not args.resume or not (target / "autopilot-publication.json").is_file():
@@ -373,7 +378,7 @@ def main() -> int:
             user["userPrincipalName"],
             "--execute",
         )
-        run("provision_schedule_trigger.py", "--env", str(env_path), "--execute")
+        run("provision_routine_trigger.py", "--env", str(env_path), "--execute")
         if not environment.get("TEAMS_E2E_GRAPH_CLIENT_ID"):
             raise ValueError(
                 "Set TEAMS_E2E_GRAPH_CLIENT_ID to the approved public client "

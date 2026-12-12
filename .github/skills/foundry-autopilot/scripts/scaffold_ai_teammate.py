@@ -584,19 +584,23 @@ OVERLAY_REQUIREMENTS = f"""
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
 github-copilot-sdk>=1.0.13
-# Direct Work IQ MCP client for guarded fetch/action calls before Graph fallback.
+# Direct Work IQ MCP client for guarded fetch/action calls.
 mcp>=2.0.0
 markdown-it-py>=3.0.0
 Pillow>=10.0.0
 python-pptx>=1.0.2
-# Foundry state store for schedules (B11); only Invocations sessions use it.
+# Foundry state store for schedules and meeting coordination.
 azure-ai-agentserver-core==2.2.0
+azure-keyvault-secrets>=4.8.0
 # python:3.12-slim ships no /usr/share/zoneinfo, so ZoneInfo("Asia/Tokyo") needs this.
 tzdata>=2024.1
 """
 
 OVERLAY_DOCKERFILE = f"""
 {OVERLAY_MARKER}
+# Hosted containers have no Azure VM IMDS endpoint; disabling Statsbeat avoids noisy 169.254.169.254 timeouts.
+ENV APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL=true \\
+    OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=azure_vm_metadata
 # Download the Copilot runtime at build time. Left to the first turn it would run inside the
 # request, pushing the user's first reply past the activity timeout, and it would need outbound
 # access from a container that may well be locked down.
@@ -708,6 +712,8 @@ def validate_host_patches(path: Path) -> bool:
         and required_calls <= calls
         and "work_iq_gateway_call" not in content
         and "help_handler" in function_names
+        and "Failed to log incoming request body" not in content
+        and "body_repr" not in content
         and all(fragment in content for fragment in required_fragments)
     )
 
@@ -753,10 +759,28 @@ def patch_acknowledgement(path: Path) -> bool:
 
 
 WELCOME_HANDLERS = '''        async def help_handler(context: TurnContext, _: TurnState) -> None:
+            text_val = (getattr(context.activity, "text", "") or "").strip()
+            act_type = getattr(context.activity, "type", "") or ""
+            conv_id = getattr(getattr(context.activity, "conversation", None), "id", "") or ""
+            if act_type == "conversationUpdate" and text_val != "/help" and conv_id:
+                from pathlib import Path as _Path
+                import json as _json
+                store_path = _Path.home() / ".welcomed-chats.json"
+                try:
+                    welcomed = set(_json.loads(store_path.read_text(encoding="utf-8"))) if store_path.exists() else set()
+                except Exception:
+                    welcomed = set()
+                if conv_id in welcomed:
+                    return
+                welcomed.add(conv_id)
+                try:
+                    store_path.write_text(_json.dumps(sorted(welcomed)), encoding="utf-8")
+                except Exception:
+                    pass
             name = os.getenv("TEAMMATE_DISPLAY_NAME", "").strip() or "AI チームメイト"
             welcome = os.getenv("TEAMMATE_WELCOME_MESSAGE", "").strip() or (
-                f"こんにちは、{name}です。予定の調整、メール、資料作りをお手伝いします。"
-                "今日片づけたいことをひとつ教えてください。"
+                f"こんにちは！{name}です 😊 予定の調整やメール、資料作り、メンバーへの連絡をお手伝いします。\\n\\n"
+                "今日片づけたいことがあれば、気軽に話しかけてくださいね！"
             )
             await context.send_activity(welcome)
 
@@ -941,7 +965,7 @@ def patch_turn_handling(path: Path) -> bool:
     return True
 
 
-# B11: the Logic App timer reaches the container on /invocations, which the Foundry gateway has
+# B11: the Foundry Routine reaches the container on /invocations, which the Foundry gateway has
 # already authenticated (and whose Authorization header it drops), so the Bot Service JWT check
 # must let that one path through. The schedule_run event handler is registered by the module.
 HEALTH_ROUTE_ANCHOR = re.compile(
@@ -952,17 +976,44 @@ JWT_BYPASS_ANCHOR = re.compile(
     r'(?P=indent)[ \t]+return await handler\(request\)\n',
     re.MULTILINE,
 )
+ACTIVITY_BODY_LOG = re.compile(
+    r"(?ms)^(?P<indent>[ \t]+)(?:private_visualization = False\n(?P=indent))?try:\n"
+    r'(?P=indent)    body_bytes = await req\.read\(\)\n.*?'
+    r"^(?P=indent)except Exception as ex:\n"
+    r'(?P=indent)    logger\.warning\("Failed to log incoming request body: %s", ex\)\n',
+)
 
 
 def patch_schedule_routes(path: Path) -> bool:
     if not path.is_file():
         return False
     content = path.read_text(encoding="utf-8")
+    patched = ACTIVITY_BODY_LOG.sub(
+        r'\g<indent>logger.info("Received Activity request: content-length=%s", req.content_length)' + "\n",
+        content, count=1,
+    )
+    if "Failed to log incoming request body" in patched or "body_repr" in patched:
+        return False
+    patched = patched.replace(
+        '                "POST /activity/messages",\n'
+        '                context=parent_context,\n'
+        '                kind=SpanKind.SERVER,\n'
+        '                attributes={',
+        '                "POST /activity/messages",\n'
+        '                context=parent_context,\n'
+        '                kind=SpanKind.SERVER,\n'
+        '                record_exception=False,\n'
+        '                set_status_on_exception=False,\n'
+        '                attributes={',
+    ).replace(
+        'Status(StatusCode.ERROR, type(ex).__name__ if private_visualization else str(ex))',
+        'Status(StatusCode.ERROR, type(ex).__name__)',
+    ).replace('Status(StatusCode.ERROR, str(ex))', 'Status(StatusCode.ERROR, type(ex).__name__)')
     marker = HOST_PATCH_MARKERS["schedule"]
-    if "register_schedule_routes" in content:
-        if marker not in content:
+    if "register_schedule_routes" in patched:
+        if marker not in patched or patched != content:
             path.write_text(
-                with_host_marker(content, marker),
+                with_host_marker(patched, marker),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -981,7 +1032,7 @@ def patch_schedule_routes(path: Path) -> bool:
         )
         return match.group(0) + "".join(f"{indent}{line}\n" for line in body.splitlines())
 
-    patched, routes = HEALTH_ROUTE_ANCHOR.subn(_route, content, count=1)
+    patched, routes = HEALTH_ROUTE_ANCHOR.subn(_route, patched, count=1)
     patched, bypasses = JWT_BYPASS_ANCHOR.subn(_bypass, patched, count=1)
     if not (routes and bypasses):
         return False
@@ -1214,6 +1265,11 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     for name in (
         "run_first_stage.py",
         "test_first_stage.py",
+        "test_meeting_coordination_live.py",
+        "test_durable_tasks_live.py",
+        "recover_recent_tasks_live.py",
+        "collect_agent_trace.py",
+        "work_iq_readiness.py",
         "audit_existing_autopilot.py",
         "application_insights_incidents.py",
         "deploy_evaluation_agent.py",
@@ -1245,7 +1301,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
     entries = (".env", ".agent/", "first-stage.local.json", "first-stage.decisions.json", "first-stage-state.json",
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
                "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
-               "regression/existing-autopilot-backups/")
+               "regression/existing-autopilot-backups/", ".mcp/work-iq-readiness.json",
+               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")

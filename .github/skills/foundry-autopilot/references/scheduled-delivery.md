@@ -1,5 +1,13 @@
 # 定期実行と定期配信（B11）
 
+## Foundry Autopilot
+
+新規・更新とも Foundry Routines で同じagentの `schedule_tick` を起こす。
+Logic Apps は作成せず、既存workflowは定刻成功を確認して削除する。
+手順・依頼台帳・実機受入は [durable-requests.md](durable-requests.md) を参照する。
+
+以下は明示選択された App Service 自己ホストの互換実装。
+
 エージェントを「呼ばれたら答える人」から「決まった時間に自分から動く人」にするブロック。
 **登録は会話の中で行い、実行は対話なしで完結し、成果物は本人が選んだ経路に届く。**
 

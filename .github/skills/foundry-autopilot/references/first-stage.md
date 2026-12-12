@@ -166,7 +166,7 @@ python C:\work\teammate\scripts\run_first_stage.py --target C:\work\teammate --r
 ```
 
 `--resume` は公開済みのテンプレートを再発行しない。
-採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Logic App を設定し、
+採用後の委任スコープ、Dataverse ユーザー・ロール、Hub マスター行、写真、Foundry Routine を設定し、
 次のケースを **Teams Graph API** で実施する。Bot endpoint への偽 Activity、
 Foundry への直接ターン、評価キューだけの実行で代替しない。
 
@@ -196,7 +196,7 @@ python scripts/test_first_stage.py --target . --execute
 | 通常会話 | owner と採用済み agent user の1対1チャットに送信し、その agent user から最終返信が届く |
 | Foundry code execution（必須） | 実 Teams 1 対 1 から `code_interpreter` を呼び、独立に計算できる値と stdout、対象 Foundry version を照合 |
 | 会議調整 | Agent 365 Calendar で候補を検索し、owner だけを招待するテスト会議を作成。owner の予定表で件名・主催者・開始終了を照合し、会話で取り消した結果まで確認 |
-| 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` を最初に使う。M365 管理ポリシー、同意、権限、ツール制限で利用できない場合だけ Graph フォールバックを使い、実際に使った経路・理由を Hub / Application Insights へ残す。owner の独立 Graph 結果と Teams の「空き / 予定あり」を照合 |
+| 他人の空き状況（必須・読み取りのみ） | 採用済み agent user の統合 Work IQ `fetch /me` と `do_action /me/calendar/getSchedule` だけで照会する。拒否・未確認なら未合格。Hub / Application Insights の Work IQ 実行証跡と、owner の独立 Graph 結果および Teams の「空き / 予定あり」を照合 |
 | ニュース・Web 検索 | 実際の検索ツール呼び出しと出典リンク |
 | スキル・資料・OneDrive | スキルと作成／配信ツールの成功、同じターンに Teams へ届いたリンクを受取人として開き、実ファイル・組織内のみの共有・HTML の識別子、見出し、比較表、CSS、viewport、出典リンクを確認 |
 | スキルの提案 | 困りごとから会議フォローアップを提案し、依頼前に送信・更新しない。同じスキルの同期を評価 Hub で確認 |
@@ -208,7 +208,7 @@ python scripts/test_first_stage.py --target . --execute
 | メール取得 | 直前のテストメールだけを、エージェント自身の「送信済みアイテム」から検索。ツールの成功と照合用の本文値を確認 |
 | Work IQ 社員検索 | Agent user の `/me` の照合と、実際の検索結果・対象版を検証する。利用者委任の旧 `workiq-ask` は現行テンプレートの受入対象ではない |
 | Teams 別投稿 | 実際の認証主体と既存チャットの 2 人を検証し、指定本文の独立投稿が 1 件だけ届く。通常の返事は代用不可 |
-| 定期実行 | 1回だけの予定を会話で登録し、Logic App 自身の trigger を実行。成功した run と同じ識別子の schedule ログ・Teams 返信を確認 |
+| 定期実行 | 1回だけの予定を会話で登録し、agent identity の Foundry Routine を dispatch。同じ dispatch ID の completed run と識別子の schedule ログ・Teams 返信を確認 |
 | 日次ルーティン | 期限に余裕のあるテスト用日次ルーティンを登録・一覧で確認し、固有名を指定して取り消す。一覧から消えたことを確認 |
 | プレゼンス | agent user の Graph presence が Available / Busy / DoNotDisturb |
 | Hub 接続 | 同じ agentkey のマスター行・スキル同期と、**今回の識別子を含む query・response・toolcalls** を照合 |
@@ -222,19 +222,64 @@ frontmatter の `triggers` で同じ Skill を読み、履歴が増えても mod
 長時間の full E2E は 401 のときだけ共有 token をサイレント再取得して1回再送し、
 対話認証や測定漏れを成功に置き換えない。
 
+### Work IQ の設定を scaffold と並行して先行する
+
+`run_first_stage.py` は基盤の作成前に `.mcp/work-iq-readiness.json` を Git 除外して生成し、
+管理者への設定依頼と全13ツールのレビュー項目を渡す。既存の記録は再開時も維持する。
+管理者はその時点から承認済みの設定を保存し、開発者は反映を待たずに基盤構築・scaffold・発行を進める。
+管理者待ちだけを理由に独立した開発を停止しない。
+
+[MCP 管理の公式手順](https://learn.microsoft.com/microsoft-agent-365/admin/manage-plugins-skills-mcp-servers#review-and-approve-mcp-requests)
+では `AI Administrator` が Tools 管理と MCP 承認に対応する。Work IQ のポリシー記事そのものは最小ロール名を
+明記していないため、対象テナントで現在有効なロール（PIM の eligible のみでは不可）と実際の保存権限を確認する。
+管理者同意・agent user の Work IQ 委任・Exchange/Teams の権限は別工程。
+ロールをエージェント自身に付けたり、Global Administrator を既定で要求したりしない。
+
+保存した UTC 時刻と読み戻した値をローカル記録に残す。デプロイに時間がかかっても、
+経過時間から有効化済みとは判定しない。最大24時間の反映は上限の案内で、デプロイ完了時の有効化を保証しない。
+この生成処理は管理 API を呼ばず、設定を変更しない。Work IQ Policy の private API 契約が未観測なら、
+管理者のポータル操作で先行し、推測の endpoint や payload で自動適用しない。
+観測できた環境でのみ admin の plan → hash承認 → apply → read-back を使う。
+
+### 全ツールと CRUD のレビュー
+
+同じローカル記録の `tools` には全13ツールの実行目的・操作種別・読み戻し条件を生成する。
+`tools/list` の可視性だけでは合格にせず、各項目を `unmeasured` から個別に評価する。
+本人照合（Work IQ `/me`）、同じ実行版、Hub の成功した tool completion、実リソースの
+読み戻しを揃えて初めて合格とする。API エラー、未対応、ポリシー拒否はそのまま残す。
+
+| レビュー群 | 対象ツール | 合格の根拠 |
+|---|---|---|
+| 調査・検索 | `ask`, `discover`, `search_paths`, `retrieve` | 合成資料の一意な確認値・出典・対象範囲の一致。部分回答は未合格 |
+| スキーマ・機能 | `get_schema`, `call_function`, `list_agents` | 実スキーマ／関数の実結果。`list_agents` は社員検索ではない |
+| 読取 | `fetch`, `fetch_blob` | 採用ユーザー ID、合成データの値、ファイル SHA-256 |
+| 作成 | `create_entity` | 合成の本人主催予定1件、ID・件名・日時・参加者一致 |
+| 更新 | `update_entity` | 作成済み合成 fixture だけを更新し、変更対象と維持する値を再取得。未対応なら blocked |
+| 削除 | `delete_entity` | 合成 fixture の ID に限定し、不在と必要な取消通知を確認 |
+| action | `do_action` | 双方の共通空きが完全に一致。送信系 action は別の明示承認で試す |
+
+全リソースの CRUD を一括実行しない。作成 → 読取 → 更新 → 読取 → 削除 → 不在確認の順で、
+対象パスと ID を記録した使い捨て fixture のみを使う。更新・削除もテナント許可と本人の実行承認が必要。
+replace は独立ツール名ではない。現行スキーマに対応操作がある場合だけ別項目として承認・検証する。
+カレンダーの専用ガードで拒否される更新などを迂回しない。レビュー項目の生成は各ツールの実機合格ではない。
+
+初回の会議スキルは [人の回答によるタイマーなし E2E](meeting-coordination.md)
+を使う。協力者が Teams で手動回答してから再開し、テスト側でその人を代理操作しない。
+作成／取消だけの自動チェックは既存 `test_first_stage.py` の `meeting-create` / `meeting-cancel` が
+同じ版の Work IQ 作成・削除と受信を照合する。これだけで全13ツールや CRUD 全体を合格にしない。
+
 通常経路は Work IQ MCP の全13 tools を公開し、`setup_autopilot_instance.py` が採用済み agent user だけを principal とする
 `WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` の管理者同意を作成する。
-M365 管理センターでは **Agents → Tools → Work IQ MCP** の Block 状態、全13 tools の許可、
-同じ詳細パネルの Policy（create / update / replace / delete / action）を読み、必要な場合は
+M365 管理センターでは **Agents → Tools → Work IQ MCP** の使用可否、必要なツールの許可、
+同じ詳細パネルの Policy を別々に読み、必要な場合は
 **AI Administrator**（読み取りは AI Reader／Global Reader、広い代替は Global Administrator）で、
 承認済み plan のみ変更する。書き込みツールのランタイム実行は Teams の明示承認で個別に検査する。
-標準の目標状態は、Work IQ MCP の `Block` を解除し、13 tools を全て Allow、
-Policy の supported mutation を create / partial update / replace / delete / action の各項目で Allow にすること。
+ツールの公開と実効許可は別であり、受入対象に必要なパス・操作だけを許可する。
 `do_action /me/calendar/getSchedule` は読み取りだけだが action カテゴリに属するため、この Policy と
 path allowlist の両方を runtime で確認する。保存後は UI の applied 表示で止めず、保存値を read-back し、
-実 Tools call を送る。ポリシー反映には最大24時間かかる場合がある。
-変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残して
-[Microsoft Graph の `getSchedule`](https://learn.microsoft.com/graph/api/calendar-getschedule) へフォールバックする。
+反映を待って対象ランタイムで検証する。ポリシー反映には最大24時間かかる場合がある。
+予定作成の 403 は [書き込みの切り分け手順](troubleshooting.md#114-work-iq-の-create_entity--delete_entity-が拒否され予定を作成取消できない)に従い、自動再試行しない。
+変更を適用できない、または Work IQ の実行時 `403` が残る場合は、その失敗を証跡に残し、Graph で代替しない。
 Agent 365 Calendar MCP に `getSchedule` が公開されていることや、利用者本人の Work IQ 委任を前提にしない。
 開発者の既存予定表に空きと予定ありの両方がある日を検証に使い、予定を作成しない。予定件名・本文はモデルに渡さない。
 比較できる日がない、Exchange が返さない、利用した経路が証跡に残らない、または実行版が一致しない場合は未合格とする。
@@ -247,7 +292,7 @@ Agent の実行時認証とは別である。旧 `workiq-ask` は現行テンプ
 資料も同じ受取人の Work IQ 委任で検証し、Teams から取得した同一リンクに対する view 権限と
 `fetch_blob` の実バイトを照合する。Graph 403 を無条件に読み替えず、選択した読み取り経路も証跡に記録する。
 
-進捗通知、空の最終返信、過去の会話ログ、Logic App の HTTP 202 だけでは合格にしない。
+進捗通知、空の最終返信、過去の会話ログ、Routine の受付だけでは合格にしない。
 ツールは呼び出し名だけでなく `tool.execution_complete` の成功と、成果物・配信などの観測結果を確認する。
 Application Insights の `Acceptance turn completed: <識別子>` と対応する Hub レコードを照合し、
 送信 API の成功、コンテナ到達、モデル／ツールの実行、最終返信を別々に判定する。

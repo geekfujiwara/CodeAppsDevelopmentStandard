@@ -2,7 +2,7 @@
 
 A Foundry hosted session stops after its idle timeout, and everything in memory stops with it,
 including the Copilot SDK's own in-process scheduler. So schedules live in the Foundry state store,
-and an Azure Logic App calls the agent's Invocations endpoint on a timer. The tick runs whatever is
+and a Foundry Routine calls the agent's Invocations endpoint on a timer. The tick runs whatever is
 due as a proactive turn in the conversation the schedule was made in, then stops its own session so
 the compute is released until the next tick.
 
@@ -159,6 +159,7 @@ def describe(schedule: dict[str, Any]) -> str:
 class Rows(Protocol):
     """Where schedules are kept: one row per schedule, optimistic concurrency by ETag."""
 
+    async def create(self, key: str, value: dict[str, Any]) -> None: ...
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None: ...
     async def get(self, key: str) -> tuple[dict[str, Any], str] | None: ...
     async def delete(self, key: str) -> None: ...
@@ -169,19 +170,28 @@ class Rows(Protocol):
 class StateStoreRows:
     """The Foundry state store, reached with the agent's own identity."""
 
-    def __init__(self, credential: Any) -> None:
+    def __init__(self, credential: Any, *, name: str = STORE_NAME, ttl: int = NEVER_EXPIRE) -> None:
         self._credential = credential
         self._store: Any = None
+        self._name = name
+        self._ttl = ttl
 
     async def _get(self):
         if self._store is None:
             from azure.ai.agentserver.core.storage import FoundryStateStore
 
             self._store = await FoundryStateStore.get_or_create(
-                STORE_NAME, self._credential, item_ttl_seconds=NEVER_EXPIRE,
-                description="AI teammate schedules (B11)",
+                self._name, self._credential, item_ttl_seconds=self._ttl,
             )
         return self._store
+
+    async def create(self, key: str, value: dict[str, Any]) -> None:
+        from azure.ai.agentserver.core.storage import FoundryStorageConflictError
+
+        try:
+            await (await self._get()).create_item(key, value)
+        except FoundryStorageConflictError:
+            raise Conflict(key) from None
 
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None:
         from azure.ai.agentserver.core.storage import FoundryStoragePreconditionError
@@ -237,6 +247,11 @@ class MemoryRows:
 
     def __init__(self) -> None:
         self._rows: dict[str, tuple[dict[str, Any], str]] = {}
+
+    async def create(self, key: str, value: dict[str, Any]) -> None:
+        if key in self._rows:
+            raise Conflict(key)
+        await self.put(key, value)
 
     async def put(self, key: str, value: dict[str, Any], etag: str | None = None) -> None:
         if etag is not None and (key not in self._rows or self._rows[key][1] != etag):
@@ -485,7 +500,9 @@ def _token_object_id(token: str) -> str:
     return claims.get("oid", "")
 
 
-async def post_run_event(schedule: dict[str, Any], token_provider: TokenProvider) -> None:
+async def post_run_event(
+    schedule: dict[str, Any], token_provider: TokenProvider, *, event: str = RUN_EVENT,
+) -> None:
     """Wake the teammate in the stored conversation through its own Activity route.
 
     The Activity session is bound to the teammate's instance identity, which is what may post as
@@ -504,7 +521,7 @@ async def post_run_event(schedule: dict[str, Any], token_provider: TokenProvider
         recipient.setdefault("agenticAppBlueprintId", blueprint)
     activity = {
         "type": "event",
-        "name": RUN_EVENT,
+        "name": event,
         "id": uuid.uuid4().hex,
         "channelId": reference.get("channelId") or "msteams",
         "serviceUrl": reference.get("serviceUrl"),

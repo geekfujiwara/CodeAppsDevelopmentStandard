@@ -116,7 +116,7 @@ def assert_case(case: dict, turn: dict, prefix: str, marker: str) -> None:
             call for call in calls
             if call.get("success") is True and call.get("name") == "get_calendar_availability"
         ]
-        require(len(successful) == 1, "Expected one successful Work IQ-first calendar tool call.")
+        require(len(successful) == 1, "Expected one successful Work IQ calendar tool call.")
         require(not any(
             call.get("name") not in {"get_calendar_availability", "task_complete", "report_intent", "update_todo"}
             for call in calls),
@@ -1060,8 +1060,8 @@ class Acceptance:
                 time.sleep(self.poll)
         raise TimeoutError(f"No Application Insights evidence for Agent Skill {expected}.")
 
-    def calendar_evidence(self, marker: str) -> dict:
-        stem = f"Calendar availability evidence: {marker} "
+    def work_iq_operation_evidence(self, marker: str, label: str, detail: str = "") -> None:
+        stem = f"{label} evidence: {marker} "
         prefix = f"{stem}version={self.runtime_version} "
         require(re.fullmatch(r"[1-9][0-9]*", self.runtime_version) is not None, "Expected runtime version is missing.")
         resource_id, workspace_guid = self.trace_target()
@@ -1075,34 +1075,20 @@ class Acceptance:
         with self.auth.get_session(f"{LOGS}/.default") as logs:
             while time.monotonic() < deadline:
                 body = self.request(logs, "GET", f"{LOGS}/v1/workspaces/{workspace_guid}/query", params={"query": query})
-                require(not body.get("error"), "Application Insights returned a partial calendar query result.")
+                require(not body.get("error"), f"Application Insights returned a partial {label} query result.")
                 rows = {row[0] for row in body["tables"][0]["rows"]}
                 require(all(message.startswith(prefix) for message in rows),
-                        "Calendar availability evidence came from a different container version.")
+                        f"{label} evidence came from a different container version.")
                 if rows:
-                    parsed = []
-                    for message in rows:
-                        match = re.fullmatch(
-                            rf"{re.escape(prefix)}route=(workiq|graph-fallback)"
-                            r"(?: fallbackReason=([a-z0-9-]+))? outcome=([a-z0-9-]+)", message
-                        )
-                        require(match is not None, "Unexpected calendar availability evidence shape.")
-                        parsed.append(match.groups())
-                    routes = {(route, outcome) for route, _, outcome in parsed}
-                    require(len(routes) == 1, "Calendar availability reported multiple execution routes.")
-                    route, outcome = next(iter(routes))
-                    require(outcome == "verified", f"Agent calendar availability did not verify ({outcome}).")
-                    reasons = {reason for _, reason, _ in parsed if reason}
-                    require(len(reasons) <= 1, "Calendar fallback reported multiple failure reasons.")
-                    return {
-                        "runtimeVersion": self.runtime_version,
-                        "agentIdentityVerified": True,
-                        "route": route,
-                        "fallbackUsed": route == "graph-fallback",
-                        "fallbackReason": next(iter(reasons)) if reasons else None,
-                    }
+                    require(rows == {f"{prefix}{detail}route=workiq outcome=verified"},
+                            f"{label} did not verify a Work IQ-only outcome.")
+                    return
                 time.sleep(self.poll)
-        raise TimeoutError("No version-bound App Insights evidence of an agent-identity calendar lookup.")
+        raise TimeoutError(f"No version-bound Application Insights evidence for {label}.")
+
+    def calendar_evidence(self, marker: str) -> dict:
+        self.work_iq_operation_evidence(marker, "Calendar availability")
+        return {"runtimeVersion": self.runtime_version, "agentIdentityVerified": True, "route": "workiq"}
 
     def calendar_fixture(self) -> tuple[str, datetime, datetime, str]:
         me = self.request(self.graph, "GET", f"{GRAPH}/me", params={"$select": "id,mail,userPrincipalName"})
@@ -1264,25 +1250,36 @@ class Acceptance:
         raise TimeoutError("The test meeting was not cancelled; inspect the marked calendar event.")
 
     def schedule(self, marker: str, sent_at: str) -> None:
-        # Invoke the real Logic App trigger, not a direct Foundry invocation under the developer's identity.
         time.sleep(150)
-        name = self.env.get("SCHEDULE_LOGIC_APP_NAME") or f"{self.env['AGENT_NAME']}-schedule"
-        workflow = (f"{ARM}/subscriptions/{self.env['AZURE_SUBSCRIPTION_ID']}/resourceGroups/"
-                    f"{self.env['AZURE_RESOURCE_GROUP']}/providers/Microsoft.Logic/workflows/{name}")
-        started = datetime.now(timezone.utc)
-        self.request(self.arm, "POST", f"{workflow}/triggers/Every_tick/run?api-version=2016-06-01")
-        deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            runs = self.collection(self.arm, f"{workflow}/runs?api-version=2016-06-01&$top=10")
-            if any(run.get("properties", {}).get("status") == "Succeeded"
-                   and graph_time(run["properties"]["startTime"]) >= started for run in runs):
-                turn = self.wait_turn(marker, "schedule")
-                assert_case({"id": "schedule-run", "tools": ["web_search|websearch"], "links": True},
-                            turn, self.prefix, marker)
-                self.wait_reply(turn, sent_at)
-                return
-            time.sleep(self.poll)
-        raise TimeoutError("No successful Logic App run and correlated schedule result.")
+        name = f"{self.env['AGENT_NAME']}-schedule"
+        url = f"{self.env['FOUNDRY_PROJECT_ENDPOINT'].rstrip('/')}/routines/{name}"
+        headers = {"Foundry-Features": "Routines=V2Preview"}
+        with self.auth.get_session("https://ai.azure.com/.default") as ai:
+            routine = self.request(ai, "GET", f"{url}?api-version=v1", headers=headers)
+            action = routine.get("action") or {}
+            require(routine.get("enabled") is True
+                    and (routine.get("authorization") or {}).get("identity") == "agent"
+                    and action.get("agent_name") == self.env["AGENT_NAME"]
+                    and action.get("type") == "invoke_agent_invocations_api"
+                    and action.get("input") == {"type": "schedule_tick"},
+                    "The native schedule routine does not match the agent-identity tick contract.")
+            dispatched = self.request(ai, "POST", f"{url}:dispatch_async?api-version=v1", headers=headers, json={})
+            dispatch_id = dispatched.get("dispatch_id")
+            require(bool(dispatch_id), "Native routine did not return a correlated dispatch ID.")
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                runs = self.request(ai, "GET", f"{url}/runs?api-version=v1&limit=100", headers=headers)
+                matched = [run for run in runs.get("data", []) if run.get("dispatch_id") == dispatch_id]
+                require(not any(run.get("phase") in {"failed", "cancelled"} for run in matched),
+                        "The native schedule routine dispatch failed.")
+                if any(run.get("phase") == "completed" and run.get("error_status_code") is None for run in matched):
+                    turn = self.wait_turn(marker, "schedule")
+                    assert_case({"id": "schedule-run", "tools": ["web_search|websearch"], "links": True},
+                                turn, self.prefix, marker)
+                    self.wait_reply(turn, sent_at)
+                    return
+                time.sleep(self.poll)
+        raise TimeoutError("No completed Foundry routine dispatch and correlated Teams schedule result.")
 
     def routine(self) -> None:
         title = self.run_id + "-routine"
@@ -1491,13 +1488,7 @@ class Acceptance:
         if runtime:
             result.update(runtime)
         if availability:
-            fallback_reason = None
-            if availability["fallbackUsed"] and not availability.get("fallbackReason"):
-                fallback_reason = "workiq-unavailable"
-            result["calendarAvailability"] = {
-                **availability, "matchedSlots": len(expected_slots),
-                **({"fallbackReason": fallback_reason} if fallback_reason else {}),
-            }
+            result["calendarAvailability"] = {**availability, "matchedSlots": len(expected_slots)}
         if skill:
             self.wait_skill(skill["name"])
             result["skillEvidence"] = skill
@@ -1516,11 +1507,14 @@ class Acceptance:
         if case.get("customSkill") == "create":
             result["customSkill"] = self.verify_custom_skill_created()
         if case["id"] == "internal-mail":
+            self.work_iq_operation_evidence(marker, "Mail send")
             mail = self.received_mail(marker, sent["createdDateTime"])
             result["receivedMailId"] = mail["id"]
             if self.use_work_iq:
                 version = self.work_iq_mail(marker, mail["internetMessageId"])
                 result["workIq"] = {"tool": "fetch", "toolboxVersion": version}
+        elif case["id"] in {"meeting-create", "meeting-cancel"}:
+            self.work_iq_operation_evidence(marker, "Calendar write", f"operation={case['id'][8:]} ")
         elif case["id"] == "owner-chat":
             posted = self.wait_agent_message(sent["createdDateTime"], f"通知 {marker}", exclude_id=reply["id"])
             result["postedMessageId"] = posted["id"]

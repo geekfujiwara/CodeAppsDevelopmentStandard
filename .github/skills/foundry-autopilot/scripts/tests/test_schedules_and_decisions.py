@@ -148,6 +148,29 @@ class HostPatchTests(unittest.TestCase):
         self.assertIn("if is_email and not response:\n            return\n        if is_email:", patched)
         compile(patched, str(self.path), "exec")
 
+    def test_schedule_patch_removes_activity_payload_and_exception_text_logs(self):
+        source = UPSTREAM_HOST.replace("        async def jwt_with_health_bypass", '''        async def entry(req):
+            try:
+                body_bytes = await req.read()
+                body_repr = body_bytes.decode("utf-8")
+                logger.info("body=%s", body_repr)
+            except Exception as ex:
+                logger.warning("Failed to log incoming request body: %s", ex)
+            try:
+                await start_agent_process(req)
+            except Exception as ex:
+                request_span.set_status(Status(StatusCode.ERROR, str(ex)))
+                raise
+
+        async def jwt_with_health_bypass''')
+        self.path.write_text(source, encoding="utf-8")
+        self.assertTrue(scaffold.patch_schedule_routes(self.path))
+        patched = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("body_repr", patched)
+        self.assertNotIn("str(ex)", patched)
+        self.assertIn("content-length=%s", patched)
+        compile(patched, str(self.path), "exec")
+
     def test_unknown_shape_is_reported(self):
         self.path.write_text("class Host:\n    pass\n", encoding="utf-8")
         self.assertFalse(scaffold.patch_schedule_routes(self.path))

@@ -2079,8 +2079,9 @@ AppTraces | where TimeGenerated > ago(4d)
 1. **セッションは作成時の version に固定される**（一番効く）。hosted agent は会話ごとに
    VM 分離のセッションを持ち、`$HOME` を保存したまま休止・再開する。
    [Learn](https://learn.microsoft.com/azure/foundry/agents/how-to/manage-hosted-sessions) の通り
-   「Each session is bound to a single version at creation time」なので、同じ Teams チャットは
-   version を何回作っても**最初の version のまま**動く。`@latest` は新しいセッションにしか効かない。
+   「Each session is bound to a single version at creation time」。ただし Teams チャットと
+   Hosted session の対応が永続するとは限らないため、同じチャットが常に最初の version で
+   動くと決めつけない。各ターンの request span と評価Hubの実行版を照合する。
 
    ```powershell
    # どの version に固定されているか
@@ -2652,22 +2653,18 @@ Teams の利用者本人の Work IQ 委任トークンとは限らない。
 3. agent user の権限でよい処理は、`WorkIQAgent.Ask` / `WorkIQ.Read` / `WorkIQ.Act` をその agent user だけに
    `consentType=Principal` で付与し、ToolingManifest は M365 管理センターで許可した13 tools に合わせる。
 4. 空き状況は Work IQ の `fetch /me` と `do_action /me/calendar/getSchedule` の実結果から検証する。
-   `未確認`・`取得できず`・policy / consent / 403 を
-   成功扱いせず、Graph の read-only `getSchedule` フォールバックを許可する。
-5. Work IQ が必要項目を全て返したら、同じターンで Graph fallback を呼ばない。Copilot SDK hook が拒否する。
-
-**フォールバック条件**: VS Code 統合ブラウザがない、保存済み Edge プロファイルを利用できない、
-必要な M365 管理権限がない、または read-back 後も tenant policy が Work IQ を拒否する場合。
-このときだけ agent user の private 1 対 1 と内部ドメインを再確認し、イベント詳細を渡さない Graph
-`getSchedule` を使う。応答では `route=workiq` / `route=graph-fallback`、fallback 理由、
-対象 Foundry version と Hub のツール結果を分離して記録する。
+   `未確認`・`取得できず`・policy / consent / 403 は失敗として理由を伝える。
+5. Work IQ の失敗後は Copilot SDK hook が同一ターンの個別 Calendar / Mail / Teams MCP への切り替えを拒否する。
+   Graph は検証者の独立した読み取りに限って使い、実行経路の代わりにしない。
 
 **恒久対策済み**:
 `grant_agent_graph_scopes.py` の `--principal-id`、
 `setup_autopilot_instance.py` の agent user 限定 Work IQ 同意、
 `responses_mcp_tool()` の token gate / 13-tool allowlist、
 `work_iq_ask_verified()` の部分回答・policy denial 判定、
-`test_first_stage.py` の Work IQ-first / fallback E2E で毎回検証する。
+`CopilotBrain` の失敗 hook と `work_iq_result_failed()` でツール例外・構造化エラーからの切り替えを止める。
+`publish_foundry_autopilot.py` の `check_work_iq_routes()` は旧 Graph ハンドラーが残る生成済みプロジェクトの発行を拒否し、
+`test_first_stage.py` の `work_iq_operation_evidence()` は対象バージョンの Work IQ 成功だけを受け入れる。
 
 ## 113. 会話履歴を付けた後の識別子が、今回の受入ターンではなく直前ターンになる
 
@@ -2682,18 +2679,25 @@ Application Insights では前の `accept-...-workiq-calendar` 等が記録さ�
 Skill execution、Calendar evidence、`Acceptance turn completed` はこの関数か同じ末尾選択を使う。
 生成 runtime と template の両方を `test_eval_turns.py` で実行し、片方だけ `re` import や helper が欠けることも止める。
 
-## 114. Work IQ の `create_entity` / `delete_entity` が拒否された後、モデルが Calendar fallback を呼ばない
+## 114. Work IQ の `create_entity` / `delete_entity` が拒否され、予定を作成・取消できない
 
-**症状**: Hub には `server=workiq, name=create_entity, success=false` が残る。
-post-tool failure hook が `fallback=required` でも、同じターンで Calendar MCP が実行されない。
+**症状**: Hub に予定の作成・取消ツールの失敗が残り、予定の変更は確認できない。
 
-**原因**: MCP の server と tool が別フィールドで届き、hook の tool 名だけでは Work IQ を識別できない場合がある。
-また `additionalContext` は必須実行ではなく、モデルの次回判断に依存する。
+**原因**: Work IQ の同意、テナントポリシー、Exchange 権限、対象イベントの照合は別々に失敗する。
+
+**切り分け**:
+
+1. M365 管理センターの **Agents → Tools → Work IQ MCP** で、サーバーの使用可否、ツール制限、対象パスと操作のポリシーを別々に確認する。サーバーが「使用可能」でも書き込みを許可したことにはならない。テナント既定と信頼プラットフォームの設定を区別し、Foundry にホストされているだけで信頼プラットフォームの設定が適用されるとは判断しない。
+2. 承認済みの設定変更後は、保存した値を読み戻す。[Microsoft の案内](https://learn.microsoft.com/microsoft-365/copilot/extensibility/work-iq/mcp/policy-governance-mcp)では、テナントへの適用に最大24時間かかる場合がある。変更直後の 403 だけで設定が無効、または追加権限が必要とは判断しない。反映を待ち、前回の依頼で予定が作成されていないことを受信側で確認してから、新しい一意な合成件名で [単独招待テスト](meeting-coordination.md#単独招待で書き込みだけを検証する) を1回だけ行う。結果不明なら停止し、自動再試行しない。
+3. 実環境では、設定変更直後は 403 が続いたが、時間を置いた後に同じランタイム版の採用エージェントの委任 Work IQ で予定作成に成功し、受信側で招待1件を確認した。どちらのポリシーが適用されたか、403 の厳密な原因は未確認。反映待ち後も拒否される場合は、対象操作の実効ポリシー、OAuth／Exchange 権限と Work IQ の拒否詳細を管理者と確認する。
+4. Teams ではチャット作成とメッセージ投稿を別々に照合する。`create_entity /chats` が成功しても、続く `/chats/{id}/messages` が `Access denied by WorkIQ policy` で拒否される場合がある。同じターンの評価Hubと Application Insights を照合し、どの操作が成功・拒否されたかを区別する。通知や予定の再送前には既存の結果を確認し、結果不明なら停止する。拒否文だけで設定項目や適用ポリシーを断定せず、管理者へ実効設定と拒否理由の確認を依頼する。
+5. 本人の承認チェックでツール呼び出し前に止まった場合と、Work IQ が返した 403 を分ける。「試してくれる？」や拒否・許可を尋ねる文は送信承認として扱わない。曖昧なら対象と内容を明示して再確認する。承認を得ても Work IQ の拒否が解消するとは限らない。対応可能な場合は `get_schema` 等の読み取り専用ツールで対象操作を調査し、前回の結果と設定の反映を確認する。`/messages/{id}/replies` の[公開不具合報告](https://github.com/microsoft/work-iq/issues/227)は通常の `/messages` とは別のパスであり、同一原因とは扱わない。
+6. Foundry Toolbox MCP の `require_approval` はエージェント実行時の確認要否であり、Work IQ のテナントポリシー、委任 OAuth、対象ユーザー権限とは別。`require_approval=never` にしても Work IQ の書き込み権限は付与されず、403 の修復にもならない。必要な場合だけ `configure_work_iq.py --runtime-catalog --disable-runtime-approval` で version 作成 plan を確認し、承認した `PLAN_HASH` を `--apply --expected-hash` に渡す。既定は変更せず、新しい不変 version の read-back と全ツール discovery 後に promote する。
 
 **対処（恒久対策済み）**: `create_calendar_event` / `cancel_calendar_event` を custom tool にし、
-Work IQ の `create_entity` / `delete_entity`、identity read-back、明確な consent / policy 拒否、
-Graph fallback、結果照合を1回の handler 内で完結させる。transport failure のように副作用不明な場合は
-fallback せず失敗とする。raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。
+Work IQ の `create_entity` / `delete_entity` だけで実行する。拒否・結果不明は失敗として返し、同じ操作を別経路で再実行しない。
+raw Work IQ 予定書き込みは pre-tool hook で専用 tool へ案内する。取消は同じ件名の単一の本人主催イベントに限る。
+`test_first_stage.py` の `work_iq_operation_evidence()` は同一実行版の Work IQ 成功を要求する。保存済みのポリシー表示だけでは合格にしない。
 
 ## 115. Teams の履歴画像は見えるのに、Code Interpreter から原本 JPEG を読めない
 
@@ -2793,7 +2797,7 @@ primary key に設定し、作成後はそのIDでread-backする。POSTの結�
 
 - `publish_foundry_autopilot.py` は Work IQ resource app と3 delegated scopesを必須として発行する。
   resource app がテナントに無い場合はpreflightで停止する。
-- `setup_autopilot_instance.py` は Work IQ agent-user-only consentを必須工程にし、失敗をcalendar fallbackへ黙って落とさない。
+- `setup_autopilot_instance.py` は Work IQ の agent user 限定同意を必須とし、失敗時は該当機能の検証を止める。
 - `search_company_people` が Work IQ の `/me?$select=id` で採用済みagent identityを照合してから、
   active Member の `/users?$search="displayName:<query>"` を1回だけ読む。
 - tool failureを「社員が存在しない」と言い換えず、未完了として返す。社員検索に `list_agents` /
@@ -2848,7 +2852,7 @@ roleにwriteが混ざる、または同名fileが過去linkのcontentを置換�
 - identityが空、複数、role追加、scopeがusers以外はHTTP 200でも失敗として扱う。
 - `presentation-brief` E2Eは `scope=users` のリンクから実PPTXを再取得して照合する。
 
-## 125. Work IQ sendMail のpolicy拒否後にモデルがfallbackせず、承認済みメールが止まる
+## 125. Work IQ sendMail のポリシー拒否で承認済みメールが止まる
 
 **症状**: `internal-mail` は `do_action /me/sendMail` が403/policy deniedで失敗した時点で終わり、
 Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作られない。
@@ -2858,9 +2862,8 @@ Mail MCPやGraph `sendMail`へ進まない。送信済みアイテムも作ら�
 - 承認済み社内メールは `send_approved_email` へ決定論的にルーティングする。
   raw Work IQ `do_action /me/sendMail` はpre-tool hookでdenyし、同じ引数をwrapperへ渡す。
 - wrapperは認証済みowner・private 1対1・内部domain・明示承認を検証し、
-  Work IQを先に1回試す。明確なconsent/policy拒否だけ同じrecipient/subject/bodyでGraphへ1回fallbackする。
-- transport failure・未知の結果では送信を増やさない。fallback成功時だけ送信済み保存を完了扱いにし、
-  `internal-mail` と `mail-retrieve` が同じcanaryを独立照合する。
+  Work IQ だけで送信する。拒否、通信失敗、結果不明では再送せず、送信済みと報告しない。
+- `internal-mail` は同じバージョンの Work IQ 送信証跡を要求する。`mail-retrieve` と同じ目印で受信・再取得を照合する。
 
 ## 126. 添付画像や Entra 写真を指定しても、agent user の顔写真が初回E2Eに含まれない
 
@@ -3069,3 +3072,90 @@ File列へ元のMIMEを`Content-Type`に入れると、Dataverse Web APIが`415 
 Code Apps connectorのFile/Image operationを使う場合も、base64 / `$content`をCSP安全な`data:`
 URLへ正規化し、不正なbase64はUI linkを作る前に拒否する。PDFは既定CSPでframeを広げず、
 download linkへする。
+
+## 138. 会議の Foundry 単発ルーチンが Invocations で失敗する
+
+ルーチンの作成・設定の読み戻しが成功し、同じ JSON を直接 Invocations に送ると HTTP 200 でも、単発実行では
+`timer_delivery` が HTTP 400 `unsupported type` で失敗することがある。Routines が送った本文の形は未確定。
+これは発火しなかった場合や Work IQ の拒否とは別なので、エージェント権限の追加や旧 Logic App への切り替えで補わない。
+`publish_foundry_autopilot.py --check` は `MEETING_ROUTINE_VERIFICATION_NAME` の実行履歴1件が正常完了でなければ
+有効化を止める。直接呼び出しや `queued` だけでは合格にしない。ホストのマネージド ID による作成と Activity の本人委任は別途実測する。
+`meeting_state.py` は単発時刻・宛先・エージェント ID・入力を読み戻し、履歴の `timer_delivery` を確認できない場合は
+Teams の期限処理を開始しない。旧 Logic App には切り替えない。ルーチン起動済みでも Activity で採用ユーザーの
+Work IQ 委任が取得できない場合は招待しない。
+
+**限定対策**: `/invocations` は直接JSONまたはJSON文字列を処理し、`input`・`payload`・`body`・`data`・`value`
+のうち既知typeを持つwrapperが一意な場合だけ中身を取り出す。複数候補・未知形状は拒否する。
+形状ログには許可したキー名・値の型・その他キー数だけを出し、本文値や要求のContent-Typeは記録しない。
+サーバー側の `aiohttp.web.Request.json()` にクライアント側の `content_type` 引数を渡すと全入力が HTTP 500 になるため、
+実 HTTP リクエストで正常 JSON と不正 JSON を回帰検証する。モックだけでは引数不一致を見逃す。
+読み取り専用の合成入力では `timer_delivery` 正常完了と発行ゲートを実測したが、配送された本文の形は未確定。
+これは原因の証明や会議 E2E の合格ではなく、ホストの ID による登録・Activity の委任と Work IQ は別途検証する。
+
+## 139. Hosted agent の Trace と Application Insights を照合する
+
+Foundry の Trace タブにある Hosted agent のスパンは、接続された Application Insights に保存される。
+別々の証跡と二重計上せず、[公式ガイド](https://learn.microsoft.com/azure/foundry/observability/quickstarts/quickstart-tracing-hosted-agent) と
+[Logs Query API](https://learn.microsoft.com/azure/azure-monitor/logs/api/request-format) に従って、
+同一 `OperationId` の requests・dependencies・traces・exceptions を API で取得する。
+requestId の検索一致が評価用にコピーされた会話や LLM 入力履歴に含まれる場合があるため、
+文字列一致を元のツール実行証跡とは扱わない。`--expected-agent` と `--expected-version` を
+併用して request span の主体・版を照合する。欠落・不一致は終了コード2で停止する。
+この照合は業務操作や配信の成功判定ではない。
+Graph のチャット作成と投稿は別権限の操作だが、API で対応していることは対象テナントでの
+許可を意味しない。Work IQ の policy 拒否を別経路へ自動転送せず、経路変更は組織による
+対象操作の許可と採用エージェント本人の権限を確認した独立の設計判断として扱う。
+
+```powershell
+python .github/skills/foundry-autopilot/scripts/collect_agent_trace.py `
+  --env .env --trace-id <32桁のtrace-id> `
+  --start <ISO8601開始時刻> --end <ISO8601終了時刻> `
+  --expected-agent <対象agent名> --expected-version <実行版番号> `
+  --raw-output <Git管理外の新規ローカルファイル>
+```
+
+取得先は指定 project の一意の Application Insights 接続で、期間は最大7日、終了時刻は含まない。
+接続が曖昧、部分応答、件数超過、データなしなら停止する。span 欠落や保持期限、
+記録されない入力・出力は未計測であり成功ではない。クエリ結果は機微な本文・ID・トークンを
+含み得るため、`--raw-output` なしでは件数のみ表示し、生データを PR・Issue・公開 artifact に
+載せない。出力先は事前に Git 管理外と確認し、既存ファイルは上書きしない。
+
+実行版は request span の属性と評価Hubを照合し、親子 span・例外・時刻・結果を比較する。
+Activity Protocol のエラー、Work IQ のポリシー拒否、Graph プレゼンスの403は別々に記録し、
+近接する成功やエラーだけで因果を断定しない。Teams の最終回答到達と業務操作の結果は
+受信側・評価Hub・必要な読み戻しで独立検証する。結果不明の送信・予定作成を自動再送しない。
+修正可能な原因が判明したら対象テスト・プレデプロイを通して最新を配備し、同じ安全なシナリオを
+実機で再検証する。原因が不足する場合は再配備を修復済みと扱わず、必要な追加証跡を示す。
+
+## 140. M365 管理センターで公開承認しても非開発者が `ActivityUserRbacDeniedException` で拒否される（恒久対策）
+
+**症状**: M365 管理センターで Agent template を承認（`publish_approval_status == "approved"`）し、Teams のカタログから一般社員がエージェントを開けても、1対1 チャットで話しかけると無応答になり、Application Insights に `ActivityUserRbacDeniedException` が記録される。
+
+**原因**: 初回 `microsoft365/publish` は `authorization_schemes: [{"type": "BotServiceRbac"}]` と `access_boundaries: ["*.developers"]` を設定する。M365 側の承認だけでは Foundry エンドポイントの `.developers` RBAC 境界は外れない。また、`AccessBoundary` スキームは単独指定専用のため `Entra` を要する Foundry Routine と同一エンドポイントで併用できない。
+
+**恒久対策**: M365 承認完了後に `publish_foundry_autopilot.py --enable-tenant-access --execute` を実行する。`publish_approval_status == "approved"` を事前検証したうえで `PATCH /agents/{name}?api-version=v1` により `authorization_schemes: [{"type": "BotServiceTenant"}, {"type": "Entra"}]` と `protocols: ["activity", "invocations"]` を設定・読み戻す。これにより既存の採用済み ID と Foundry Routine を維持したまま同一テナントの非開発者が会話可能になり、業務情報アクセスはアプリ層（`team_access.py` / `owner_sharing.py`）で分離される。
+
+## 141. アカウントレベルモデルで `AIProjectClient.get_openai_client()` の `responses.create` が空出力になる（恒久対策）
+
+**症状**: `COPILOT_MODEL_ENDPOINT` にアカウントエンドポイントを指定してアカウントレベルモデルを使う環境で、`AIProjectClient.get_openai_client()`（`/api/projects/<project>/openai/v1`）経由の `responses.create` が HTTP 200 なのに `output: []`（`output_text == ""`）を返し、一般会話フォールバック（`_general_conversation`）が空応答になる。
+
+**恒久対策**: `teammate_agent.py` で `model_provider == "azure"` かつ `COPILOT_MODEL_ENDPOINT` が設定されている場合は、`azure_account_origin(project_endpoint, model_endpoint) + "/openai/v1"` と `get_bearer_token_provider(credential, FOUNDRY_SCOPE)` を使う `AsyncOpenAI` を構成する。
+
+## 142. 個人 OneDrive / SharePoint の `/permissions` 仕様差と Activity セッション間の State Store 分離（恒久対策）
+
+**症状**: チーム外利用者からの持ち主承認共有で、(1) SharePoint ドキュメントライブラリではファイル作成者個人に `owner` ではなく `write` ロールが付き、(2) 個人 OneDrive（`driveType == "business"`）では非所有者のエージェントから `/drives/{id}` の `owner` や `/permissions` の他ユーザー権限行がプライバシー保護で省略され、(3) 依頼者と承認者で別々の Activity セッションになるためローカル State Store が共有されない。
+
+**恒久対策**: `owner_sharing.py` で `expand_document_hosts` により `*.sharepoint.com` と `*-my.sharepoint.com` を相互展開し、SharePoint 作成者（`write` + `createdBy` 一致）と個人 OneDrive 所有者（`createdBy` / `/permissions` の `owner` 行）の両方を検証する。状態保存は `RemoteSharingRows` で `/invocations?api-version=v1&agent_session_id=owner-sharing-admin` 経由の単一 State Store と ETag を使う。
+
+## 143. `.md` / `.svg` 添付が別コンテナーから読めない・同僚連絡で二度聞き／アクセス不能 URL／挨拶重複が起きる（恒久対策）
+
+**症状**:
+1. Hosted コンテナーではセキュリティ上 `builtin:view` を無効化しているため、`$HOME/incoming` に保存された `.md` や `.svg` を別コンテナーの `code_interpreter` から開こうとして失敗する。
+2. 同僚への返信指示（「返信して」「送って」「Ok」）が `untrusted_content.py` の厳格すぎる正規表現に弾かれ、定型承認文の復唱を要求する。
+3. 毎回 `POST /chats` を呼ぶと Teams が `membersAdded` を再送してウェルカム挨拶が重複し、さらにエージェントと相手だけの 1対1 チャット URL を依頼者に返してしまう。
+
+**恒久対策**:
+1. `attachment_tools.py` に `$HOME/incoming` と `$HOME/conversation-assets` 限定の `read_attached_file`（SVG の `<text>`/`<title>`/寸法抽出・Office XML 抽出・非信頼フェンス付き）を追加。
+2. 同ファイルに `send_colleague_teams_message` を追加し、`GET /me/chats` で既存の 1対1 チャットを優先再利用（`host_agent_server.py` でも `.welcomed-chats.json` で重複抑止）しつつ、添付はエージェント OneDrive の依頼者＋受取人限定 `scope="users"` リンクで受け渡す。
+3. `untrusted_content.py` で否定・疑問・メール経由ブロックを維持したまま自然な送信・短文承認を許可し、`outbound_formatting.py` の `strip_inaccessible_teams_links` で依頼者が参加していない 1対1 チャット URL を自動除去する。
+
