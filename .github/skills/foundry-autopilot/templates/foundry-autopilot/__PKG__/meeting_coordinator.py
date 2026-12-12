@@ -1,6 +1,7 @@
 """Approval, probe and deadline processing for one internal meeting at a time."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import os
 import re
@@ -38,7 +39,8 @@ _CHECK = re.compile(r"返信確認\s+(m-[0-9a-f]{12})[。.]?", re.I)
 PROPOSAL_INSTRUCTIONS = (
     "\n\nこの会議調整には prepare_internal_meeting だけを使います。本人が書いた相手名をそのまま渡し、"
     "共通空き検索の期間・所要時間・件名・形式を渡してください。資料付きの会議は未対応と伝えてください。"
-    "ツールが返した候補・相手・承認コマンドを省略せず伝えてください。"
+    "候補が確定した場合はシステムが候補・相手・承認コマンドを本文に付けます。"
+    "同じ案内を言い換えて重複させず、他の依頼があればその結果を返してください。"
     "人物が不明なら、次のメッセージで相手名のみ返すよう案内してください。"
     "打診も予約もまだ行わず、他の作業は続けてください。"
 )
@@ -110,14 +112,16 @@ def offer(row: dict) -> str:
         for i, (start, end) in enumerate(row["slots"], 1)
     ]
     materials = f"招待本文に参加者限定の資料リンク {len(row['materials'])} 件を入れます。" if row["materials"] else ""
+    timed = ("" if os.getenv("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() == "true" else
+             f"打診のみは `打診 {row['id']}`。3分間無返信なら候補1で招待する場合は "
+             f"`打診 {row['id']} 3分無返信なら候補1`（候補番号は変更できます）。\n")
     return (
         f"**{row['subject']}**：{row['name']}（{row['addresses'][1]}）との共通空き（{row['zone']}）\n"
         + "\n".join(formatted)
         + f"\n{'Teams 会議' if row['online'] else 'オンライン会議リンクなし'}。{materials}\n"
-        + f"この相手に Teams で打診するには `打診 {row['id']}` と返信してください。"
-        + f"3分間無返信なら候補1で招待する場合は `打診 {row['id']} 3分無返信なら候補1`。"
+        + timed
         + f"タイマーを使わず相手の回答後に確認する場合は `打診 {row['id']} 手動確認`。"
-        + "候補番号は変更できます。まだ送信・予約していません。"
+        + "まだ送信・予約していません。"
     )
 
 
@@ -194,13 +198,16 @@ class MeetingCoordinator:
             {d.strip().casefold() for d in os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if d.strip()},
         )
 
-    def tool(self, activity, graph_token, images: list, zone: str):
+    def tool(self, activity, graph_token, images: list, zone: str, *, on_proposal: Callable[[str], None]):
         async def handler(params: PrepareMeeting, _invocation):
             try:
                 async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
                     graph = await self.graph(client, graph_token)
                     user = await self.requester(graph, activity)
-                    return await self.prepare_tool_call(graph, activity, user, images, zone, params)
+                    result = await self.prepare_tool_call(graph, activity, user, images, zone, params)
+                    if isinstance(result, str) and result.startswith("**") and "）との共通空き（" in result:
+                        on_proposal(result)
+                    return result
             except FAILURES as error:
                 logger.warning("Meeting requester verification failed: outcome=%s", meeting_failure_code(error))
                 return ToolResult(text_result_for_llm="本人の委任認証に失敗しました。打診・招待は未実施です。",

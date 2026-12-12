@@ -298,7 +298,7 @@ def manual_run(test: Acceptance, peer_config: dict, active: str, target: Path, *
             and peer_email.rpartition("@")[2] in domains, "The participant must be in an approved internal domain.")
     prepare_handoff(target)
     via_graph = probe_stage(test.env) == "graph-probe-sent"
-    path = target / ".mcp" / ("meeting-manual-graph-e2e.json" if via_graph else "meeting-manual-e2e.json")
+    path = target / ".mcp" / (f"meeting-manual-graph-v{active}-e2e.json" if via_graph else "meeting-manual-e2e.json")
     require(resume == path.exists(), "Use --resume only for the existing manual run; never overwrite/replay it.")
     binding = {"agent": test.agent, "owner": test.env["AGENT_OWNER_ID"], "participant": peer_id,
                "participantEmail": peer_email, "runtime": active}

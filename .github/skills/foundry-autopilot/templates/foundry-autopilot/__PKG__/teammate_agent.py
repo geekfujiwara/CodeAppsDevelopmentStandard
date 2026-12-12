@@ -752,10 +752,12 @@ class TeammateAgent(AgentInterface):
             document_deliveries=document_deliveries, verified_requester=requester,
             meeting_images=meeting_images,
         )
+        meeting_proposals: list[str] = []
         if meeting_request and meeting:
             turn_tools = [t for t in turn_tools if getattr(t, "name", "") != "create_calendar_event"]
             turn_tools.append(meeting.tool(
                 activity, graph_token, meeting_images if meeting_images is not None else [], zone_name,
+                on_proposal=meeting_proposals.append,
             ))
         # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
         revision = (activity.id or "") if turn_tools and not scheduled else ""
@@ -781,6 +783,10 @@ class TeammateAgent(AgentInterface):
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
             answer = f"{names} を OneDrive に保存し、同じ Teams 会話へ組織内の閲覧リンクを投稿しました。"
         answer = normalize_teams_markdown(answer)
+        if meeting_proposals:
+            proposal = meeting_proposals[-1]
+            if proposal not in answer:
+                answer = f"{proposal}\n\n{answer}" if answer.strip() else proposal
         from .eval_turns import acceptance_marker
 
         marker = acceptance_marker(message)

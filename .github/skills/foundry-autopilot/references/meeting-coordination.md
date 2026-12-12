@@ -65,7 +65,7 @@ python scripts\test_meeting_coordination_live.py --target . --participant-env <l
 主催者・参加者・候補日時・招待1件と、同じ版の Application Insights／評価Hub の各段階を照合する。
 相手側の招待表示・出欠操作は本人による手動確認として別に記録する。
 
-状態は Git 除外の `.mcp/meeting-manual-e2e.json`（Graph 打診は `.mcp/meeting-manual-graph-e2e.json`）。
+状態は Git 除外の `.mcp/meeting-manual-e2e.json`（Graph 打診は版別の `.mcp/meeting-manual-graph-v<version>-e2e.json`）。
 トレースの打診段階はそれぞれ `workiq-probe-sent` と `graph-probe-sent` を要求する。送信前に処理中状態を保存し、
 送信結果不明・版変更・作成済み・完了済みでは再送しない。失敗時は既存の招待とログを調査し、
 状態ファイルを消して繰り返さない。投稿は明示承認なく削除しない。後片付けは同じ合成招待の ID に限定する。

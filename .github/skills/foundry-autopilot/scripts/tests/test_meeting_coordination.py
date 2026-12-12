@@ -569,6 +569,14 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
                 await self.meeting.graph(self.client, token)
         self.assertEqual(token.await_args.args, ("https://graph.microsoft.com/.default",))
 
+    async def test_manual_offer_preserves_participant_and_hides_timer_commands(self):
+        row = await self.propose_and_probe(manual=True)
+        with patch.dict(os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "true"}):
+            proposal = meeting.offer(row)
+        self.assertIn(f"（{MAILS[1]}）との共通空き（UTC）", proposal)
+        self.assertIn(f"打診 {row['id']} 手動確認", proposal)
+        self.assertNotIn("3分間無返信", proposal)
+
     async def test_opt_in_graph_writes_only_and_requires_hired_identity(self):
         calls = []
         identity = OWNER
