@@ -305,14 +305,13 @@ def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) ->
                     if runtimes != {f"{acc.env['AGENT_NAME']}:{acc.runtime_version}"}:
                         raise ValueError("The Teams turn ran on a different or ambiguous container version.")
                     print(f"Executing container: version {acc.runtime_version}; "
-                          + ("HTML graph submitted; file verification pending." if team_graph else "generated background confirmed."))
+                          + ("HTML graph runtime confirmed." if team_graph else "generated background confirmed."))
                     return
             time.sleep(5)
     raise TimeoutError("The Teams turn could not be attributed to an executing container version.")
 
 
 def verify_team_graph_reply(acc, sent_at: str) -> None:
-    import base64
     from test_first_stage import graph_time, onedrive_links
 
     url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
@@ -329,38 +328,63 @@ def verify_team_graph_reply(acc, sent_at: str) -> None:
         if matches:
             if len(matches) != 1:
                 raise ValueError("Expected one unambiguous HTML graph link.")
-            item, link = matches[0]
-            finished = graph_time(item["createdDateTime"])
-            if getattr(acc, "runtime_version", ""):
-                verify_work_identity_runtime(acc, started, finished, team_graph=True)
-            token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-            response = acc.graph.get(f"{GRAPH}/shares/{token}/driveItem",
-                                     headers={"Prefer": "redeemSharingLinkIfNecessary"}, timeout=60)
-            if not response.ok:
-                raise ValueError(f"Requester could not retrieve the HTML link (Graph HTTP {response.status_code}).")
-            artifact = response.json()
-            drive = quote(artifact["parentReference"]["driveId"], safe="")
-            identifier = quote(artifact["id"], safe="")
-            response = acc.graph.get(f"{GRAPH}/drives/{drive}/items/{identifier}/content", timeout=60)
-            if not response.ok:
-                raise ValueError(f"Requester could not download the HTML file (Graph HTTP {response.status_code}).")
-            html = response.content.decode("utf-8-sig")
-            data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', html, re.S)
-            if not data or 'addEventListener("click"' not in html or 'addEventListener("input"' not in html:
-                raise ValueError("Delivered file is not an interactive graph.")
-            payload = json.loads(data.group(1))
-            if not payload.get("people") or not payload.get("references") or not payload.get("links"):
-                raise ValueError("Delivered graph contains no evidence-linked person/topic associations.")
-            if "statements" not in payload or 'id="filters"' not in html or 'id="zoom-in"' not in html:
-                raise ValueError("Delivered graph does not include the expected evidence nodes and controls.")
-            print(f"Knowledge graph: requester retrieved HTML ({len(response.content)} bytes); "
-                  f"{len(payload['people'])} people, {len(payload['links'])} evidence-linked associations.")
+            verify_team_graph_document(acc, *matches[0], started=started)
             return
         if any("可視化できませんでした" in plain_text((item.get("body") or {}).get("content") or "")
                for item in replies):
             raise ValueError("The agent reported graph generation failure.")
         time.sleep(acc.poll)
     raise TimeoutError("No knowledge graph HTML link arrived in Teams.")
+
+
+def verify_team_graph_document(
+    acc, item: dict[str, Any], link: str, *, started: datetime | None = None,
+) -> None:
+    import base64
+
+    finished = datetime.fromisoformat(item["createdDateTime"].replace("Z", "+00:00"))
+    if getattr(acc, "runtime_version", ""):
+        runtime_started = started or (finished - timedelta(minutes=3))
+        verify_work_identity_runtime(acc, runtime_started, finished, team_graph=True)
+    if not acc.use_work_iq:
+        raise ValueError(
+            "HTML verification requires the requester's existing Work IQ delegated read; "
+            "Graph permission errors must not be bypassed."
+        )
+    token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+    content = acc.work_iq_document(
+        token, "team-knowledge-graph", "users",
+        filename="チームのナレッジグラフ.html",
+        allow_filename_mismatch=True,
+    )
+    document = content.decode("utf-8-sig")
+    data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', document, re.S)
+    if not data or 'addEventListener("click"' not in document or 'addEventListener("input"' not in document:
+        raise ValueError("Delivered file is not an interactive graph.")
+    payload = json.loads(data.group(1))
+    if ("ナレッジグラフ" not in str(payload.get("title") or "")
+            or not payload.get("people") or not payload.get("references") or not payload.get("links")):
+        raise ValueError("Delivered graph contains no evidence-linked person/topic associations.")
+    if "statements" not in payload or 'id="filters"' not in document or 'id="zoom-in"' not in document:
+        raise ValueError("Delivered graph does not include the expected evidence nodes and controls.")
+    print(f"Knowledge graph: requester retrieved HTML via Work IQ ({len(content)} bytes); "
+          f"{len(payload['people'])} people, {len(payload['links'])} evidence-linked associations.")
+
+
+def verify_latest_team_graph(acc) -> None:
+    from test_first_stage import onedrive_links
+
+    url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
+    replies = [
+        item for item in acc.request(acc.graph, "GET", url, params={"$top": 30})["value"]
+        if ((item.get("from") or {}).get("user") or {}).get("id") == acc.agent
+    ]
+    matches = [(item, link) for item in replies for label, link in onedrive_links(item)
+               if label == "チームのナレッジグラフ.html"]
+    if not matches:
+        raise ValueError("No delivered team knowledge graph was found in the existing owner chat.")
+    latest = max(matches, key=lambda match: match[0].get("createdDateTime") or "")
+    verify_team_graph_document(acc, *latest)
 
 
 def verify_persona_photo(acc) -> None:
@@ -461,13 +485,18 @@ def main() -> int:
     parser.add_argument("--sharing-only", action="store_true", help="Run only Scenario 4 (natural command-free owner-approved sharing)")
     parser.add_argument("--work-identity-only", action="store_true", help="Request one work identity image in ordinary Teams conversation")
     parser.add_argument("--team-graph-only", action="store_true", help="Request one team knowledge graph in ordinary Teams conversation")
+    parser.add_argument("--verify-latest-team-graph", action="store_true",
+                        help="Verify the latest already-delivered graph without sending another Teams message")
     parser.add_argument("--artifact-dir", type=Path, help="Local private directory for the received work image; never commit")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
-    if sum((args.work_identity_only, args.team_graph_only, args.sharing_only)) > 1:
+    if sum((args.work_identity_only, args.team_graph_only, args.sharing_only, args.verify_latest_team_graph)) > 1:
         parser.error("Choose only one scenario selector")
 
     if not args.execute:
+        if args.verify_latest_team_graph:
+            print("Plan: verify the latest delivered HTML graph without posting another Teams message.")
+            return 0
         if args.work_identity_only or args.team_graph_only:
             print("Plan: send one natural request to the existing teammate and verify the "
                   + ("requester-accessible HTML graph." if args.team_graph_only else "generated Teams image and real central photo."))
@@ -503,6 +532,9 @@ def main() -> int:
         return 0
     if args.team_graph_only:
         verify_work_identity_image(acc, team_graph=True)
+        return 0
+    if args.verify_latest_team_graph:
+        verify_latest_team_graph(acc)
         return 0
     owner_chat = acc.chat
     prefix = acc.prefix

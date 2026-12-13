@@ -85,6 +85,12 @@ Foundry Autopilot の `work-identity-visualization` は「あなたの見えて�
 通常会話E2Eは実際に受け取った画像とGraphの本人写真、同一ターンの画像検査ログ・実行版、
 1分ごとの進捗を照合する。`--artifact-dir` 指定時だけ実画像をローカルへ保存し、公開PRへ入れない。
 
+HTMLグラフ受入では、Teams投稿から受取人が見られるリンクを取得し、設定済みの固定Work IQ runtime
+catalogを通じて同じ共有リンクのメタデータ・HTML本文を読み戻す。共有範囲が `users`、権限が `view/read`
+であることと、根拠データ・検索/フィルター/ズーム用コントロールを検証する。Graphのファイル取得へ
+フォールバックしない。`--verify-latest-team-graph --execute` は既存の最新成果物を検証し、新しいTeams投稿は行わない。
+これはDOM/ブラウザ描画や実際のクリック操作の検証ではないため、ブラウザE2Eとは区別する。
+
 ## 品質・受入の再発防止
 
 - 画像モデルのピクセル単位の配置指定だけに依存しない。`compose_scenes` が素材を切り出し、
