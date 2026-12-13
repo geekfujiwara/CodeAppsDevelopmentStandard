@@ -480,6 +480,7 @@ class AutopilotDeploymentFlowTests(unittest.TestCase):
             clear=True,
         ))
         self.stack.enter_context(patch.object(publish, "load_env"))
+        self.harness = self.stack.enter_context(patch("check_copilot_harness.require_project"))
         self.preflight = self.stack.enter_context(patch.object(publish, "preflight", return_value=[]))
         auth = Mock()
         self.stack.enter_context(patch.object(publish, "authentication", return_value=auth))

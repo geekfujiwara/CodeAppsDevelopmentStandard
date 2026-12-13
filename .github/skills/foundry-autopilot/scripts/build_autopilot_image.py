@@ -112,8 +112,13 @@ def main() -> int:
     args = parser.parse_args()
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from check_copilot_harness import require_project
         from scaffold_ai_teammate import load_dotenv
 
+        require_project(args.env.resolve().parent)
+        packages = list((args.env.resolve().parent / "src").glob("*/agent_interface.py"))
+        if len(packages) != 1 or args.source.resolve() != packages[0].parent.resolve():
+            raise ValueError("--source must be the project's audited src package; audit and build the same code.")
         env = load_dotenv(args.env)
         os.environ.update(env)
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "standard" / "scripts"))

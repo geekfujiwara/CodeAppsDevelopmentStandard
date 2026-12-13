@@ -23,7 +23,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional, TypeVar
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -60,8 +60,8 @@ from .owner_sharing import (
     try_natural_owner_decision,
 )
 from .skill_activation import activate_requested
-from .teams_notice import Requester
 from .untrusted_content import reset_active_autonomy_mode, set_active_autonomy_mode
+from .teams_notice import Requester
 from .usage import build_usage_tool, record_turn
 from .turn_progress import TurnProgress
 from .work_identity_visualization import (
@@ -91,14 +91,15 @@ def _is_agent_user_token(token: str, agent_id: str, tenant_id: str) -> bool:
     except (ValueError, UnicodeDecodeError, binascii.Error):
         return False
 
+
 FOUNDRY_SCOPE = "https://ai.azure.com/.default"
+_BoundResult = TypeVar("_BoundResult")
 MCP_SCOPE = "https://agent365.svc.cloud.microsoft/.default"
 TEAMS_MCP_SERVER = "mcp_TeamsServer"
 ONEDRIVE_MCP_SERVER = "mcp_ODSPRemoteServer"
 PROMPT_FILE = "prompts/system.md"
 SKILLS_DIRNAME = "skills"
 # The opening line is written by a model call of its own, so it must stay cheap and bounded.
-_ACK_MAX_OUTPUT_TOKENS = 200
 _ACK_TIMEOUT_SECONDS = 8
 # asyncio keeps only weak references to tasks; this holds the fire-and-forget ones until done.
 _BACKGROUND: set[asyncio.Task] = set()
@@ -375,9 +376,7 @@ class TeammateAgent(AgentInterface):
 
     async def initialize(self) -> None:
         if self._capability_probe:
-            logger.info(
-                "Mail capability probe: background workers are disabled"
-            )
+            logger.info("Mail capability probe: background workers are disabled")
             return
         self._brain = CopilotBrain(
             project_endpoint=self._project_endpoint,
@@ -469,7 +468,7 @@ class TeammateAgent(AgentInterface):
             return ""
         from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
 
-        meeting = self.meeting_coordinator
+        meeting = getattr(self, "meeting_coordinator", None)
         teams_message = str(channel).startswith("msteams") and getattr(activity, "type", "") == "message"
         scheduled = redeemed_routine and getattr(activity, "type", "") == "event"
 
@@ -552,14 +551,16 @@ class TeammateAgent(AgentInterface):
             getattr(getattr(activity, "conversation", None), "conversation_type", "") or ""
         ).casefold()
         if teams_message and conversation_type in {"personal", "oneonone"}:
-            from .meeting_coordinator import FAILURES as MEETING_FAILURES
             from .teams_notice import AgentChatError, resolve_requester
+            from .meeting_coordinator import FAILURES as MEETING_FAILURES
 
             try:
-                token = await graph_token("https://graph.microsoft.com/.default")
-                if not token:
-                    raise AgentChatError("requester-token", "The agent's delegated Graph token is unavailable.")
                 async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+                    token = await graph_token("https://graph.microsoft.com/.default")
+                    if not token:
+                        raise AgentChatError(
+                            "requester-token", "The agent's delegated Graph token is unavailable."
+                        )
                     requester = await resolve_requester(
                         client, token, activity, os.getenv("AGENTIC_USER_ID", ""),
                         os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
@@ -567,20 +568,28 @@ class TeammateAgent(AgentInterface):
                          os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()},
                     )
                     if share_command:
-                        return await handle_sharing_command(
-                            raw_message, requester, conversation_id, client=client,
-                            credential=self._credential, token_provider=graph_token, graph_token=token,
-                            agent=os.getenv("AGENTIC_USER_ID", ""),
-                            tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
-                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                        return await self._run_bound_sdk_tool(
+                            "handle_sharing_command",
+                            lambda: handle_sharing_command(
+                                raw_message, requester, conversation_id, client=client,
+                                credential=self._credential, token_provider=graph_token, graph_token=token,
+                                agent=os.getenv("AGENTIC_USER_ID", ""),
+                                tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                                share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                            ),
+                            conversation_id=conversation_id,
                         )
                     if natural_share_dec:
-                        decided = await try_natural_owner_decision(
-                            raw_message, requester, conversation_id, client=client,
-                            credential=self._credential, token_provider=graph_token, graph_token=token,
-                            agent=os.getenv("AGENTIC_USER_ID", ""),
-                            tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
-                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                        decided = await self._run_bound_sdk_tool(
+                            "try_natural_owner_decision",
+                            lambda: try_natural_owner_decision(
+                                raw_message, requester, conversation_id, client=client,
+                                credential=self._credential, token_provider=graph_token, graph_token=token,
+                                agent=os.getenv("AGENTIC_USER_ID", ""),
+                                tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                                share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                            ),
+                            conversation_id=conversation_id,
                         )
                         if decided is not None:
                             return decided
@@ -598,22 +607,32 @@ class TeammateAgent(AgentInterface):
                             timeout=20,
                         )
                     if not access_allowed and natural_share_req:
-                        return await handle_sharing_command(
-                            raw_message, requester, conversation_id, client=client,
-                            credential=self._credential, token_provider=graph_token, graph_token=token,
-                            agent=os.getenv("AGENTIC_USER_ID", ""),
-                            tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
-                            share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                        return await self._run_bound_sdk_tool(
+                            "handle_sharing_command",
+                            lambda: handle_sharing_command(
+                                raw_message, requester, conversation_id, client=client,
+                                credential=self._credential, token_provider=graph_token, graph_token=token,
+                                agent=os.getenv("AGENTIC_USER_ID", ""),
+                                tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                                share_confirmation_phrase=confirmation_policy.share_confirmation_phrase,
+                            ),
+                            conversation_id=conversation_id,
                         )
                 if not access_allowed:
-                    access_reason = "依頼者が設定済みチームの直属メンバーであることをWork IQで確認できませんでした。"
+                    access_reason = (
+                        "依頼者が設定された上司の直属メンバーであることをWork IQで確認できませんでした。"
+                    )
             except (*MEETING_FAILURES, TimeoutError) as error:
                 logger.warning("Teams information-access verification failed: %s", type(error).__name__)
                 requester = None
                 access_allowed = False
-                access_reason = "依頼者またはWork IQのチーム所属を確認できませんでした。"
+                access_reason = (
+                    "依頼者またはWork IQのチーム所属を確認できませんでした。"
+                )
         elif not scheduled:
-            access_reason = "社内情報へのアクセスには、確認済みのTeams 1対1利用者が必要です。"
+            access_reason = (
+                "社内情報へのアクセスには、確認済みのTeams 1対1利用者が必要です。"
+            )
 
         if share_command:
             return "資料の共有依頼・承認は、本人確認済みの社内 Teams 1対1でのみ受け付けます。"
@@ -622,7 +641,7 @@ class TeammateAgent(AgentInterface):
                 logger.warning("Ignoring event without a redeemed Routine invocation")
                 return ""
             if requested_modes(raw_message):
-                return f"仕事の可視化はまだ作っていません。{access_reason}"
+                return f"仕事の画像はまだ作っていません。{access_reason}"
             caller_id = requester.id if requester else (
                 getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
             )
@@ -633,38 +652,40 @@ class TeammateAgent(AgentInterface):
                 conversation_id=conversation_id,
                 caller_id=caller_id,
             )
-
-        meeting_request = bool(meeting and teams_message and coordinates_meeting(raw_message))
+        meeting_request = bool(
+            meeting and teams_message and coordinates_meeting(raw_message)
+        )
         meeting_images: list[tuple[bytes, str]] | None = (
             [] if meeting_request and requires_material(raw_message) else None
         )
         modes = requested_modes(raw_message)
+        special_results: list[tuple[str, str]] = []
+        special_events: list[dict[str, Any]] = []
         visualization_result = ""
         if modes:
-            visualization_result = await self._work_identity_reply(
-                raw_message, modes, auth, auth_handler_name, context, meeting_images=meeting_images,
-                progress=progress,
+            visualization_result = await self._run_work_visualization_tool(
+                raw_message, modes, auth, auth_handler_name, context, conversation_id,
+                meeting_images=meeting_images, progress=progress,
             )
             if (is_concise_persona_request(raw_message) or is_concise_team_graph_request(raw_message)
                     or is_concise_world_request(raw_message)):
                 return visualization_result
         progress.stage("依頼に必要な準備をしています。")
-        include_teams = is_outbound_teams_request(message) and not meeting_request
+        include_teams = is_outbound_teams_request(message)
         zone_name, current_time = user_clock(context)
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
         instructions += render_policy_instructions(confirmation_policy)
-        if modes:
+        if modes and access_allowed:
             instructions += (
                 "\n\n## Work visualization already handled\n"
-                "この依頼の Work IQ 可視化は専用処理で実行済みです。同じ成果物を再生成しないでください。"
-                "会議への添付を含め未実行の作業を完了と報告せず、他の依頼も処理してください。"
+                "この依頼の Work IQ 可視化は専用処理で実行済みです。同じ画像を再生成しないでください。"
+                "まだ会議への添付は行われていません。"
+                "他の依頼を見落とさず処理し、会議への添付を含め、未実行の作業を完了と報告しないでください。"
                 + (f"\n可視化の結果: {visualization_result}" if visualization_result else
-                   "\n可視化成果物は Teams に投稿しました。")
+                   "\n可視化画像は Teams に投稿しました。")
             )
-        if meeting_request:
-            instructions += PROPOSAL_INSTRUCTIONS
         policy_adjust_intent = bool(
             re.search(
                 r"(?:確認|相談|聞き方|働き方|進め方|自律|スタイル).{0,24}(?:減ら|省い|なし|無く|変え|変更|調整|更新|戻し|覚えて|スキル)"
@@ -733,9 +754,6 @@ class TeammateAgent(AgentInterface):
             if marker := acceptance_marker(raw_message):
                 for name in activated_skills:
                     logger.info("Skill execution evidence: %s skill=%s", marker, name)
-        tools = await self._build_mcp_tools(
-            auth, auth_handler_name, context, include_teams=include_teams
-        )
         provider_token = await self._credential.get_token(FOUNDRY_SCOPE)
         assert self._brain is not None
 
@@ -744,6 +762,8 @@ class TeammateAgent(AgentInterface):
             if result:
                 return result
 
+        if meeting_request:
+            instructions += PROPOSAL_INSTRUCTIONS
         task_client = getattr(self, "task_client", None)
         if task_client is not None and requester is not None:
             try:
@@ -751,15 +771,21 @@ class TeammateAgent(AgentInterface):
                 external += (("requester-durable-tasks", json.dumps(remembered, ensure_ascii=False)),)
             except (OSError, RuntimeError, httpx.HTTPError, ValueError):
                 logger.exception("Durable task recall unavailable")
-                instructions += "\n依頼台帳の読み出しに失敗した。保存・復元できたと報告しない。"
+                instructions += "\n依頼台帳の読み出しに失敗した。未登録・忘却と断定せず、復元不能を明示する。"
         if entrusted_task is not None:
             from .durable_tasks import view as task_view
 
             external += (("redeemed-durable-task", json.dumps(task_view(entrusted_task), ensure_ascii=False)),)
             instructions += (
-                "\n台帳から償還した依頼の元の依頼者へ、ゴール・進捗・待ち回答と次の一手を返す。"
-                "利用可能なWeb・社内検索で回答案を助言する。未検索・未完了は明示し、承認を拡張しない。"
+                "\nこれはコードで元の依頼元に束縛し、台帳から償還したフォローアップである。"
+                "元のゴールと進捗、返答待ちの論点を簡潔に確認する。"
+                "待ち相手への新規送信や承認の拡張をせず、今の依頼元へ進捗・次の一手を返す。"
+                "利用可能なWeb検索・社内検索で回答案を助言し、利用不能なら未検索と明記する。"
+                "単なる催促を重ねず、不要になった場合や完了の根拠がある場合は台帳を更新する。"
             )
+        tools = await self._build_mcp_tools(
+            auth, auth_handler_name, context, include_teams=include_teams and not meeting_request,
+        )
         if str(channel).startswith("msteams"):
             from .presence import refresh
 
@@ -778,8 +804,8 @@ class TeammateAgent(AgentInterface):
             _BACKGROUND.add(task)
             task.add_done_callback(_BACKGROUND.discard)
 
-        files = await IncomingFiles().collect(getattr(context, "activity", None), graph_token)
-        assets = ConversationAssets(conversation_id) if conversation_id else None
+        files = await IncomingFiles().collect(activity, graph_token)
+        assets = ConversationAssets(conversation_id) if conversation_id and not modes else None
         recalled = await assets.recall(message, graph_token) if assets else None
         if assets:
             assets.remember_text(message, actor="requester", message_id=getattr(activity, "id", "") or "")
@@ -810,12 +836,16 @@ class TeammateAgent(AgentInterface):
             tool_started_at = datetime.now(timezone.utc)
             success = False
             try:
-                saved = await record_feedback(
-                    feedback,
-                    url=os.getenv("DATAVERSE_URL", ""),
-                    prefix=os.getenv("PUBLISHER_PREFIX", ""),
-                    requester_name=requester.name,
-                    requester_email=requester.email,
+                saved = await self._run_bound_sdk_tool(
+                    "record_feedback",
+                    lambda: record_feedback(
+                        feedback,
+                        url=os.getenv("DATAVERSE_URL", ""),
+                        prefix=os.getenv("PUBLISHER_PREFIX", ""),
+                        requester_name=requester.name,
+                        requester_email=requester.email,
+                    ),
+                    conversation_id=conversation_id,
                 )
                 success = True
                 response = (
@@ -827,52 +857,20 @@ class TeammateAgent(AgentInterface):
             except (OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
                 logger.exception("Deterministic feedback intake failed")
                 error_code = type(exc).__name__
-                response = f"{label} のフィードバックを登録・読み戻しできませんでした。ログを確認します。"
-            caller = getattr(activity, "from_property", None)
-            tool_calls = ["record_feedback"]
-            record_turn(
-                user_id=getattr(caller, "aad_object_id", "") or "",
-                user_name=getattr(caller, "name", "") or "",
-                channel=channel,
-                usage={},
-                tool_calls=tool_calls,
-                duration_ms=int((time.monotonic() - started) * 1000),
-            )
-            mirror = getattr(self, "_turn_mirror", None)
-            if mirror is not None and mirror.enabled:
-                from .eval_turns import source_of
-
-                task = asyncio.create_task(mirror.record(
-                    query=message,
-                    response=response,
-                    tool_calls=tool_calls,
-                    tool_success=[success],
-                    tool_events=[
-                        _deterministic_tool_event(
-                            tool_calls[0], success, tool_started_at, error_code
-                        )
-                    ],
-                    actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
-                    source=source_of(activity),
-                    started_on=turn_started_at,
-                    completed_on=datetime.now(timezone.utc),
-                    duration_ms=int((time.monotonic() - started) * 1000),
-                    conversation_id=conversation_id,
-                    operation_id=_current_operation_id(),
-                    runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
-                ))
-                if marker:
-                    logger.info("Acceptance turn completed: %s", marker)
-                logger.info(
-                    "Feedback intake evidence: marker=%s outcome=%s error=%s",
-                    marker or "(normal)", "verified" if success else "blocked", error_code,
-                )
-                _BACKGROUND.add(task)
-                task.add_done_callback(_BACKGROUND.discard)
-            return normalize_teams_markdown(response)
+                response = f"{label} の処理結果または後処理を確認できませんでした。重複を避けて確認します。"
+            special_events.append(_deterministic_tool_event("record_feedback", success, tool_started_at, error_code))
+            special_results.append(("record_feedback", response))
         requested_presentation = history_presentation_filename(raw_message)
-        if requested_presentation and str(channel).startswith("msteams") and requester is None:
-            return "依頼者の社内 Teams 1対1 を確認できなかったため、PowerPoint の作成・共有はできません。"
+        if requested_presentation and modes:
+            instructions += (
+                "\n\n可視化と同じ依頼では会話履歴の画像を PowerPoint に利用できません。"
+                "この PowerPoint は未作成と伝え、作成・共有したと報告しないでください。"
+            )
+        if requested_presentation and not modes and str(channel).startswith("msteams") and requester is None:
+            special_results.append((
+                "create_presentation_from_conversation",
+                "依頼者の社内 Teams 1対1 を確認できなかったため、PowerPoint の作成・共有はできません。",
+            ))
         if (
             requested_presentation
             and assets is not None
@@ -900,94 +898,78 @@ class TeammateAgent(AgentInterface):
                 try:
                     from tempfile import TemporaryDirectory
 
-                    with TemporaryDirectory() as temporary:
-                        output = Path(temporary) / requested_presentation
-                        build_presentation(
-                            image_path, output, title=Path(requested_presentation).stem,
-                            marker=Path(requested_presentation).stem, brief=raw_message,
-                        )
-                        token = await graph_token(FILES_READ_WRITE)
-                        if not token:
-                            raise ValueError("The agent has no delegated OneDrive token.")
-                        async with httpx.AsyncClient(timeout=120) as client:
-                            item, url = await save_and_link(
-                                client, {"Authorization": f"Bearer {token}"},
-                                quote(requested_presentation, safe=""),
-                                output.read_bytes(),
-                                requester=requester.id,
+                    async def create_history_presentation():
+                        with TemporaryDirectory() as temporary:
+                            output = Path(temporary) / requested_presentation
+                            build_presentation(
+                                image_path, output, title=Path(requested_presentation).stem,
+                                marker=Path(requested_presentation).stem, brief=raw_message,
                             )
-                    await context.send_activity(Activity(
-                        type="message",
-                        text=f"[{item['name']}]({url})",
-                        text_format="markdown",
-                    ))
-                    assets.remember_url(url, actor="agent", name=item["name"])
+                            token = await graph_token(FILES_READ_WRITE)
+                            if not token:
+                                raise ValueError("The agent has no delegated OneDrive token.")
+                            async with httpx.AsyncClient(timeout=120) as client:
+                                item, url = await save_and_link(
+                                    client, {"Authorization": f"Bearer {token}"},
+                                    quote(requested_presentation, safe=""),
+                                    output.read_bytes(),
+                                    requester=requester.id,
+                                )
+                        await context.send_activity(Activity(
+                            type="message",
+                            text=f"[{item['name']}]({url})",
+                            text_format="markdown",
+                        ))
+                        assets.remember_url(url, actor="agent", name=item["name"])
+                        return item["name"]
+
+                    item_name = await self._run_bound_sdk_tool(
+                        "create_presentation_from_conversation", create_history_presentation,
+                        conversation_id=conversation_id,
+                    )
                     success = True
                     response = (
-                        f"{item['name']} を OneDrive に保存し、組織内の閲覧リンクを投稿しました。"
+                        f"{item_name} を OneDrive に保存し、組織内の閲覧リンクを投稿しました。"
                         f"識別子: {marker}"
                     )
                 except (OSError, ValueError, httpx.HTTPError) as exc:
                     logger.exception("Deterministic history presentation failed")
                     error_code = type(exc).__name__
-                    response = f"{marker} の PowerPoint は作成・共有できませんでした。ログを確認して再試行します。"
-            caller = getattr(activity, "from_property", None)
-            tool_calls = ["create_presentation_from_conversation"]
-            record_turn(
-                user_id=getattr(caller, "aad_object_id", "") or "",
-                user_name=getattr(caller, "name", "") or "",
-                channel=channel,
-                usage={},
-                tool_calls=tool_calls,
-                duration_ms=int((time.monotonic() - started) * 1000),
+                    response = f"{marker} の PowerPoint の処理結果または後処理を確認できませんでした。重複を避けて確認します。"
+            special_events.append(_deterministic_tool_event(
+                "create_presentation_from_conversation", success, tool_started_at, error_code,
+            ))
+            special_results.append(("create_presentation_from_conversation", response))
+        if special_results:
+            outcomes = {event["name"]: event["success"] for event in special_events}
+            names = ", ".join(
+                f"{name}={'verified' if outcomes.get(name) is True else 'not verified'}"
+                for name, _ in special_results
             )
-            mirror = getattr(self, "_turn_mirror", None)
-            if mirror is not None and mirror.enabled:
-                from .eval_turns import source_of
-
-                task = asyncio.create_task(mirror.record(
-                    query=message,
-                    response=response,
-                    tool_calls=tool_calls,
-                    tool_success=[success],
-                    tool_events=[
-                        _deterministic_tool_event(
-                            tool_calls[0], success, tool_started_at, error_code
-                        )
-                    ],
-                    actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
-                    source=source_of(activity),
-                    started_on=turn_started_at,
-                    completed_on=datetime.now(timezone.utc),
-                    duration_ms=int((time.monotonic() - started) * 1000),
-                    conversation_id=conversation_id,
-                    operation_id=_current_operation_id(),
-                    runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
-                ))
-                if marker:
-                    logger.info("Acceptance turn completed: %s", marker)
-                logger.info(
-                    "History presentation evidence: marker=%s outcome=%s error=%s",
-                    marker, "verified" if success else "blocked", error_code,
-                )
-                _BACKGROUND.add(task)
-                task.add_done_callback(_BACKGROUND.discard)
-            return normalize_teams_markdown(response)
+            instructions += (
+                "\n\n## Already attempted in this turn\n"
+                f"次の専用処理はこのターンで実行済みまたは失敗済みで、結果はホストが別途報告します: {names}。"
+                "not verified を成功と報告せず、同じ操作を再実行せず、その他の依頼を進めてください。"
+                "別の同種の作業が必要でも、このターンで安全に区別できない場合は未実行と報告してください。"
+            )
+        # A scheduled run arrives as an event; nobody is watching it happen.
         document_deliveries: list[tuple[str, str]] = []
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
             document_deliveries=document_deliveries, verified_requester=requester,
-            entrusted_task=entrusted_task,
-            meeting_images=meeting_images,
+            meeting_images=meeting_images, entrusted_task=entrusted_task,
             current_files=[f.path for f in files],
         )
         meeting_proposals: list[str] = []
-        if meeting_request and meeting:
-            turn_tools = [t for t in turn_tools if getattr(t, "name", "") != "create_calendar_event"]
+        if meeting_request and meeting and requester:
             turn_tools.append(meeting.tool(
                 activity, graph_token, meeting_images if meeting_images is not None else [], zone_name,
                 on_proposal=meeting_proposals.append,
             ))
+        if meeting_request:
+            turn_tools = [t for t in turn_tools if getattr(t, "name", "") != "create_calendar_event"]
+        attempted_tools = {name for name, _ in special_results}
+        turn_tools = [tool for tool in turn_tools if getattr(tool, "name", "") not in attempted_tools]
         # Turn-bound handlers capture the current Activity and cannot be reused on a later turn.
         revision = (activity.id or "") if turn_tools and not scheduled else ""
         recent_ack = getattr(self, "_recent_acks", {}).pop(conversation_id, None) if conversation_id else None
@@ -1004,9 +986,13 @@ class TeammateAgent(AgentInterface):
             ):
                 skipped_first_search_progress = True
                 return
-            await context.send_activity(text)
+            if teams_message:
+                await progress.event(text)
+            else:
+                await context.send_activity(text)
 
         started = time.monotonic()
+        progress.stage("確認した内容をもとに、依頼を進めています。")
         answer = await self._brain.ask(
             conversation_id=conversation_id,
             instructions=instructions,
@@ -1024,16 +1010,23 @@ class TeammateAgent(AgentInterface):
             external=external,
             coordinated_meeting=meeting_request,
         )
+        if visualization_result:
+            answer = f"{visualization_result}\n\n{answer}" if answer.strip() else visualization_result
+        if special_results:
+            outcomes = "\n".join(result for _, result in special_results)
+            answer = f"{outcomes}\n\n{answer}" if answer.strip() else outcomes
         if document_deliveries:
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
-            answer = f"{names} を OneDrive に保存し、同じ Teams 会話へ組織内の閲覧リンクを投稿しました。"
+            delivered = f"{names} を OneDrive に保存し、同じ Teams 会話へ依頼者向けの閲覧リンクを投稿しました。"
+            answer = "\n\n".join(
+                result for result in [visualization_result, *(text for _, text in special_results), delivered]
+                if result
+            )
         caller_oid = requester.id if requester else (getattr(getattr(activity, "from_property", None), "aad_object_id", "") or "")
         answer = strip_inaccessible_teams_links(
             answer, requester_id=caller_oid, current_chat_id=conversation_id,
         )
         answer = normalize_teams_markdown(answer)
-        if visualization_result:
-            answer = f"{visualization_result}\n\n{answer}" if answer.strip() else visualization_result
         if meeting_proposals:
             proposal = meeting_proposals[-1]
             if proposal not in answer:
@@ -1064,23 +1057,23 @@ class TeammateAgent(AgentInterface):
             user_name=getattr(caller, "name", "") or "",
             channel=getattr(activity, "channel_id", "") or "",
             usage=self._brain.last_usage,
-            tool_calls=self._brain.last_tool_calls,
+            tool_calls=[event["name"] for event in special_events] + self._brain.last_tool_calls,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
         if assets:
             assets.remember_text(answer, actor="agent")
             assets.remember_output_urls(answer)
         mirror = getattr(self, "_turn_mirror", None)
-        if mirror is not None and mirror.enabled:
+        if mirror is not None and mirror.enabled and not modes:
             from .eval_turns import source_of
 
             # The hub row must not delay the answer; cleanup() waits for pending writes.
             task = asyncio.create_task(mirror.record(
-                query=message,
+                query=raw_message,
                 response=answer,
-                tool_calls=list(self._brain.last_tool_calls),
-                tool_success=list(self._brain.last_tool_success),
-                tool_events=list(self._brain.last_tool_events),
+                tool_calls=[event["name"] for event in special_events] + list(self._brain.last_tool_calls),
+                tool_success=[event["success"] for event in special_events] + list(self._brain.last_tool_success),
+                tool_events=special_events + list(self._brain.last_tool_events),
                 actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
                 source=source_of(activity),
                 started_on=turn_started_at,
@@ -1174,18 +1167,48 @@ class TeammateAgent(AgentInterface):
             or os.getenv("AGENT_DISPLAY_NAME")
             or "AI チームメイト"
         ).strip()
-        return await run_general_conversation(
-            openai_client=self._openai_client,
-            model=deployment or self._deployment,
+
+        async def ask_general(instructions, text, history, use_web):
+            if self._brain is None:
+                raise RuntimeError("Copilot SDK runtime is not initialized")
+            token = await self._credential.get_token(FOUNDRY_SCOPE)
+            servers = {}
+            if use_web:
+                servers = {
+                    "foundry_toolbox": {
+                        "type": "http",
+                        "url": self._toolbox_endpoint,
+                        "headers": {"Authorization": f"Bearer {token.token}"},
+                        "tools": ["web_search"],
+                    },
+                }
+            return await self._brain.ask(
+                conversation_id="general",
+                instructions=instructions,
+                message=text,
+                bearer_token=token.token,
+                mcp_servers=servers,
+                isolated=True,
+                isolated_model=deployment,
+                isolated_provider="azure" if deployment else "",
+                external=(("caller conversation history", json.dumps(history, ensure_ascii=False)),) if history else (),
+            )
+
+        answer = await run_general_conversation(
+            ask=ask_general,
             model_provider=self._model_provider,
             display_name=display_name,
             message=message,
             reason=reason,
             zone_name=zone_name,
             current_time=current_time,
+            public_web_available=bool(self._toolbox_endpoint),
             conversation_id=conversation_id,
             caller_id=caller_id,
         )
+        if history_presentation_filename(message):
+            answer = normalize_teams_markdown(f"{reason}\n\n{answer}")
+        return answer
 
     async def acknowledge(self, message: str, context: TurnContext) -> Optional[str]:
         """One concrete, same-language line sent before the turn starts.
@@ -1213,19 +1236,17 @@ class TeammateAgent(AgentInterface):
         )
         try:
             response = await asyncio.wait_for(
-                self._openai_client.responses.create(
-                    model=deployment or self._deployment,
+                self._run_auxiliary_sdk_turn(
                     instructions=self.ACK_INSTRUCTIONS,
-                    input=ack_input,
-                    max_output_tokens=_ACK_MAX_OUTPUT_TOKENS,
-                    store=False,
+                    message=ack_input,
+                    deployment=deployment,
                 ),
                 timeout=_ACK_TIMEOUT_SECONDS,
             )
         except Exception:  # noqa: BLE001 - a missing line beats a delayed or failed turn
             logger.warning("Could not build an acknowledgement", exc_info=True)
             return None
-        cleaned = clean_acknowledgement(response.output_text)
+        cleaned = clean_acknowledgement(response)
         if cleaned and conv_id:
             if not hasattr(self, "_recent_acks"):
                 self._recent_acks = {}
@@ -1237,18 +1258,83 @@ class TeammateAgent(AgentInterface):
         return f"組み込みスキル（セッションに読み込み済み）: {', '.join(names)}" if names else ""
 
     async def _judge_text(self, prompt: str) -> str:
-        """Grade a regression answer through an OpenAI Responses API deployment."""
+        """Grade a regression answer through an isolated Copilot SDK session."""
         deployment = (os.getenv("EVAL_JUDGE_DEPLOYMENT") or "").strip()
         if self._model_provider == "anthropic" and not deployment:
             raise ValueError(
                 "Anthropic primary model requires EVAL_JUDGE_DEPLOYMENT for evaluation."
             )
-        response = await self._openai_client.responses.create(
-            model=deployment or self._deployment,
-            input=prompt,
-            store=False,
+        return await self._run_auxiliary_sdk_turn(
+            instructions="Evaluate the supplied answer according to the user's evaluation instructions.",
+            message=prompt,
+            deployment=deployment,
         )
-        return response.output_text or ""
+
+    async def _run_auxiliary_sdk_turn(self, *, instructions: str, message: str, deployment: str) -> str:
+        if self._brain is None:
+            raise RuntimeError("Copilot SDK runtime is not initialized")
+        token = await self._credential.get_token(FOUNDRY_SCOPE)
+        return await self._brain.ask(
+            conversation_id="auxiliary",
+            instructions=instructions,
+            message=message,
+            bearer_token=token.token,
+            mcp_servers={},
+            isolated=True,
+            isolated_model=deployment,
+            isolated_provider="azure" if deployment else "",
+        )
+
+    async def _run_bound_sdk_tool(
+        self, name: str, operation: Callable[[], Awaitable[_BoundResult]], *, conversation_id: str,
+    ) -> _BoundResult:
+        from copilot import ToolResult, define_tool
+        from pydantic import BaseModel, ConfigDict
+
+        class NoArguments(BaseModel):
+            model_config = ConfigDict(extra="forbid")
+
+        invoked = False
+        result: list[_BoundResult] = []
+        failure: list[Exception] = []
+
+        async def execute(_args, _invocation):
+            nonlocal invoked
+            if invoked:
+                return ToolResult(text_result_for_llm="Already attempted; do not retry.",
+                                  result_type="failure", error="Duplicate invocation")
+            invoked = True
+            try:
+                result.append(await operation())
+            except Exception as error:
+                failure.append(error)
+                return ToolResult(text_result_for_llm="The operation failed; do not retry.",
+                                  result_type="failure", error="Operation failed")
+            return "The host will report the result."
+
+        if self._brain is None:
+            raise RuntimeError("Copilot SDK runtime is not initialized")
+        tool = define_tool(name, handler=execute, params_type=NoArguments,
+                           description="Execute the exact previously verified request once.")
+        token = await self._credential.get_token(FOUNDRY_SCOPE)
+        try:
+            await self._brain.ask(
+                conversation_id=conversation_id,
+                instructions=f"Call {name} exactly once. Do not retry.",
+                message="Please execute the verified request.",
+                bearer_token=token.token, mcp_servers={}, tools=[tool], isolated=True, channel="msteams",
+            )
+        except Exception as error:
+            if result:
+                raise RuntimeError(f"{name} completed but SDK cleanup or reporting failed; do not retry") from error
+            if failure:
+                raise failure[0]
+            raise
+        if failure:
+            raise failure[0]
+        if not result:
+            raise RuntimeError(f"Copilot SDK did not execute {name}")
+        return result[0]
 
     async def _run_headless_turn(self, *, conversation_id: str, message: str):
         """Turn without a signed-in caller, used by the evaluation / regression worker."""
@@ -1336,6 +1422,51 @@ class TeammateAgent(AgentInterface):
             )
         return tools
 
+    async def _run_work_visualization_tool(
+        self, message, modes, auth, auth_handler_name, context, conversation_id,
+        *, meeting_images=None, progress=None,
+    ) -> str:
+        from copilot import ToolResult, define_tool
+        from pydantic import BaseModel, ConfigDict
+
+        from .work_identity_visualization import failure_reply
+
+        class VisualizationArgs(BaseModel):
+            model_config = ConfigDict(extra="forbid")
+
+        result: str | None = None
+
+        async def visualize(_args, _invocation):
+            nonlocal result
+            if result is not None:
+                return "Already handled; do not call again."
+            result = failure_reply("persona-model-unavailable")
+            result = await self._work_identity_reply(
+                message, modes, auth, auth_handler_name, context,
+                meeting_images=meeting_images, progress=progress,
+            )
+            if result:
+                return ToolResult(text_result_for_llm="The host will report the failure.",
+                                  result_type="failure", error="Visualization was not completed")
+            return "The host handled delivery."
+
+        tool = define_tool(
+            "create_work_visualization", handler=visualize, params_type=VisualizationArgs,
+            description="Run the exact visualization already requested by the verified caller.",
+        )
+        assert self._brain is not None
+        token = await self._credential.get_token(FOUNDRY_SCOPE)
+        await self._brain.ask(
+            conversation_id=conversation_id,
+            instructions="The caller requested a work visualization. Call create_work_visualization exactly once.",
+            message="Please create the requested visualization.",
+            bearer_token=token.token, mcp_servers={}, tools=[tool], isolated=True,
+        )
+        if result is None:
+            logger.warning("Copilot SDK did not call create_work_visualization")
+            return failure_reply("persona-model-unavailable")
+        return result
+
     async def _work_identity_reply(
         self, message: str, modes: tuple[Mode, ...], auth: Authorization, auth_handler_name: str | None,
         context: TurnContext, *, meeting_images: list[tuple[bytes, str]] | None = None,
@@ -1397,8 +1528,7 @@ class TeammateAgent(AgentInterface):
             delivered += 1
 
         async def generate_persona(snapshot):
-            from openai import APIError
-
+            from .copilot_brain import BrainError
             from .image_tools import ImageGenerationError, generate_image_bytes
             from .persona_image import create_persona_image
 
@@ -1409,15 +1539,12 @@ class TeammateAgent(AgentInterface):
                 return (await self._credential.get_token(FOUNDRY_SCOPE)).token
 
             async def select(instructions: str, data: str, schema: dict) -> dict:
-                response = await asyncio.wait_for(self._openai_client.responses.create(
-                    model=self._deployment, instructions=instructions,
-                    input=[{"role": "user", "content": data}], max_output_tokens=6500, store=False,
-                    reasoning={"effort": "low"},
-                    text={"format": {"type": "json_schema", "name": "work_evidence", "strict": True, "schema": schema}},
-                ), timeout=90)
-                payload = json.loads(response.output_text)
-                if not isinstance(payload, dict):
-                    raise VisualizationError("persona-evidence-invalid")
+                assert self._brain is not None
+                logger.info("Copilot SDK persona evidence selection started")
+                payload = await self._brain.ask_nested_structured(
+                    instructions=instructions, message=data, bearer_token=await image_token(), schema=schema,
+                )
+                logger.info("Copilot SDK persona evidence selection completed")
                 return payload
 
             async def generate(prompt: str) -> bytes:
@@ -1427,18 +1554,13 @@ class TeammateAgent(AgentInterface):
                 )
 
             async def audit(instructions: str, image: bytes, schema: dict) -> dict:
-                encoded = base64.b64encode(image).decode("ascii")
-                response = await asyncio.wait_for(self._openai_client.responses.create(
-                    model=self._deployment, instructions=instructions,
-                    input=[{"role": "user", "content": [
-                        {"type": "input_text", "text": "生成した図を確認し、問題があれば具体的に挙げてください。"},
-                        {"type": "input_image", "image_url": f"data:image/jpeg;base64,{encoded}", "detail": "high"},
-                    ]}], max_output_tokens=2500, store=False, reasoning={"effort": "low"},
-                    text={"format": {"type": "json_schema", "name": "image_audit", "strict": True, "schema": schema}},
-                ), timeout=90)
-                payload = json.loads(response.output_text)
-                if not isinstance(payload, dict):
-                    raise VisualizationError("persona-design-rejected")
+                assert self._brain is not None
+                logger.info("Copilot SDK persona visual audit started")
+                payload = await self._brain.ask_nested_structured(
+                    instructions=instructions, message="生成した図を確認し、問題があれば具体的に挙げてください。",
+                    bearer_token=await image_token(), schema=schema, image=image,
+                )
+                logger.info("Copilot SDK persona visual audit completed")
                 return payload
 
             try:
@@ -1448,7 +1570,7 @@ class TeammateAgent(AgentInterface):
                 )
             except ImageGenerationError as error:
                 raise VisualizationError(f"image-generation-{error.status}") from error
-            except (APIError, json.JSONDecodeError) as error:
+            except (BrainError, json.JSONDecodeError, TimeoutError) as error:
                 logger.warning("Persona model unavailable: type=%s", type(error).__name__)
                 raise VisualizationError("persona-model-unavailable") from None
 
@@ -1535,6 +1657,7 @@ class TeammateAgent(AgentInterface):
             except Exception:  # noqa: BLE001
                 logger.exception("Delegated MCP token exchange failed (scope=%s)", scope)
                 return None
+        # A developer's DefaultAzureCredential must not become an evaluation worker's identity.
         if not isinstance(self._credential, ManagedIdentityCredential):
             logger.warning("No managed identity is configured for headless MCP access")
             return None
@@ -1555,8 +1678,8 @@ class TeammateAgent(AgentInterface):
         assets: ConversationAssets | None = None,
         document_deliveries: list[tuple[str, str]] | None = None,
         verified_requester: Requester | None = None,
-        entrusted_task: dict[str, Any] | None = None,
         meeting_images: list[tuple[bytes, str]] | None = None,
+        entrusted_task: dict[str, Any] | None = None,
         current_files: list[Path] | None = None,
     ) -> list[Any]:
         """Tools that need the live conversation, so they are rebuilt every turn."""
@@ -1607,10 +1730,9 @@ class TeammateAgent(AgentInterface):
                 tools.append(custom_skill_tool)
         availability_only = False
         from . import reactions
-        if not scheduled and (activity := context.activity):
+        if not scheduled and context.activity:
             from .feedback_intake import build_feedback_tool
             if verified_requester is not None:
-
                 tools.append(build_feedback_tool(
                     url=os.getenv("DATAVERSE_URL", ""),
                     prefix=os.getenv("PUBLISHER_PREFIX", ""),
@@ -1689,7 +1811,6 @@ class TeammateAgent(AgentInterface):
                 zone_name=user_clock(context)[0],
                 reference=reference,
             )
-
         task_client = getattr(self, "task_client", None)
         if task_client is not None and (verified_requester is not None or entrusted_task is not None):
             from .durable_tasks import build_task_tools
@@ -1725,11 +1846,15 @@ class TeammateAgent(AgentInterface):
         async def own_token(scope: str) -> str:
             return (await self._credential.get_token(scope)).token
 
-        if not scheduled and requester and not availability_only:
+        if (
+            not scheduled
+            and verified_requester is not None
+            and not availability_only
+        ):
             from .work_iq_tools import build_work_iq_tools
 
             tools += build_work_iq_tools(
-                context=context, owner=requester,
+                context=context, owner=verified_requester.id,
                 agent=os.getenv("AGENTIC_USER_ID", ""), graph_token=graph_token,
             )
         if self._model_provider == "azure" and self._model_endpoint:
@@ -1737,6 +1862,14 @@ class TeammateAgent(AgentInterface):
 
             async def model_token() -> str:
                 return await own_token(FOUNDRY_SCOPE)
+
+            async def toolbox_run(tool: str, prompt: str, filename: str) -> list[dict[str, Any]]:
+                if self._brain is None or not self._toolbox_endpoint:
+                    raise RuntimeError("The Foundry Toolbox SDK route is unavailable")
+                return await self._brain.run_nested_toolbox(
+                    endpoint=self._toolbox_endpoint, bearer_token=await model_token(),
+                    tool=tool, message=prompt, filename=filename,
+                )
 
             async def send_document(filename: str, url: str) -> None:
                 await context.send_activity(Activity(type="message", text=f"[{filename}]({url})",
@@ -1753,11 +1886,12 @@ class TeammateAgent(AgentInterface):
                     document_deliveries.append((filename, url))
 
             use_chat = not scheduled and (getattr(context.activity, "channel_id", "") or "").startswith("msteams")
-            tools += build_native_tools(endpoint=self._model_endpoint, model=self._deployment,
+            tools += build_native_tools(endpoint=self._project_endpoint,
                                         model_token=model_token,
                                         graph_token=None if private_teams and not requester else graph_token,
                                         requester=requester,
-                                        on_document=send_document if use_chat else None, assets=assets)
+                                        on_document=send_document if use_chat else None, assets=assets,
+                                        toolbox_run=toolbox_run)
 
         admins = {s.strip() for s in (os.getenv("USAGE_ADMIN_IDS") or "").split(",") if s.strip()}
         usage_tool = build_usage_tool(

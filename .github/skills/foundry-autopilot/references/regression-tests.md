@@ -6,6 +6,22 @@
 Autopilot の発行スクリプト単体は回帰テストを自動実行しない。
 第1段階ランナーは承認・採用後に受入と不変条件を実行する。
 
+## Copilot Harness を開発・受入の前提にする
+
+新しい機能・ツール・Skill も、最初から共有 SDK の経路で実装し、静的な
+`check_copilot_harness.py --target .` と実モデルの `test_copilot_harness_live.py --env .env --execute`
+を通す。helper の単体試験とシナリオの実行証明は区別する。
+Scaffold、回帰、ビルド、Mol / Evaluation Agent 発行の検査は省略しない。
+
+自然会話 E2E は `test_natural_teammate_e2e.py --runtime-version <version> --execute` を使い、
+本文の人工 ID やツール名ではなく、自然な依頼本文の完全一致・時刻・Hub の operation ID・runtime version を照合する。
+通常のオーナー会話は各ターンの同じトレース内の SDK ターン開始／完了、
+Hub に記録したツールの SDK 開始／完了・呼び出し ID hash、
+成功した独自ツールの実行前認可を確認する。画像／HTML は配信トレース上の同じツール呼び出しを照合する。
+ツールの実行証跡だけでは業務の成功にならないため、成果物・送達・権限の各受入条件も維持する。
+別経路を検出した場合は [開発・修復契約](copilot-sdk-runtime.md#新機能の開発修復契約) に戻り、
+正規 SDK 経路へ修正して同じ自然なシナリオを再実行する。
+
 デプロイが成功することと、チームメイトが正しく答えることは別の話である。
 複数作業の依頼では、専用処理が早期 return して他の作業を落とさないこと、
 結果をファイル配信の定型文で上書きしないこと、承認を別の書き込みへ流用しないことを

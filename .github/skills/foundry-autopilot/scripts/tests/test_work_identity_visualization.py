@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import quote, unquote
 
 import httpx
@@ -269,6 +269,11 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
         agent.meeting_coordinator = None
         agent._brain = SimpleNamespace(ask=AsyncMock())
 
+        async def dispatch(message, modes, auth, handler, context, conversation_id, **kwargs):
+            return await agent._work_identity_reply(message, modes, auth, handler, context, **kwargs)
+
+        agent._run_work_visualization_tool = AsyncMock(side_effect=dispatch)
+
         async def create(**kwargs):
             self.assertEqual(kwargs["modes"], ("persona",))
             await kwargs["send"](b"image data", "persona.png", "根拠")
@@ -284,7 +289,63 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response, "")
         context.send_activity.assert_awaited_once()
         self.assertEqual(context.send_activity.await_args.args[0].attachments[0].name, "persona.png")
+        agent._run_work_visualization_tool.assert_awaited_once()
         agent._brain.ask.assert_not_awaited()
+
+    async def test_recalled_context_keeps_raw_hub_query_and_verified_delivery_status(self):
+        import asyncio
+        from _world_visualization_test_pkg import teammate_agent as runtime
+        from _world_visualization_test_pkg.confirmation_policy import ConfirmationPolicy
+
+        message = "さっきお願いしたレビューの件はどうなった？"
+        activity = SimpleNamespace(
+            type="message", channel_id="msteams", id="recall", timestamp=NOW,
+            text=message, conversation=SimpleNamespace(id=DM, conversation_type="personal"),
+            from_property=SimpleNamespace(aad_object_id=USER, name="Owner"),
+        )
+        agent = object.__new__(runtime.TeammateAgent)
+        agent.meeting_coordinator = None
+        agent._custom_skills = None
+        agent._instructions = ""
+        agent._skill_dirs = []
+        agent._credential = SimpleNamespace(get_token=AsyncMock(return_value=SimpleNamespace(token="model")))
+        agent._acquire_mcp_token = AsyncMock(return_value="delegated")
+        agent._build_mcp_tools = AsyncMock(return_value=[])
+        def custom_tools(*args, **kwargs):
+            kwargs["document_deliveries"].append(("report.html", "https://example.com/report"))
+            return []
+
+        agent._build_custom_tools = Mock(side_effect=custom_tools)
+        agent._brain = SimpleNamespace(
+            ask=AsyncMock(return_value="ファイルを保存できませんでした。"),
+            last_usage={}, last_tool_calls=[], last_tool_success=[], last_tool_events=[],
+            last_session_id="session",
+        )
+        mirror = SimpleNamespace(enabled=True, record=AsyncMock())
+        agent._turn_mirror = mirror
+        assets = Mock()
+        assets.recall = AsyncMock(return_value=SimpleNamespace(text="前のレビューについての参照", attachments=[]))
+        with (
+            patch.dict("os.environ", {"TEAMMATE_OWNER_ID": USER}),
+            patch("_world_visualization_test_pkg.teams_notice.resolve_requester",
+                  new=AsyncMock(return_value=runtime.Requester(USER, "Owner", "owner@example.com"))),
+            patch("_world_visualization_test_pkg.presence.refresh", new=AsyncMock()),
+            patch("_world_visualization_test_pkg.reactions.enabled", return_value=False),
+            patch.object(runtime.IncomingFiles, "collect", new=AsyncMock(return_value=[])),
+            patch.object(runtime, "ConversationAssets", return_value=assets),
+            patch.object(runtime, "record_turn"),
+            patch.object(runtime, "load_confirmation_policy",
+                         new=AsyncMock(return_value=ConfirmationPolicy())),
+        ):
+            await agent.process_user_message(
+                message, object(), "agent", SimpleNamespace(activity=activity, send_activity=AsyncMock()),
+            )
+            await asyncio.sleep(0)
+        self.assertIn("前のレビューについての参照", agent._brain.ask.await_args.kwargs["message"])
+        self.assertEqual(mirror.record.await_args.kwargs["query"], message)
+        self.assertIn("report.html", mirror.record.await_args.kwargs["response"])
+        self.assertIn("依頼者向け", mirror.record.await_args.kwargs["response"])
+        self.assertNotIn("保存できませんでした", mirror.record.await_args.kwargs["response"])
 
     async def test_progress_uses_latest_stage_until_turn_finishes(self):
         import asyncio

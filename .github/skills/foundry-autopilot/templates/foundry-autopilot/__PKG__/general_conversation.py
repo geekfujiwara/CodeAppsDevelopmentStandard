@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Awaitable, Callable
 
 from .outbound_formatting import normalize_teams_markdown
 
@@ -168,21 +167,23 @@ def can_use_public_web_search(
 
 async def run_general_conversation(
     *,
-    openai_client: Any,
-    model: str,
+    ask: Callable[[str, str, list[dict[str, str]], bool], Awaitable[str]],
     model_provider: str,
     display_name: str,
     message: str,
     reason: str,
     zone_name: str,
     current_time: str,
+    public_web_available: bool = True,
     conversation_id: str = "",
     caller_id: str = "",
     home: Path | None = None,
 ) -> str:
     """Run a caller-isolated multi-turn general conversation with optional public web search."""
     history = load_general_history(conversation_id, caller_id, home=home)
-    use_web = can_use_public_web_search(message, model_provider=model_provider, history=history)
+    use_web = public_web_available and can_use_public_web_search(
+        message, model_provider=model_provider, history=history,
+    )
 
     gen_instructions = (
         f"あなたは社内の親しみやすいAIチームメイト（{display_name}）です。"
@@ -190,9 +191,10 @@ async def run_general_conversation(
         f"利用者のタイムゾーンは {zone_name}、現在時刻は {current_time} です。\n"
         "- 直前の会話の流れ（自分が直前に質問したことへの相手の返答など）を必ず踏まえて自然に会話を続けてください。"
         "自分が「どの街の天気が知りたい？」と聞いた直後に地名（「品川だよ」など）が返ってきたら、その場所の天気を答えます。\n"
-        "- 天気予報、一般ニュース、公開されている技術情報・一般知識については公開Web検索を使って最新の事実を調べ、"
-        "出典リンクを添えてわかりやすく答えてください（「最新の予報を直接見られない」とは言わないでください）。\n"
-        "- 天気などを聞かれて場所（市区町村や駅名）がまだ分からないときは、調べたふりをせず"
+        + ("- 天気予報や一般ニュースなどの最新情報は公開Web検索を使い、出典リンクを添えてください。"
+           "検索に失敗した場合は、調べたふりをせずに伝えてください。\n" if use_web else
+           "- このターンは公開Web検索を利用できません。最新情報を調べたふりをしないでください。\n")
+        + "- 天気などを聞かれて場所（市区町村や駅名）がまだ分からないときは、調べたふりをせず"
         "「おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！」のように短く自然に聞き返してください。\n"
         "- この会話モードでは社内の非公開データ（予定表・社内メール・Dataverse・社内ファイル）や他メンバーへの送信ツールにはアクセスできません。"
         "それらが必要な依頼のときだけ、硬いエラー用語を使わずに優しく説明し、実行したふりはしないでください。"
@@ -200,48 +202,11 @@ async def run_general_conversation(
         f"（背景メモ: {reason}）"
     )
 
-    input_messages: list[dict[str, str]] = [
-        *history,
-        {"role": "user", "content": message},
-    ]
-    base_kwargs: dict[str, Any] = {
-        "model": model,
-        "instructions": gen_instructions,
-        "input": input_messages,
-        "max_output_tokens": 2500,
-        "store": False,
-    }
-
-    response = None
-    if use_web:
-        try:
-            response = await asyncio.wait_for(
-                openai_client.responses.create(**base_kwargs, tools=[{"type": "web_search"}]),
-                timeout=60,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.info("Public web_search unavailable in general conversation (%s); retrying without tools", type(exc).__name__)
-            response = None
-
-    if response is None:
-        response = await asyncio.wait_for(
-            openai_client.responses.create(**base_kwargs),
-            timeout=45,
-        )
-
-    if not response.output_text:
-        try:
-            response = await asyncio.wait_for(
-                openai_client.responses.create(**base_kwargs, reasoning={"effort": "low"}),
-                timeout=45,
-            )
-        except Exception:  # noqa: BLE001
-            pass
-
-    if not response.output_text:
+    response = await ask(gen_instructions, message, history, use_web)
+    if not response.strip():
         logger.warning("General conversation model returned no text")
         return f"今回は返信を作成できませんでした。{reason}"
 
-    raw_answer = response.output_text.strip()
+    raw_answer = response.strip()
     append_general_turn(conversation_id, caller_id, message, raw_answer, home=home)
     return normalize_teams_markdown(raw_answer)

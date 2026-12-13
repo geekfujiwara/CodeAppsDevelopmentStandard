@@ -99,6 +99,8 @@ class FoundryDeployScriptTests(unittest.TestCase):
             scaffold_ai_teammate.ensure_overlay_requirements(requirements)
             content = requirements.read_text(encoding="utf-8")
         self.assertEqual(content.count("markdown-it-py>=3.0.0"), 1)
+        self.assertIn("github-copilot-sdk>=1.0.35\n", content)
+        self.assertNotIn("github-copilot-sdk>=1.0.13\n", content)
 
     def test_default_is_full_publish_and_container_only_requires_confirmation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,10 +109,12 @@ class FoundryDeployScriptTests(unittest.TestCase):
             script = (target / "deploy.ps1").read_text(encoding="utf-8")
         self.assertIn(
             '$mode = if ($ContainerOnly) { @("--execute", "--container-only", '
-            '"--confirm-existing-template", "--recycle-sessions") } else '
+            '"--confirm-existing-template") } else '
             '{ @("--execute", "--bump-version") }',
             script,
         )
+        self.assertIn('if ($RecycleSessions) { $mode += "--recycle-sessions" }', script)
+        self.assertEqual(script.count("python $publishScript --check --env $envFile"), 2)
         self.assertIn("if ($ContainerOnly -ne $ConfirmExistingTemplate)", script)
         self.assertLess(script.index("if ($ContainerOnly"), script.index("az acr build"))
         self.assertIn("Verify Type=Agent template", script)
@@ -642,6 +646,7 @@ class AlmScaffoldTests(unittest.TestCase):
             pre_commit = (target / ".githooks" / "pre-commit").read_text(encoding="utf-8")
             self.assertIn("python scripts/sanitize.py --env .env --set-secrets --stage", pre_commit)
             self.assertIn("python scripts/check_secrets.py --env .env", pre_commit)
+            self.assertNotIn("python scripts/check_copilot_harness.py --target .", pre_commit)
 
     def test_poc_mode_does_not_generate_alm_scaffold(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

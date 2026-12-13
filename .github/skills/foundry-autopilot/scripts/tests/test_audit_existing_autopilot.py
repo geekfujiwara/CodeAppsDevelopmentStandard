@@ -79,6 +79,8 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
         "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
         + """
 from .teams_mention_gate import should_handle_teams_message
+from .incoming_files import has_files
+from .work_identity_visualization import requested_modes
 TEAMMATE_WELCOME_MESSAGE = ""
 async def acknowledge(message, context):
     return "ack"

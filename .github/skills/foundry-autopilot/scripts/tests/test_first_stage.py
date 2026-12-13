@@ -566,6 +566,7 @@ class DecisionTests(unittest.TestCase):
             plan = scaffold.build_plan(decisions, target)
             with (patch.object(scaffold, "scaffold_foundry_autopilot", return_value=set()),
                   patch.object(scaffold, "place_profile_image"),
+                  patch("check_copilot_harness.require_project"),
                   patch.object(scaffold, "render_tree", return_value=set())):
                 scaffold.scaffold(plan, {}, False, decisions)
             values = scaffold.load_dotenv(target / ".env")

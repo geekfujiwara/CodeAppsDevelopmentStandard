@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -185,7 +186,6 @@ def wait_hub_turn(
 ) -> dict[str, Any] | None:
     sent_dt = datetime.fromisoformat(sent_iso.replace("Z", "+00:00")) - timedelta(seconds=5)
     floor_iso = sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    snippet = natural_prompt.strip().splitlines()[0][:28]
     deadline = time.monotonic() + timeout_sec
     headers = {"Authorization": f"Bearer {dv_token}", "Accept": "application/json"}
     entity = f"{prefix}_evalturns"
@@ -194,7 +194,8 @@ def wait_hub_turn(
             f"{dv_url.rstrip('/')}/api/data/v9.2/{entity}",
             headers=headers,
             params={
-                "$select": f"{prefix}_name,{prefix}_query,{prefix}_response,{prefix}_toolcalls,{prefix}_occurredon",
+                "$select": (f"{prefix}_name,{prefix}_query,{prefix}_response,{prefix}_toolcalls,"
+                            f"{prefix}_occurredon,{prefix}_operationid,{prefix}_runtimeversion"),
                 "$filter": f"{prefix}_agentkey eq '{agent_key}' and {prefix}_occurredon ge {floor_iso}",
                 "$orderby": f"{prefix}_occurredon desc",
                 "$top": 10,
@@ -204,13 +205,13 @@ def wait_hub_turn(
         if resp.status_code == 200:
             for row in resp.json().get("value") or []:
                 q = str(row.get(f"{prefix}_query") or "")
-                if snippet in q:
+                if q.strip() == natural_prompt.strip():
                     return row
         time.sleep(3.0)
     return None
 
 
-def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str) -> list[str]:
+def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str, *, qualified: bool = False) -> list[str]:
     if not turn:
         return []
     raw = turn.get(f"{prefix}_toolcalls") or "[]"
@@ -218,7 +219,10 @@ def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str) -> list[str]:
         items = json.loads(raw) if isinstance(raw, str) else raw
     except json.JSONDecodeError:
         return []
-    return [str(c.get("name") or "") for c in items if isinstance(c, dict) and c.get("success") is not False]
+    return [
+        (f"{c['server']}-" if qualified and c.get("server") else "") + str(c.get("name") or "")
+        for c in items if isinstance(c, dict) and c.get("success") is not False
+    ]
 
 
 def verify_work_identity_image(acc, *, team_graph: bool = False) -> None:
@@ -235,16 +239,91 @@ def verify_work_identity_image(acc, *, team_graph: bool = False) -> None:
         verify_work_identity_reply(acc, sent["createdDateTime"])
 
 
-def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) -> None:
-    """Attribute this unmarked Teams turn to one unambiguous executing container."""
+def monitoring_destination(acc):
     from autopilot_monitoring import ARM, LOGS, Destination, project_resource_id, select_connection
 
-    mode = "team-graph" if team_graph else "persona"
+    cached = getattr(acc, "_harness_monitor_destination", None)
+    if cached is not None:
+        return cached
     with acc.auth.get_session(f"{ARM}/.default") as arm:
         connection = select_connection(arm, project_resource_id(acc.env))
         if connection is None:
-            raise ValueError("No monitoring connection for visualization runtime verification.")
+            raise ValueError("No monitoring connection for Copilot Harness verification.")
         destination, _ = Destination.from_component(arm, connection["properties"]["target"])
+    acc._harness_monitor_destination = destination
+    return destination
+
+
+def harness_evidence_complete(messages: list[str], expected_tools: list[str]) -> bool:
+    turns_started = Counter(message.removeprefix("Copilot SDK turn started: ")
+                            for message in messages if message.startswith("Copilot SDK turn started: "))
+    turns_completed = Counter(message.removeprefix("Copilot SDK turn completed: ")
+                              for message in messages if message.startswith("Copilot SDK turn completed: "))
+    if not turns_started or turns_started != turns_completed or any(count != 1 for count in turns_started.values()):
+        return False
+    patterns = [
+        r"Copilot SDK tool: (\S+) call=([0-9a-f]{64})",
+        r"Copilot SDK tool completed: (\S+) success=(?:True|False) call=([0-9a-f]{64})",
+        r"Copilot Harness tool authorized: (\S+) call=([0-9a-f]{64})",
+        r"Copilot Harness tool registered: (\S+) call=([0-9a-f]{64})",
+    ]
+    counters = [Counter(match.groups() for message in messages
+                        if (match := re.fullmatch(pattern, message))) for pattern in patterns]
+    started, completed, authorized, registered = counters
+    if started != completed or any(count != 1 for count in started.values()):
+        return False
+    if any(count != 1 or started[key] != 1 for key, count in (authorized | registered).items()):
+        return False
+    successful = Counter(match.groups() for message in messages if (
+        match := re.fullmatch(r"Copilot SDK tool completed: (\S+) success=True call=([0-9a-f]{64})", message)
+    ))
+    if any(authorized[key] != 1 for key in registered & successful):
+        return False
+    if authorized - registered:
+        return False
+    observed = Counter(name for name, _ in started)
+    return not (Counter(expected_tools) - observed)
+
+
+def verify_harness_runtime(acc, turn: dict[str, Any] | None) -> None:
+    from autopilot_monitoring import LOGS
+
+    if not turn or turn.get(f"{acc.prefix}_runtimeversion") != acc.runtime_version:
+        raise ValueError("The natural Teams turn has no matching runtime version in Evaluation Hub.")
+    tools = tool_names_from_hub(turn, acc.prefix, qualified=True)
+    operation = str(turn.get(f"{acc.prefix}_operationid") or "")
+    if not re.fullmatch(r"[a-fA-F0-9]{32}", operation):
+        raise ValueError("The natural Teams turn has no verifiable operation ID.")
+    destination = monitoring_destination(acc)
+    query = (
+        f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+        f"and OperationId =~ {json.dumps(operation)} "
+        "| where Message startswith 'Copilot SDK turn ' or Message startswith 'Copilot SDK tool' "
+        "or Message startswith 'Copilot Harness tool ' | project Message"
+    )
+    deadline = time.monotonic() + 300
+    with acc.auth.get_session(f"{LOGS}/.default") as logs:
+        while time.monotonic() < deadline:
+            response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                params={"query": query}, timeout=60)
+            response.raise_for_status()
+            payload = response.json()
+            tables = payload.get("tables") or []
+            if payload.get("error") or len(tables) != 1:
+                raise ValueError("Copilot Harness evidence lookup returned an incomplete result.")
+            messages = [row[0] for row in tables[0].get("rows") or []]
+            if harness_evidence_complete(messages, tools):
+                return
+            time.sleep(5)
+    raise TimeoutError("The natural Teams turn has incomplete same-trace Copilot SDK evidence.")
+
+
+def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) -> None:
+    """Attribute this unmarked Teams turn to one unambiguous executing container."""
+    from autopilot_monitoring import LOGS
+
+    mode = "team-graph" if team_graph else "persona"
+    destination = monitoring_destination(acc)
     start = started.isoformat()
     end = (finished + timedelta(seconds=10)).isoformat()
     query = (
@@ -304,6 +383,32 @@ def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) ->
                 if runtimes:
                     if runtimes != {f"{acc.env['AGENT_NAME']}:{acc.runtime_version}"}:
                         raise ValueError("The Teams turn ran on a different or ambiguous container version.")
+                    required_tool = getattr(acc, "required_copilot_tool", "")
+                    if required_tool:
+                        tool_query = (
+                            f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+                            f"and OperationId =~ {json.dumps(trace_id)} "
+                            f"| where Message startswith {json.dumps(f'Copilot SDK tool: {required_tool} call=')} "
+                            f"or Message startswith {json.dumps(f'Copilot SDK tool completed: {required_tool} success=True call=')} "
+                            f"or Message startswith {json.dumps(f'Copilot Harness tool authorized: {required_tool} call=')} "
+                            '| extend call_id=extract(@"call=([0-9a-f]{64})$", 1, Message) '
+                            "| summarize start=countif(Message startswith 'Copilot SDK tool:'), "
+                            "completed=countif(Message startswith 'Copilot SDK tool completed:'), "
+                            "authorized=countif(Message startswith 'Copilot Harness tool authorized:') by call_id "
+                            "| summarize total_started=sum(start), total_completed=sum(completed), "
+                            "matched=countif(isnotempty(call_id) and start == 1 and completed == 1 and authorized == 1)"
+                        )
+                        response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                            params={"query": tool_query}, timeout=60)
+                        response.raise_for_status()
+                        evidence = response.json()
+                        tables = evidence.get("tables") or []
+                        if evidence.get("error") or len(tables) != 1:
+                            raise ValueError("Copilot SDK tool evidence lookup returned an incomplete result.")
+                        if tables[0].get("rows") != [[1, 1, 1]]:
+                            time.sleep(5)
+                            continue
+                        print(f"Copilot SDK: {required_tool} started and completed once on the delivery trace.")
                     print(f"Executing container: version {acc.runtime_version}; "
                           + ("HTML graph runtime confirmed." if team_graph else "generated background confirmed."))
                     return
@@ -480,6 +585,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--runtime-version", default="")
+    parser.add_argument("--require-copilot-tool", default="",
+                        help="Require this SDK tool's start and success on the same visualization delivery trace")
     parser.add_argument("--collaborator-name", default="", help="Optional colleague display/first name for task & share test")
     parser.add_argument("--collaborator-auth-record", type=Path, help="Optional cached auth_record json path for dual-user natural sharing E2E")
     parser.add_argument("--sharing-only", action="store_true", help="Run only Scenario 4 (natural command-free owner-approved sharing)")
@@ -492,14 +599,19 @@ def main() -> int:
     args = parser.parse_args()
     if sum((args.work_identity_only, args.team_graph_only, args.sharing_only, args.verify_latest_team_graph)) > 1:
         parser.error("Choose only one scenario selector")
+    if args.require_copilot_tool and (
+        not args.runtime_version or not (args.work_identity_only or args.team_graph_only)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", args.require_copilot_tool)
+    ):
+        parser.error("--require-copilot-tool needs a tool name, --runtime-version and a new visualization scenario")
 
     if not args.execute:
-        if args.verify_latest_team_graph:
-            print("Plan: verify the latest delivered HTML graph without posting another Teams message.")
-            return 0
-        if args.work_identity_only or args.team_graph_only:
+        if args.work_identity_only or args.team_graph_only or args.verify_latest_team_graph:
             print("Plan: send one natural request to the existing teammate and verify the "
-                  + ("requester-accessible HTML graph." if args.team_graph_only else "generated Teams image and real central photo."))
+                  + ("latest delivered requester-accessible HTML graph without posting another request."
+                     if args.verify_latest_team_graph else
+                     "requester-accessible HTML graph." if args.team_graph_only else
+                     "generated Teams image and real central photo."))
             return 0
         print(
             "Plan: natural Teams conversations without test IDs or tool hints:\n"
@@ -510,6 +622,11 @@ def main() -> int:
         )
         return 0
 
+    if not args.runtime_version:
+        parser.error("--execute requires --runtime-version for same-trace Copilot Harness verification")
+    from check_copilot_harness import require_project
+
+    require_project(args.env.resolve().parent)
     env = load_env_dict(args.env)
     os.environ.update(env)
     repo_root = args.env.resolve().parent
@@ -525,6 +642,10 @@ def main() -> int:
 
     acc = Acceptance(env, auth_helper, timeout=660 if args.work_identity_only else 300)
     acc.runtime_version = args.runtime_version
+    acc.required_copilot_tool = args.require_copilot_tool or (
+        "create_work_visualization"
+        if args.work_identity_only or args.team_graph_only or args.verify_latest_team_graph else ""
+    )
     acc.work_image_artifact_dir = args.artifact_dir
     acc.connect(require_skills=False)
     if args.work_identity_only:
@@ -552,7 +673,7 @@ def main() -> int:
         "scenarios": [],
     }
 
-    def run_owner_turn(step: str, natural_message: str, *, wait_hub: bool = True) -> tuple[str, list[str]]:
+    def run_owner_turn(step: str, natural_message: str) -> tuple[str, list[str]]:
         assert_natural_prompt(natural_message)
         sent = acc.request(
             acc.graph,
@@ -564,11 +685,9 @@ def main() -> int:
         dv_token = acc.dv.headers["Authorization"].removeprefix("Bearer ").strip()
         replies = wait_agent_reply(owner_token, owner_chat, agent_id, sent["createdDateTime"])
         final_reply = plain_text((replies[-1].get("body") or {}).get("content") or "")
-        hub = (
-            wait_hub_turn(dv_url, dv_token, prefix, agent_key, sent["createdDateTime"], natural_message)
-            if wait_hub else None
-        )
+        hub = wait_hub_turn(dv_url, dv_token, prefix, agent_key, sent["createdDateTime"], natural_message)
         tools = tool_names_from_hub(hub, prefix)
+        verify_harness_runtime(acc, hub)
         results["scenarios"].append({
             "step": step,
             "prompt": natural_message,

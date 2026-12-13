@@ -1365,6 +1365,10 @@ def main() -> int:
         parser.error("--container-only と --bump-version は同時に指定できません。")
 
     env_path = args.env or find_repo_env() or Path(".env")
+    if not args.monitor_only and not args.enable_tenant_access:
+        from check_copilot_harness import require_project
+
+        require_project(env_path.resolve().parent)
     load_env(env_path)
     if args.enable_tenant_access:
         base = require("FOUNDRY_PROJECT_ENDPOINT").rstrip("/")

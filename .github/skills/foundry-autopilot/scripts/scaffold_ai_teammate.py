@@ -454,7 +454,7 @@ def copy_teams_templates(skill_root: Path, target: Path) -> None:
             shutil.copy2(source, destination / name)
 
 
-def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
+def copy_alm_scaffold(skill_root: Path, target: Path, *, require_harness: bool = False) -> None:
     """Full implementation mode: bring in the shared ALM scaffold (pre-commit gate, CI workflow).
 
     Mirrors ``.github/skills/alm/references/repo-scaffold.md`` exactly: scripts land flat in
@@ -483,6 +483,9 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
     hooks_dir = target / ".githooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
     pre_commit_path = hooks_dir / "pre-commit"
+    if (require_harness and pre_commit_path.exists()
+            and "python scripts/check_copilot_harness.py --target ." not in pre_commit_path.read_text(encoding="utf-8")):
+        raise ValueError("Existing pre-commit hook is missing the Copilot Harness check; integrate it before scaffolding.")
     if not pre_commit_path.exists():
         pre_commit_path.write_text(
             "#!/bin/sh\n"
@@ -492,7 +495,8 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
             "python scripts/sanitize.py --env .env --set-secrets --stage\n"
             "\n"
             "# 2. ステージ済み差分に実値が残っていないか検査（残っていればコミット中止）\n"
-            "python scripts/check_secrets.py --env .env\n",
+            "python scripts/check_secrets.py --env .env\n"
+            + ("python scripts/check_copilot_harness.py --target .\n" if require_harness else ""),
             encoding="utf-8", newline="\n",
         )
 
@@ -583,7 +587,7 @@ OVERLAY_REQUIREMENTS = f"""
 # GitHub Copilot SDK — the agentic loop (planning, tool iteration, context compaction).
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
-github-copilot-sdk>=1.0.13
+github-copilot-sdk>=1.0.35
 # Direct Work IQ MCP client for guarded fetch/action calls.
 mcp>=2.0.0
 markdown-it-py>=3.0.0
@@ -628,6 +632,14 @@ def ensure_overlay_requirements(path: Path) -> None:
     if OVERLAY_MARKER not in content:
         append_once(path, OVERLAY_REQUIREMENTS)
         return
+    upgraded = re.sub(
+        r"(?m)^(github-copilot-sdk[ \t]*>=[ \t]*)1\.0\.13([ \t]*)$",
+        r"\g<1>1.0.35\g<2>",
+        content,
+    )
+    if upgraded != content:
+        content = upgraded
+        path.write_text(content, encoding="utf-8", newline="\n")
     package_pattern = re.compile(r"^([A-Za-z0-9_.-]+)(?=[<=>!~]|$)")
     existing = {
         (match.group(1) or "").casefold()
@@ -1206,10 +1218,11 @@ DEPLOY_SCRIPT = r'''# Build the container with a unique tag and roll it out as a
 #   ./deploy.ps1            create and publish an Autopilot Agent template (bumps appVersion)
 #   ./deploy.ps1 -Publish   same as the default; retained for existing callers
 #   ./deploy.ps1 -ContainerOnly -ConfirmExistingTemplate   verified existing templates only
-param([switch]$Publish, [switch]$ContainerOnly, [switch]$ConfirmExistingTemplate, [switch]$UseAzureCli)
+param([switch]$Publish, [switch]$ContainerOnly, [switch]$ConfirmExistingTemplate, [switch]$RecycleSessions, [switch]$UseAzureCli)
 $ErrorActionPreference = "Stop"
 if ($ContainerOnly -and $Publish) {{ throw "-ContainerOnly and -Publish cannot be combined" }}
 if ($ContainerOnly -ne $ConfirmExistingTemplate) {{ throw "-ContainerOnly requires -ConfirmExistingTemplate after verifying the existing M365 Agent template" }}
+if ($RecycleSessions -and -not $ContainerOnly) {{ throw "-RecycleSessions requires -ContainerOnly" }}
 $envFile = Join-Path $PSScriptRoot ".env"
 $env:PYTHONIOENCODING = "utf-8"
 $skillRoot = $env:FOUNDRY_AUTOPILOT_SKILL_ROOT
@@ -1257,7 +1270,8 @@ python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed" }}
 python $evaluationScript --check --env $envFile --image-tag $tag
 if ($LASTEXITCODE -ne 0) {{ throw "Evaluation Agent preflight failed" }}
-$mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template", "--recycle-sessions") }} else {{ @("--execute", "--bump-version") }}
+$mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template") }} else {{ @("--execute", "--bump-version") }}
+if ($RecycleSessions) {{ $mode += "--recycle-sessions" }}
 python $publishScript @mode --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "publish failed" }}
 python $evaluationScript --execute --env $envFile --image-tag $tag
@@ -1297,6 +1311,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "test_meeting_coordination_live.py",
         "test_durable_tasks_live.py",
         "test_natural_teammate_e2e.py",
+        "check_copilot_harness.py",
+        "test_copilot_harness_live.py",
         "recover_recent_tasks_live.py",
         "collect_agent_trace.py",
         "work_iq_readiness.py",
@@ -1306,6 +1322,10 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "setup_evaluation_hub_user_role.py",
     ):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
+    if plan.hosting == "foundry-autopilot":
+        workflow = plan.target / ".github" / "workflows" / "copilot-harness.yml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(skill_root / "templates" / "regression" / "copilot-harness.yml", workflow)
     (plan.target / "first-stage.local.json").write_text(
         json.dumps({"skillRoot": str(skill_root.resolve())}, indent=2) + "\n", encoding="utf-8"
     )
@@ -1570,7 +1590,9 @@ def scaffold(
         copy_first_stage(skill_root, plan, decisions)
 
     if plan.implementation_mode == "full":
-        copy_alm_scaffold(skill_root, plan.target)
+        copy_alm_scaffold(
+            skill_root, plan.target, require_harness=plan.hosting == "foundry-autopilot",
+        )
 
     blocking = sorted(unresolved - DEFERRED_TOKENS)
     if blocking:
@@ -1582,6 +1604,9 @@ def scaffold(
         json.dumps(plan.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     if plan.hosting == "foundry-autopilot":
+        from check_copilot_harness import require_project
+
+        require_project(plan.target)
         write_managed_file_manifest(plan)
 
 

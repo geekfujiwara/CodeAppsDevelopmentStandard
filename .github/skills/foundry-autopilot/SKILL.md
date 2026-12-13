@@ -39,6 +39,10 @@ triggers:
 
 ## 必須ルーティング・完了契約
 
+- **現在・将来の機能、ツール、Skill、シナリオは、開発・受入試験から共有 Copilot SDK を使う。**
+  新機能は `CopilotBrain` のツールまたは限定子セッションとして実装する。Scaffold、回帰、ビルド、
+  公開の Harness 検査を必ず通し、実 SDK の試験と自然な Teams 会話の同一トレースを照合する。
+  開発手順・正規経路への修復は [copilot-sdk-runtime.md](references/copilot-sdk-runtime.md) に従う。
 - **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼では本スキルを必ず読む。**
   明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を decisions JSON に明記し、
   [references/foundry-autopilot.md](references/foundry-autopilot.md) の手順と
@@ -79,9 +83,16 @@ triggers:
 未対応として扱い、完了と報告しない。実環境での前提と受入は
 [meeting-coordination.md](references/meeting-coordination.md) に従う。
 
+会話の受信認可と社内情報へのアクセス制御は別の境界として扱う。チーム共有を有効にする場合は
+`TEAM_SHARING_MANAGER_QUERY` に一意に解決できる上司の完全名またはUPNを設定する。runtime は Teams 1対1の依頼者を先に確認し、
+Work IQ の直属メンバー照会が成功した場合だけ内部ツール・添付・会話資産・共有を許可する。
+Work IQ が明示的に未対応の場合のみ採用済み agent user の委任 Graph で再照会し、ポリシー拒否・通信障害・不完全結果では許可しない。
+未設定時はオーナー以外の内部アクセスを拒否するが、一般会話は履歴を分離して継続できる。
+このruntimeゲートはAutopilot endpointの受信許可を変更しない。既存の受信方式やRoutineを検証なしに変更・無効化しない。
+
 障害解析は、対象 Foundry project の Application Insights から Trace ID と時間範囲で
 `collect_agent_trace.py` を実行し、Hosted agent のスパンとログ・例外を相関する。
-実行版と利用者への結果を独立照合し、根拠のある修正 → プレデプロイ → 最新版配備 →
+入口の版、コンテナーの実行版、利用者への到達を区別して照合し、根拠のある修正 → プレデプロイ → 最新版配備 →
 同じシナリオの再検証まで行う。詳細と秘匿化は [troubleshooting.md](references/troubleshooting.md)。
 
 > 前提ツール: Python 3.10+、Azure CLI（`az`）、Agent 365 CLI（`a365`）、.NET 8 SDK、Git。
@@ -325,12 +336,13 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の13テーブル（既存9 + `evalconversation` / `evaltoolevent` / `evalinsight` / `evalkpi`）を冪等作成・列補完し、標準4評価ルールとチームメイト行を登録する。`--check`は作成せず不足を列挙する | 3・6 |
 | [setup_agent_dataverse_user.py](scripts/setup_agent_dataverse_user.py) | Mol / Evaluation Agent の各 **マネージド ID** にDataverse application userと13テーブルのGlobal権限だけを与える。`--client-id`で評価Agent identityを指定できる。旧評価workerはMolへ置かない | 3・6 |
 | [setup_evaluation_hub_user_role.py](scripts/setup_evaluation_hub_user_role.py) | 人向け`Evaluation Hub User` roleへ13テーブルのCRUD/App/Lookup privilegeだけを同期する。既存ロールのSystem/Admin権限は追加しない | 3・6 |
-| [deploy_evaluation_agent.py](scripts/deploy_evaluation_agent.py) | 同じcontainer tagから別Foundry hosted Evaluation Agentを`invocations`限定で発行し、軽量model・Dataverse role・session recycle・Managed Identity scheduleを構成する。Teams/Autopilot publishは行わない | 6・10・13 |
+| [deploy_evaluation_agent.py](scripts/deploy_evaluation_agent.py) | 同じcontainer tagから別Foundry hosted Evaluation Agentを`invocations`限定で発行し、軽量model・Dataverse role・Managed Identity scheduleを構成する。旧sessionは保持し、削除は処理中jobがないことを確認した明示指定時だけ。Teams/Autopilot publishは行わない | 6・10・13 |
 | [provision_selfhost.py](scripts/provision_selfhost.py) | UAMI + Azure Bot（Teams チャネル）+ App Service を冪等に作成し `.env` へ書き戻す。`--check` でプラン・Always On のドリフト検出 | 6 |
 | [deploy_agent_webapp.py](scripts/deploy_agent_webapp.py) | ブループリント作成/シークレット ローテーション（App Service 設定へのみ注入・ログ非出力）・`dotnet publish`・`az webapp deploy`/`restart`・`a365 setup blueprint --endpoint-only` を実行する | 4・6 |
 | [provision_code_sandbox.py](scripts/provision_code_sandbox.py) | コード実行サンドボックス（Container Apps 動的セッション プール）を冪等に作成しロールを付与。B12 のとき `deploy_ai_teammate.py --execute` が発行前に自動実行する | 6・8 |
 | [install_agent_skills.py](scripts/install_agent_skills.py) | 既定の Agent Skills を GitHub リリースから `skills/` へ展開する。`scaffold_ai_teammate.py` が自動実行し、`--check` でドリフト検出 | 3・6 |
 | [check_copilot_sdk_env.py](scripts/check_copilot_sdk_env.py) | Copilot SDK ランタイムの前提チェック（.NET SDK / 作業ディレクトリがリポジトリ外か / `BaseDirectory` 書込可否 / BYOK エンドポイント形式 / Entra トークン取得）。**ローカルとデプロイ先の両方で実行する** | 3・6 |
+| [test_copilot_harness_live.py](scripts/test_copilot_harness_live.py) | 合成データの普通の依頼を実モデル・共有SDK・実ツールで処理し、実行回数、結果、限定セッションの解放を確認する。`--execute` なしは計画だけ | 3・13 |
 | [provision_image_model.py](scripts/provision_image_model.py) | 対象アカウントで提供される画像モデル名・バージョンを確認してから冪等にデプロイする。`--check` は変更なし。**発行より前に実行する**（デプロイメントが無いまま発行すると `generate_image` が 401 で落ちる） | 6・8 |
 | [build_teams_package.py](scripts/build_teams_package.py) | Teams manifest + アイコン + `agenticUser.json` を ZIP 化 | 9 |
 | [plan_agent_template_upload.py](scripts/plan_agent_template_upload.py) | devPreview ZIP の内容・SHA-256・対象 tenant・固定 endpoint を検証し staging approval plan を生成 | 10 |

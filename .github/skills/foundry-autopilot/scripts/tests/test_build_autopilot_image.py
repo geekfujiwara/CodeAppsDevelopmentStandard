@@ -20,6 +20,17 @@ def response(payload, status=200):
 
 
 class BuildTests(unittest.TestCase):
+    def test_build_rejects_source_outside_the_audited_project_before_authentication(self):
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch("check_copilot_harness.require_project") as audit,
+              patch.object(builder, "build") as build):
+            root = Path(temporary)
+            with patch.object(sys, "argv", ["build", "--env", str(root / ".env"),
+                                         "--source", str(root / "other"), "--tag", "test"]):
+                self.assertEqual(builder.main(), 2)
+            audit.assert_called_once_with(root.resolve())
+            build.assert_not_called()
+
     def test_context_excludes_env_auth_cache_and_private_keys(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -2,6 +2,32 @@
 
 正常系は [copilot-sdk-runtime.md](copilot-sdk-runtime.md)。ここには詰まりどころと恒久対策を記録する。
 
+## SDK 以外の経路・未照合のツール実行を検出した
+
+`check_copilot_harness.py` の失敗は、別モデル API・別 SDK client・adapter 外の session 制御・
+ホスト先行実行を残したまま公開しようとしている可能性を示す。共有 adapter の正規ツールまたは
+限定子セッションへ登録し直し、同じ自然な依頼を実 SDK で再検証する。検査を除外して公開しない。
+
+`harness-route-required` は session・call ID・ツール名・引数または実行前認可が一致していない。
+SDK の正式 hook / ToolInvocation の値と adapter の構成を調べる。承認定型句の追加や別 ID は修復にならない。
+結果不明の送信は読み戻しより先に再実行しない。
+
+**恒久対策済み**: `HarnessToolGate` が新しい独自ツールにも適用され、Scaffold・回帰・ビルド・
+公開の `require_project`、生成 CI、full の pre-commit が通常の成功経路でも検査する。
+実 SDK の境界は `test_copilot_harness_live.py`、自然会話の同一トレースは
+`test_natural_teammate_e2e.py` で照合する。静的検査を任意コードの隔離保証と解釈しない。
+
+## 自然な依頼は完了したが同一トレースの照合が失敗する
+
+Hub の照会文は利用者の原文を保存し、履歴の参照文を追加したモデル入力と分ける。
+MCP の `server` と `name` は `server-name` に戻して SDK と照合する。別サーバーの同名ツールを
+末尾一致で合格にしない。Monitor の取り込み遅延は最大5分だけ待つが、call hash・版・開始／完了・
+登録／認可の条件は緩めない。タイムアウト後は同じターンを読み戻し、送信や依頼登録を重複させない。
+
+**恒久対策済み**: runtime の `query=raw_message`、runner の `qualified=True`、
+`verify_harness_runtime` の有界待機と回帰試験で検証する。画像の品質検査が拒否した場合は、
+SDK 経路が確認できても画像シナリオは不合格。品質検査を外して再配信しない。
+
 ## 1. ランタイムの子プロセスが起動しない
 
 **症状**: クライアント生成直後にタイムアウト、または実行ファイルが見つからない旨のエラー。

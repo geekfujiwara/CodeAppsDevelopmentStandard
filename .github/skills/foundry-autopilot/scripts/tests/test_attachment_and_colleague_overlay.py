@@ -268,33 +268,30 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
 
         calls = []
 
-        class _FakeResp:
-            async def create(self, **kwargs):
-                calls.append(kwargs)
-                msg = (
-                    "おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！"
-                    if len(kwargs["input"]) == 1
-                    else "今日（12/13）の品川は曇りのち雨、最高13℃の予報だよ☁️☂️"
-                )
-                return SimpleNamespace(output_text=msg)
-
-        client = SimpleNamespace(responses=_FakeResp())
+        async def ask(instructions, message, history, use_web):
+            calls.append((instructions, message, history, use_web))
+            return (
+                "おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！"
+                if not history
+                else "今日（12/13）の品川は曇りのち雨、最高13℃の予報だよ☁️☂️"
+            )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             a1 = await gc.run_general_conversation(
-                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                ask=ask, model_provider="azure", display_name="Mol",
                 message="おはよう☺️今日の天気は？", reason="outside", zone_name="Asia/Tokyo",
                 current_time="2026-12-13 (Sun) 06:34", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
             )
             self.assertIn("どこの天気が知りたい", a1)
             a2 = await gc.run_general_conversation(
-                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                ask=ask, model_provider="azure", display_name="Mol",
                 message="品川だよ", reason="outside", zone_name="Asia/Tokyo",
                 current_time="2026-12-13 (Sun) 06:35", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
             )
             self.assertIn("品川", a2)
-            self.assertEqual(len(calls[1]["input"]), 3)
-            self.assertEqual(calls[1].get("tools"), [{"type": "web_search"}])
+            self.assertEqual(len(calls[1][2]), 2)
+            self.assertEqual(calls[1][1], "品川だよ")
+            self.assertTrue(calls[1][3])
             self.assertEqual(gc.latest_general_assistant_reply("19:c1", REQUESTER_ID, home=tmp_path), "")
 
 

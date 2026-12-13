@@ -373,6 +373,7 @@ def deploy(
     image_tag: str,
     *,
     provision_schedule: bool,
+    recycle_sessions: bool = False,
 ) -> None:
     ensure_evaluation_model(env, execute=True)
     body = body_for(env, agent_name, image_tag)
@@ -431,7 +432,10 @@ def deploy(
         f"/agents/{agent_name}?api-version={api_version}",
         {"agent_endpoint": body["agent_endpoint"]},
     )
-    recycle_evaluation_sessions(env, agent_name, version)
+    if recycle_sessions:
+        recycle_evaluation_sessions(env, agent_name, version)
+    else:
+        print("Existing Evaluation Agent sessions preserved; verify the new version with a new session.")
     identity = created.get("instance_identity") or {}
     principal_id = str(identity.get("principal_id") or "")
     client_id = str(identity.get("client_id") or "")
@@ -483,6 +487,8 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--skip-schedule", action="store_true")
+    parser.add_argument("--recycle-sessions", action="store_true",
+                        help="Explicitly remove old evaluation sessions after confirming no job is running.")
     args = parser.parse_args()
     if args.execute == args.check:
         parser.error("specify exactly one of --check or --execute")
@@ -498,6 +504,9 @@ def main() -> int:
     if not image_tag:
         raise SystemExit("--image-tag or AGENT_IMAGE_TAG is required")
     try:
+        from check_copilot_harness import require_project
+
+        require_project(args.env.resolve().parent)
         if args.check:
             check(args.env, env, agent_name, image_tag)
         else:
@@ -507,8 +516,9 @@ def main() -> int:
                 agent_name,
                 image_tag,
                 provision_schedule=not args.skip_schedule,
+                recycle_sessions=args.recycle_sessions,
             )
-    except DeployError as exc:
+    except (DeployError, OSError, ValueError, SyntaxError) as exc:
         print(f"NG: {exc}", file=sys.stderr)
         return 1
     return 0

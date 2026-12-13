@@ -1,5 +1,49 @@
 # 頭脳の実装方式（B3）— Copilot SDK ランタイム / 自前ツールループ
 
+## Foundry Autopilot のハーネス利用を検査する
+
+Hosted Autopilot では、会話の推論・ツール選択・実行の制御を既存の `CopilotBrain` に集約する。
+これは新規プロンプト エージェント専用の [Foundry 管理型 Microsoft Copilot harness](https://learn.microsoft.com/ja-jp/azure/foundry/agents/how-to/use-tools-skills-copilot-harness) とは別の経路。
+ツール内部の Work IQ / Graph 呼び出し、画像生成モデルへの描画リクエスト、ファイル組版・配信、認可と承認の強制は専用コードの責務とする。別デプロイの Evaluation Agent の採点も、そのプロセス内の Copilot SDK を使う。
+
+新規 Scaffold に同梱される `python scripts/check_copilot_harness.py --target .` は、直接のモデル呼び出し、独立した SDK クライアント、既知のホスト先行実行を検出して失敗にする。標準の `run_regression_tests.py --check` にも組み込まれている。静的検査には限界があり、ツール登録や成果物の到着だけでは実行経路を証明できない。実環境では自然な Teams 依頼ごとに、同じ実行版・トレースの SDK ツール開始／完了と、対応する成果物を照合する。ツール内に別モデル呼び出しがある場合は、SDK イベントがあってもハーネスへの集約済みとはみなさない。
+
+限定セッションは成功・失敗・キャンセル後に切断し、SDK から削除する。削除に失敗した場合は成功扱いにしない。ツールの開始と成功は呼び出し ID のハッシュでも照合し、同じトレース内の別呼び出しを組み合わせない。旧版のログにはこのハッシュがないため、新版の実行証跡として扱わない。
+
+### 新機能の開発・修復契約
+
+1. 最初から共有 `CopilotBrain` へツールを登録する。推論、ツール選択、反復は SDK に任せ、
+   独立したクライアント、直接 Responses / Chat Completions、ホスト側のシナリオ先行実行を追加しない。
+   認証、ACL、承認、原文・実写真の照合、組版、送信結果の読み戻しは決定論的なコードとして保持する。
+2. `python scripts/check_copilot_harness.py --target .` を開発中にも実行する。
+   新規 module・Skill 内の Python、別名 import、変数・文字列連結によるモデル URL、
+   adapter 外の session 制御・`Tool.handler` 直呼びも検査する。
+   上流の参考 `agent.py` は実行対象外であり、runtime から import しない。
+3. 迂回を検出したら、副作用のある実行・ビルド・公開を止める。共有 adapter と SDK の正式な
+   tool / MCP / 限定子セッションの経路を調べて登録し直し、**同じ依頼・期待成果物を正規経路で再検証**する。
+   本番でコードを自動改変したり、拒否を別 ID・Graph で回避したりしない。
+   結果不明の書き込みは、読み戻しと重複確認を先に行い、無条件再送しない。
+4. 単体試験の helper 直呼びは内部ロジックの試験に限る。シナリオ合格の代用にはしない。
+   `python scripts/test_copilot_harness_live.py --env .env --execute` で実モデル・実 SDK の境界を確認し、
+   自然な Teams 依頼は `--runtime-version <version>` を指定して同一トレースまで照合する。
+   人のメッセージへ人工 ID・ツール名・検証用の言い回しを挿入しない。
+5. Scaffold と回帰・ACR build・Mol / Evaluation Agent の発行は検査不合格なら停止する。
+   ACR build は監査したプロジェクトの `src` 内の実行パッケージだけを受け付ける。
+   新規 Scaffold は PoC でも `copilot-harness.yml` を生成し、full の pre-commit にも検査を入れる。
+   既存 hook を無断上書きせず、不足していれば統合を要求する。
+   CI をマージ必須チェックにする branch protection は、repository 管理者の設定と別に確認する。
+
+共有 adapter の `HarnessToolGate` は新しいツールにも自動適用される。
+登録時に SDK の permission check を省略しない構成へ揃え、既存 pre-tool ポリシーを通過した
+session ID・tool call ID・tool 名・変更後の引数が一致したときだけ handler を1回実行する。
+これによって利用者へ追加の承認定型句を要求することはない。既存の自然な承認とアクセス制御を維持する。
+不一致・認可なし・ターン終了後は副作用前に拒否する。
+静的検査とこの境界は、悪意ある任意の Python 改変を隔離する sandbox の代わりではない。
+
+画像の根拠選択・視覚監査と Foundry Toolbox は、親ターンと同じ SDK クライアント内の限定子セッションで実行する。親のロックを再取得せず、子には必要なツールだけを公開する。Toolbox のファイルは対象プロジェクトの Container API から取得し、内容と共有範囲の検証後に配信する。一般会話は依頼者別履歴を維持し、非公開データ用ツールを公開しない。
+
+画像の実機受入では `python scripts/test_natural_teammate_e2e.py --work-identity-only --runtime-version <version> --require-copilot-tool create_work_visualization --execute` を使う。HTML グラフは `--team-graph-only` に替える。ツール名はログの照合にだけ使われ、Teams の依頼文には入らない。
+
 同僚エージェントの頭脳（B3）は、**同じ Agents SDK アプリの中で 2 通りに実装できる**。
 どちらも App Service で自己ホストし、Teams / メール / 定期実行の入口も、機能ブロックも、
 評価Hub も共通で、違うのは**ツール ループを誰が回すか**だけである。

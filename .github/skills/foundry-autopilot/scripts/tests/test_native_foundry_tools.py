@@ -311,6 +311,21 @@ class NativeToolEvidenceTests(unittest.TestCase):
             ))
         self.assertEqual(saved.await_args.kwargs["requester"], "owner-object-id")
 
+    def test_delivery_refuses_unverified_additional_recipients_before_any_write(self):
+        token = AsyncMock(return_value="agent-token")
+        with (
+            patch.object(file_delivery, "define_tool", side_effect=lambda _name, **kwargs: kwargs["handler"]),
+            patch.object(file_delivery, "save_and_link", new_callable=AsyncMock) as saved,
+        ):
+            handler = file_delivery.build_delivery_tool(graph_token=token, requester="owner-object-id")
+            result = asyncio.run(handler(file_delivery.DeliverFileParams(
+                path="untrusted-path", share_with=["recipient@example.com"],
+            ), None))
+        self.assertEqual(result.error, "recipient-approval-unavailable")
+        self.assertEqual(result.result_type, "failure")
+        token.assert_not_awaited()
+        saved.assert_not_awaited()
+
     def test_powerpoint_document_is_downloaded_from_code_interpreter_before_delivery(self):
         from pptx import Presentation
         from pptx.util import Inches
@@ -327,33 +342,12 @@ class NativeToolEvidenceTests(unittest.TestCase):
             deck.save(pptx_path)
             pptx_data = pptx_path.read_bytes()
 
-        payload = {
-            "output": [
-                {"type": "code_interpreter_call", "status": "completed"},
-                {
-                    "type": "message",
-                    "content": [{
-                        "type": "output_text",
-                        "text": "created",
-                        "annotations": [{
-                            "type": "container_file_citation",
-                            "filename": "news.pptx",
-                            "container_id": "container",
-                            "file_id": "file",
-                        }],
-                    }],
-                },
-            ],
-        }
+        toolbox = AsyncMock(return_value=[{"structured_content": {"container_file_citations": [{
+            "filename": "news.pptx", "container_id": "container", "file_id": "file",
+        }]}}])
         generated = Mock(content=pptx_data)
         generated.raise_for_status.return_value = None
-        completion = Mock()
-        completion.raise_for_status.return_value = None
-        completion.json.return_value = payload
-        client = Mock(
-            post=AsyncMock(return_value=completion),
-            get=AsyncMock(return_value=generated),
-        )
+        client = Mock(get=AsyncMock(return_value=generated))
         context = Mock()
         context.__aenter__ = AsyncMock(return_value=client)
         context.__aexit__ = AsyncMock(return_value=False)
@@ -378,12 +372,12 @@ class NativeToolEvidenceTests(unittest.TestCase):
             patch.object(native, "save_and_link", new=saved),
         ):
             tools = build_native_tools(
-                endpoint="https://example.services.ai.azure.com",
-                model="model",
+                endpoint="https://example.services.ai.azure.com/api/projects/example",
                 model_token=token_provider,
                 graph_token=graph_token,
                 requester="owner-id",
                 on_document=delivered,
+                toolbox_run=toolbox,
             )
             create = next(
                 item for item in tools
@@ -400,13 +394,29 @@ class NativeToolEvidenceTests(unittest.TestCase):
             ))
 
         self.assertIn("Saved the validated PowerPoint", result)
-        self.assertIn("/containers/container/files/file/content", client.get.await_args.args[0])
+        self.assertEqual(toolbox.await_args.args[0], "code_interpreter")
+        self.assertEqual(toolbox.await_args.args[2], "news.pptx")
+        self.assertIn('output_files to exactly ["/mnt/data/news.pptx"]', toolbox.await_args.args[1])
+        self.assertEqual(
+            client.get.await_args.args[0],
+            "https://example.services.ai.azure.com/api/projects/example/openai/v1/containers/container/files/file/content",
+        )
         self.assertEqual(saved.await_args.args[2], "news.pptx")
         self.assertEqual(saved.await_args.args[3], pptx_data)
         self.assertEqual(saved.await_args.kwargs["requester"], "owner-id")
         delivered.assert_awaited_once_with(
             "news.pptx", "https://example.sharepoint.com/specific-link"
         )
+
+    def test_toolbox_citation_rejects_missing_or_ambiguous_files(self):
+        citation = {"filename": "report.html", "container_id": "container", "file_id": "file"}
+        results = [{"structured_content": {"container_file_citations": [citation]}}]
+        self.assertEqual(native.toolbox_file_citation(results, "report.html"), ("container", "file"))
+        with self.assertRaises(ValueError):
+            native.toolbox_file_citation(results, "other.html")
+        results.append({"structured_content": {"container_file_citations": [{**citation, "file_id": "different"}]}})
+        with self.assertRaises(ValueError):
+            native.toolbox_file_citation(results, "report.html")
 
     def test_powerpoint_marker_is_written_to_every_slide_note(self):
         from pptx import Presentation
@@ -765,6 +775,68 @@ class NativeToolEvidenceTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_approved_work_iq_chat_post_preserves_breaks_and_escapes_text(self):
+        async def exercise():
+            brain = CopilotBrain.__new__(CopilotBrain)
+            brain._work_iq_failed = False
+            brain._channel = "msteams"
+            body = {"contentType": "text", "content": "ヒアリング 🚀\r\n\r\n1. A & B\r2. <at>文字</at>"}
+            args = {"parentUrl": "/chats/chat/messages", "jsonBody": json.dumps({"body": body, "importance": "normal"})}
+            invocation = {"toolName": "mcp__workiq__create_entity", "toolArgs": args}
+            brain._user_message = "この投稿を書式を確認したい"
+            self.assertEqual((await brain._pre_tool_use(invocation, None))["permissionDecision"], "deny")
+            brain._user_message = "この内容で投稿してください"
+            result = await brain._pre_tool_use(invocation, None)
+            self.assertEqual(result["modifiedArgs"]["parentUrl"], args["parentUrl"])
+            self.assertEqual(json.loads(result["modifiedArgs"]["jsonBody"]), {
+                "body": {
+                    "contentType": "html",
+                    "content": "ヒアリング 🚀<br><br>1. A &amp; B<br>2. &lt;at&gt;文字&lt;/at&gt;",
+                },
+                "importance": "normal",
+            })
+            self.assertEqual(json.loads(args["jsonBody"])["body"], body)
+            for other in (
+                {**args, "parentUrl": "/chats"},
+                {**args, "jsonBody": json.dumps({"body": {"contentType": "text", "content": "短い通知"}})},
+                {**args, "jsonBody": json.dumps({"body": {"contentType": "html", "content": "<p>通知</p>\n<p>次</p>"}})},
+            ):
+                self.assertIsNone(await brain._pre_tool_use({**invocation, "toolArgs": other}, None))
+            malformed = {**args, "jsonBody": json.dumps({"body": {"contentType": False, "content": "通知"}})}
+            self.assertEqual(
+                (await brain._pre_tool_use({**invocation, "toolArgs": malformed}, None))["permissionDecision"], "deny",
+            )
+
+        asyncio.run(exercise())
+
+    def test_work_iq_chat_post_normalizes_object_only_after_approval(self):
+        async def exercise():
+            brain = CopilotBrain.__new__(CopilotBrain)
+            brain._work_iq_failed = False
+            brain._channel = "msteams"
+            for content_type, content, expected in (
+                ("text", "共有 📣\n\nA & B", {"contentType": "html", "content": "共有 📣<br><br>A &amp; B"}),
+                ("text", "短い通知", {"contentType": "text", "content": "短い通知"}),
+                ("html", "<p>承認済み</p>", {"contentType": "html", "content": "<p>承認済み</p>"}),
+            ):
+                body = {"contentType": content_type, "content": content}
+                raw = {"body": body, "importance": "normal"}
+                args = {"parentUrl": "/chats/chat/messages", "jsonBody": raw}
+                event = {"toolName": "mcp__workiq__create_entity", "toolArgs": args}
+                brain._user_message = "この投稿を書式を確認したい"
+                self.assertEqual((await brain._pre_tool_use(event, None))["permissionDecision"], "deny")
+                brain._user_message = "この内容で投稿してください"
+                updated = (await brain._pre_tool_use(event, None))["modifiedArgs"]
+                self.assertEqual(updated["parentUrl"], args["parentUrl"])
+                self.assertEqual(json.loads(updated["jsonBody"]), {"body": expected, "importance": "normal"})
+                self.assertEqual(raw["body"], {"contentType": content_type, "content": content})
+            args["jsonBody"] = {"body": {"contentType": "text", "content": []}}
+            denied = await brain._pre_tool_use(event, None)
+            self.assertEqual(denied["permissionDecision"], "deny")
+            self.assertIn("body.content", denied["permissionDecisionReason"])
+
+        asyncio.run(exercise())
+
     def test_conversation_assets_reuse_a_small_preview_without_storing_base64(self):
         from PIL import Image
 
@@ -1048,15 +1120,17 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 token.assert_awaited_once_with(calendar_writes.WORK_IQ_SCOPE)
                 call.assert_awaited_once()
 
-    def test_work_iq_exposes_only_agent_identity_people_search(self):
+    def test_work_iq_requires_verified_teams_context_before_exposing_people_search(self):
         context = SimpleNamespace(activity=SimpleNamespace(
             from_property=SimpleNamespace(aad_object_id="owner"), conversation=SimpleNamespace(id="chat"),
-            type="message", channel_id="msteams", id="message", text="Work IQ Ask",
+            type="message", channel_id="email", id="message", text="社員を探してください",
         ))
+        token = AsyncMock()
         tools = work_iq.build_work_iq_tools(
-            context=context, owner="owner", agent=TEST_ID, graph_token=AsyncMock(),
+            context=context, owner="owner", agent=TEST_ID, graph_token=token,
         )
-        self.assertEqual([tool.name for tool in tools], ["search_company_people"])
+        self.assertEqual(tools, [])
+        token.assert_not_awaited()
 
     def test_work_iq_people_path_uses_active_member_directory_search(self):
         path = work_iq.people_search_path("MOD", 10)
@@ -1244,6 +1318,96 @@ class NativeToolEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hired agent user's delegated token"):
             asyncio.run(post_notice(client, "test-token", "chat", "owner", "agent", "notice"))
         client.post.assert_not_awaited()
+
+
+class HarnessToolGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sdk_callback_uses_the_turn_trace_and_restores_its_original_context(self):
+        from copilot import Tool
+        from copilot.tools import ToolInvocation, ToolResult
+        from opentelemetry import context
+        from native_tool_overlay.copilot_brain import HarnessToolGate
+
+        async def handler(_invocation):
+            self.assertEqual(context.get_value("harness-request"), "current-turn")
+            return ToolResult(result_type="success", text_result_for_llm="done")
+
+        gate = HarnessToolGate("session", [Tool(name="operation", description="", handler=handler)])
+        original = context.get_value("harness-request")
+        token = context.attach(context.set_value("harness-request", "current-turn"))
+        try:
+            gate.begin()
+        finally:
+            context.detach(token)
+        gate.authorize({"sessionId": "session", "toolCallId": "call", "toolName": "operation",
+                        "toolArgs": {}}, None)
+        result = await gate.tools[0].handler(ToolInvocation(
+            session_id="session", tool_call_id="call", tool_name="operation", arguments={},
+        ))
+        self.assertEqual(result.result_type, "success")
+        self.assertEqual(context.get_value("harness-request"), original)
+        gate.end()
+
+    async def test_sdk_approval_is_bound_to_session_tool_arguments_and_single_execution(self):
+        from copilot import Tool
+        from copilot.tools import ToolInvocation, ToolResult
+        from native_tool_overlay.copilot_brain import HarnessToolGate
+
+        for field, value in (("session_id", "other"), ("tool_name", "other"),
+                             ("arguments", {"value": 2}), ("tool_call_id", "other"),
+                             ("tool_call_id", "")):
+            with self.subTest(field=field):
+                handler = AsyncMock(return_value=ToolResult(result_type="success", text_result_for_llm="done"))
+                gate = HarnessToolGate("session", [
+                    Tool(name="operation", description="", handler=handler, skip_permission=True),
+                ])
+                self.assertFalse(gate.tools[0].skip_permission)
+                gate.begin()
+                gate.authorize({"sessionId": "session", "toolCallId": "call", "toolName": "operation",
+                                "toolArgs": {"value": 1}}, None)
+                invocation = ToolInvocation(session_id="session", tool_call_id="call", tool_name="operation",
+                                            arguments={"value": 1})
+                setattr(invocation, field, value)
+                result = await gate.tools[0].handler(invocation)
+                self.assertEqual(result.error, "harness-route-required")
+                handler.assert_not_awaited()
+
+        handler = AsyncMock(return_value=ToolResult(result_type="success", text_result_for_llm="done"))
+        gate = HarnessToolGate("session", [Tool(name="operation", description="", handler=handler)])
+        gate.begin()
+        data = {"sessionId": "session", "toolCallId": "call", "toolName": "operation", "toolArgs": {"value": 1}}
+        invocation = ToolInvocation(session_id="session", tool_call_id="call", tool_name="operation",
+                                    arguments={"value": 1})
+        self.assertEqual((await gate.tools[0].handler(invocation)).error, "harness-route-required")
+        gate.authorize(data, None)
+        self.assertEqual((await gate.tools[0].handler(invocation)).result_type, "success")
+        gate.authorize(data, None)
+        self.assertEqual((await gate.tools[0].handler(invocation)).error, "harness-route-required")
+        handler.assert_awaited_once()
+
+    async def test_denial_end_of_turn_and_modified_arguments_remain_enforced(self):
+        from copilot import Tool
+        from copilot.tools import ToolInvocation, ToolResult
+        from native_tool_overlay.copilot_brain import HarnessToolGate
+
+        handler = AsyncMock(return_value=ToolResult(result_type="success", text_result_for_llm="done"))
+        gate = HarnessToolGate("session", [Tool(name="operation", description="", handler=handler)])
+        data = {"sessionId": "session", "toolCallId": "call", "toolName": "operation", "toolArgs": {"value": 1}}
+        invocation = ToolInvocation(session_id="session", tool_call_id="call", tool_name="operation",
+                                    arguments={"value": 2})
+        for decision in ("deny", "ask"):
+            gate.begin()
+            gate.authorize(data, {"permissionDecision": decision})
+            self.assertEqual((await gate.tools[0].handler(invocation)).error, "harness-route-required")
+        handler.assert_not_awaited()
+        gate.begin()
+        gate.authorize(data, {"modifiedArgs": {"value": 2}})
+        self.assertEqual((await gate.tools[0].handler(invocation)).result_type, "success")
+        handler.assert_awaited_once()
+        gate.begin()
+        gate.authorize(data, {"modifiedArgs": {"value": 2}})
+        gate.end()
+        self.assertEqual((await gate.tools[0].handler(invocation)).error, "harness-route-required")
+        handler.assert_awaited_once()
 
 
 if __name__ == "__main__":
