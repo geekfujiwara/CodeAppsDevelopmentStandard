@@ -70,6 +70,22 @@ def base_decisions(**overrides: object) -> dict[str, object]:
 
 
 class FoundryDeployScriptTests(unittest.TestCase):
+    def test_graph_modules_are_tracked_in_scaffold_upgrade_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            package = target / "package"
+            package.mkdir()
+            for name in ("work_identity_whiteboard.py", "work_knowledge_html.py", "persona_image.py", "persona_context.py"):
+                (package / name).write_text("value = 1\n", encoding="utf-8")
+            plan = SimpleNamespace(target=target, implementation_mode="full",
+                                   project_route="test", hosting="foundry-autopilot")
+            with patch.object(scaffold_ai_teammate, "skills_root", return_value=package):
+                hashes = scaffold_ai_teammate.write_managed_file_manifest(plan)
+            self.assertIn("package/work_identity_whiteboard.py", hashes)
+            self.assertIn("package/work_knowledge_html.py", hashes)
+            self.assertIn("package/persona_image.py", hashes)
+            self.assertIn("package/persona_context.py", hashes)
+
     def test_existing_scaffold_gets_new_overlay_requirements_once(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             requirements = Path(temporary) / "requirements.txt"
@@ -155,6 +171,24 @@ class HostingTests(unittest.TestCase):
         self.assertNotIn("_evaluation_worker", agent_source)
         self.assertIn('assets.remember_url(url, actor="agent"', agent_source)
         self.assertIn("history_presentation_filename(raw_message)", agent_source)
+
+    def test_foundry_autopilot_gates_internal_tools_before_data_access(self) -> None:
+        package = SKILL_ROOT / "templates" / "foundry-autopilot" / "__PKG__"
+        agent_source = (package / "teammate_agent.py").read_text(encoding="utf-8")
+        self.assertTrue((package / "team_access.py").is_file())
+        self.assertIn("requester_has_team_access", agent_source)
+        self.assertLess(
+            agent_source.index("requester_has_team_access"),
+            agent_source.index("await self._build_mcp_tools"),
+        )
+        self.assertLess(
+            agent_source.index("return await self._general_conversation"),
+            agent_source.index("await self._build_mcp_tools"),
+        )
+        self.assertIn(
+            "TEAM_SHARING_MANAGER_QUERY",
+            (SKILL_ROOT / "references" / ".env.example").read_text(encoding="utf-8"),
+        )
 
     def test_foundry_autopilot_rejects_an_explicit_conflicting_runtime(self) -> None:
         # Silently "fixing" this would ship an agent whose brain is not the one that was asked for.

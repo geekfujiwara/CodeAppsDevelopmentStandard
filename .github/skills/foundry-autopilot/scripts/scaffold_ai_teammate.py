@@ -908,6 +908,34 @@ ERROR_TEXT_ANCHOR = re.compile(
     re.MULTILINE,
 )
 
+VISUALIZATION_IMPORT = "from .work_identity_visualization import requested_modes\n"
+
+
+def guard_work_visualization(content: str) -> str:
+    if VISUALIZATION_IMPORT in content:
+        return content
+    files_import = "from .incoming_files import has_files\n"
+    if files_import not in content:
+        raise ValueError("Cannot guard work visualization without the attachment host patch.")
+    content = content.replace(files_import, files_import + VISUALIZATION_IMPORT, 1)
+    content = re.sub(
+        r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$",
+        r"\g<indent>if not requested_modes(user_message):\n\g<indent>    \g<log>",
+        content,
+    )
+    content = re.sub(
+        r'(?m)^(?P<indent>[ \t]+)(?P<log>logger\.exception\("Error processing message"\))$',
+        r'\g<indent>if requested_modes(context.activity.text or ""):'
+        r'\n\g<indent>    logger.error("Error processing private work visualization")'
+        r'\n\g<indent>else:\n\g<indent>    \g<log>',
+        content, count=1,
+    )
+    return re.sub(
+        r"(?m)^(?P<indent>[ \t]+)(?P<send>await context\.send_activity\(_create_message_activity\(response\)\))$",
+        r"\g<indent>if response or not requested_modes(user_message):\n\g<indent>    \g<send>",
+        content, count=1,
+    )
+
 
 def patch_turn_handling(path: Path) -> bool:
     """Let attachment-only turns through and keep exception text out of the chat."""
@@ -916,9 +944,10 @@ def patch_turn_handling(path: Path) -> bool:
     content = path.read_text(encoding="utf-8")
     marker = HOST_PATCH_MARKERS["turn-handling"]
     if "has_files(" in content:
-        if marker not in content:
+        patched = guard_work_visualization(content)
+        if marker not in patched or patched != content:
             path.write_text(
-                with_host_marker(content, marker),
+                with_host_marker(patched, marker),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -960,7 +989,7 @@ def patch_turn_handling(path: Path) -> bool:
         1,
     )
     path.write_text(
-        with_host_marker(patched, marker), encoding="utf-8", newline="\n"
+        with_host_marker(guard_work_visualization(patched), marker), encoding="utf-8", newline="\n"
     )
     return True
 

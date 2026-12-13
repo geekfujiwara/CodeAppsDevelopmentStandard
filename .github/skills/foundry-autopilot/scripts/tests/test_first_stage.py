@@ -16,6 +16,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -43,6 +44,113 @@ def answers(**updates):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_visualization_runtime_finds_multiword_submission_trace(self):
+        import test_natural_teammate_e2e as natural
+        import autopilot_monitoring
+
+        def result(rows):
+            return SimpleNamespace(raise_for_status=lambda: None,
+                                   json=lambda: {"tables": [{"rows": rows}]})
+
+        def lookup(_url, *, params, timeout):
+            query = params["query"]
+            if "AppTraces" in query:
+                self.assertIn('Message contains "Work visualization submitted"', query)
+                return result([["a" * 32]])
+            return result([["sample:103"]])
+
+        logs = SimpleNamespace(get=Mock(side_effect=lookup))
+        auth = SimpleNamespace(get_session=Mock(side_effect=[nullcontext(object()), nullcontext(logs)]))
+        acc = SimpleNamespace(auth=auth, env={"AGENT_NAME": "sample"}, runtime_version="103")
+        destination = SimpleNamespace(component_id="component", workspace_guid="workspace")
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with (
+            patch.object(autopilot_monitoring, "project_resource_id", return_value="project"),
+            patch.object(autopilot_monitoring, "select_connection",
+                         return_value={"properties": {"target": "component"}}),
+            patch.object(autopilot_monitoring.Destination, "from_component",
+                         return_value=(destination, None)),
+        ):
+            natural.verify_work_identity_runtime(acc, start, start + timedelta(seconds=10), team_graph=True)
+
+
+    def test_visualization_runtime_rejects_old_executing_container(self):
+        import test_natural_teammate_e2e as natural
+        import autopilot_monitoring
+
+        def result(rows):
+            return SimpleNamespace(raise_for_status=lambda: None,
+                                   json=lambda: {"tables": [{"rows": rows}]})
+
+        logs = SimpleNamespace(get=Mock(side_effect=[
+            result([["a" * 32]]), result([[1]]), result([["sample:98"]]),
+        ]))
+        auth = SimpleNamespace(get_session=Mock(side_effect=[nullcontext(object()), nullcontext(logs)]))
+        acc = SimpleNamespace(auth=auth, env={"AGENT_NAME": "sample"}, runtime_version="99")
+        destination = SimpleNamespace(component_id="component", workspace_guid="workspace")
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with (
+            patch.object(autopilot_monitoring, "project_resource_id", return_value="project"),
+            patch.object(autopilot_monitoring, "select_connection",
+                         return_value={"properties": {"target": "component"}}),
+            patch.object(autopilot_monitoring.Destination, "from_component",
+                         return_value=(destination, None)),
+        ):
+            with self.assertRaisesRegex(ValueError, "different or ambiguous container version"):
+                natural.verify_work_identity_runtime(acc, start, start + timedelta(seconds=10), team_graph=True)
+
+
+    def test_natural_work_identity_accepts_teams_separate_caption_and_image(self):
+        import test_natural_teammate_e2e as natural
+
+        def message(identifier, second, body):
+            return {"id": identifier, "createdDateTime": f"2026-01-01T00:00:{second:02}Z",
+                    "from": {"user": {"id": "agent"}}, "body": {"content": body}}
+
+        read = Mock(return_value={"value": [
+            message("image", 31, '<img src="hosted">'),
+            message("caption", 30, "<p>仕事のインフォグラフィック 調査対象：Teams 1件 / 根拠</p>"),
+        ]})
+        image = {"format": "JPEG", "width": 1536, "height": 1024}
+        acc = SimpleNamespace(
+            agent="agent", chat="chat", graph=object(), request=read, timeout=30, poll=1,
+            image_in_message=Mock(side_effect=lambda item: image if item["id"] == "image" else None),
+        )
+        timer = SimpleNamespace(monotonic=Mock(side_effect=[0, 1, 2, 3, 7, 8]), sleep=Mock())
+        with (patch.dict(sys.modules, {"test_first_stage": acceptance}), patch.object(natural, "time", timer),
+              patch.object(natural, "verify_persona_photo") as photo_check):
+            natural.verify_work_identity_reply(acc, "2026-01-01T00:00:00Z")
+        photo_check.assert_called_once_with(acc)
+        self.assertEqual(read.call_count, 2)
+        self.assertTrue(all(call.args[1] == "GET" for call in read.call_args_list))
+
+
+    def test_persona_photo_uses_directory_session_and_rejects_changed_portrait(self):
+        import io
+        from PIL import Image
+        import test_natural_teammate_e2e as natural
+
+        source = io.BytesIO()
+        Image.new("RGB", (384, 416), (30, 90, 120)).save(source, "PNG")
+        canvas = Image.new("RGB", (1536, 1024), "white")
+        with Image.open(io.BytesIO(source.getvalue())) as photo:
+            canvas.paste(photo, (576, 176))
+        received = io.BytesIO()
+        canvas.save(received, "PNG")
+        directory = Mock()
+        directory.get.return_value = SimpleNamespace(content=source.getvalue(), raise_for_status=lambda: None)
+        acc = SimpleNamespace(agent="agent", directory=directory, graph=Mock(),
+                              last_image_bytes=received.getvalue())
+        natural.verify_persona_photo(acc)
+        acc.graph.get.assert_not_called()
+        canvas.paste("black", (576, 176, 960, 592))
+        changed = io.BytesIO()
+        canvas.save(changed, "PNG")
+        acc.last_image_bytes = changed.getvalue()
+        with self.assertRaisesRegex(ValueError, "does not preserve"):
+            natural.verify_persona_photo(acc)
+
+
     def test_schedule_acceptance_uses_correlated_agent_identity_routine(self):
         test = object.__new__(acceptance.Acceptance)
         test.env = {"AGENT_NAME": "sample", "FOUNDRY_PROJECT_ENDPOINT": "https://example.test/api/projects/p"}

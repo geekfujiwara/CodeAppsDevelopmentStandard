@@ -182,7 +182,7 @@ async def graph_directory_pages(client, token: str, path: str) -> list[dict]:
 
 async def search_internal_people(
     token: str, agent: str, query: str, limit: int, *, require_complete: bool = False,
-    direct_reports: bool = False,
+    direct_reports: bool = False, include_manager: bool = False,
 ) -> list[dict]:
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -220,7 +220,10 @@ async def search_internal_people(
                     data = reports[0].get("data") or {}
                     if data.get("@odata.nextLink"):
                         raise WorkIQFailure("reports-workiq-incomplete", "Work IQ returned a partial directReports lookup.")
-                    return directory_people(data, strict=True)
+                    result = directory_people(data, strict=True)
+                    if include_manager:
+                        result.insert(0, manager)
+                    return result
                 if require_complete and rows and (rows[0].get("data") or {}).get("@odata.nextLink"):
                     if len(people) <= 1:
                         raise WorkIQFailure("people-search-ambiguous", "Search for a more specific name.")

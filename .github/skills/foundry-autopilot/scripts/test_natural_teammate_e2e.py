@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -220,6 +221,237 @@ def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str) -> list[str]:
     return [str(c.get("name") or "") for c in items if isinstance(c, dict) and c.get("success") is not False]
 
 
+def verify_work_identity_image(acc, *, team_graph: bool = False) -> None:
+    prompt = ("チームのナレッジグラフを作成して。" if team_graph
+              else "あなたの見えている世界を教えて")
+    assert_natural_prompt(prompt)
+    url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
+    sent = acc.request(
+        acc.graph, "POST", url, json={"body": {"contentType": "text", "content": prompt}},
+    )
+    if team_graph:
+        verify_team_graph_reply(acc, sent["createdDateTime"])
+    else:
+        verify_work_identity_reply(acc, sent["createdDateTime"])
+
+
+def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) -> None:
+    """Attribute this unmarked Teams turn to one unambiguous executing container."""
+    from autopilot_monitoring import ARM, LOGS, Destination, project_resource_id, select_connection
+
+    mode = "team-graph" if team_graph else "persona"
+    with acc.auth.get_session(f"{ARM}/.default") as arm:
+        connection = select_connection(arm, project_resource_id(acc.env))
+        if connection is None:
+            raise ValueError("No monitoring connection for visualization runtime verification.")
+        destination, _ = Destination.from_component(arm, connection["properties"]["target"])
+    start = started.isoformat()
+    end = (finished + timedelta(seconds=10)).isoformat()
+    query = (
+        f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+        f"and TimeGenerated between (datetime({start}) .. datetime({end})) "
+        f'and Message contains "Work visualization submitted" and Message contains "mode={mode} " '
+        "| distinct OperationId"
+    )
+    deadline = time.monotonic() + 120
+    with acc.auth.get_session(f"{LOGS}/.default") as logs:
+        while time.monotonic() < deadline:
+            response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                params={"query": query}, timeout=60)
+            response.raise_for_status()
+            payload = response.json()
+            tables = payload.get("tables") or []
+            if payload.get("error") or len(tables) != 1:
+                raise ValueError("Visualization trace lookup returned an incomplete result.")
+            rows = tables[0].get("rows") or []
+            if len(rows) > 1:
+                raise ValueError("Multiple visualization traces match the turn; runtime is ambiguous.")
+            if rows:
+                trace_id = str(rows[0][0])
+                if not re.fullmatch(r"[a-fA-F0-9]{32}", trace_id):
+                    raise ValueError("Visualization trace identifier is invalid.")
+                generated_query = (
+                    f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+                    f"and OperationId =~ {json.dumps(trace_id)} "
+                    'and Message contains "Work persona generated:" and Message contains "audit_passed=true" '
+                    "| count"
+                )
+                if not team_graph:
+                    response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                        params={"query": generated_query}, timeout=60)
+                    response.raise_for_status()
+                    generated = response.json()
+                    generated_tables = generated.get("tables") or []
+                    if generated.get("error") or len(generated_tables) != 1:
+                        raise ValueError("Image generation evidence lookup returned an incomplete result.")
+                    if not generated_tables[0].get("rows") or generated_tables[0]["rows"][0][0] != 1:
+                        time.sleep(5)
+                        continue
+                runtime_query = (
+                    f"AppDependencies | where _ResourceId =~ {json.dumps(destination.component_id)} "
+                    f"and OperationId =~ {json.dumps(trace_id)} "
+                    '| where tostring(Properties["gen_ai.operation.name"]) == "invoke_agent" '
+                    '| distinct runtime=tostring(Properties["microsoft.gen_ai.main_agent.id"])'
+                )
+                response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                    params={"query": runtime_query}, timeout=60)
+                response.raise_for_status()
+                result = response.json()
+                result_tables = result.get("tables") or []
+                if result.get("error") or len(result_tables) != 1:
+                    raise ValueError("Container runtime lookup returned an incomplete result.")
+                runtimes = {row[0] for row in result_tables[0].get("rows") or [] if row[0]}
+                if runtimes:
+                    if runtimes != {f"{acc.env['AGENT_NAME']}:{acc.runtime_version}"}:
+                        raise ValueError("The Teams turn ran on a different or ambiguous container version.")
+                    print(f"Executing container: version {acc.runtime_version}; "
+                          + ("HTML graph submitted; file verification pending." if team_graph else "generated background confirmed."))
+                    return
+            time.sleep(5)
+    raise TimeoutError("The Teams turn could not be attributed to an executing container version.")
+
+
+def verify_team_graph_reply(acc, sent_at: str) -> None:
+    import base64
+    from test_first_stage import graph_time, onedrive_links
+
+    url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
+    started = graph_time(sent_at)
+    deadline = time.monotonic() + acc.timeout
+    while time.monotonic() < deadline:
+        replies = [
+            item for item in acc.request(acc.graph, "GET", url, params={"$top": 30})["value"]
+            if ((item.get("from") or {}).get("user") or {}).get("id") == acc.agent
+            and item.get("createdDateTime") and graph_time(item["createdDateTime"]) > started
+        ]
+        matches = [(item, link) for item in replies for label, link in onedrive_links(item)
+                   if label == "チームのナレッジグラフ.html"]
+        if matches:
+            if len(matches) != 1:
+                raise ValueError("Expected one unambiguous HTML graph link.")
+            item, link = matches[0]
+            finished = graph_time(item["createdDateTime"])
+            if getattr(acc, "runtime_version", ""):
+                verify_work_identity_runtime(acc, started, finished, team_graph=True)
+            token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+            response = acc.graph.get(f"{GRAPH}/shares/{token}/driveItem",
+                                     headers={"Prefer": "redeemSharingLinkIfNecessary"}, timeout=60)
+            if not response.ok:
+                raise ValueError(f"Requester could not retrieve the HTML link (Graph HTTP {response.status_code}).")
+            artifact = response.json()
+            drive = quote(artifact["parentReference"]["driveId"], safe="")
+            identifier = quote(artifact["id"], safe="")
+            response = acc.graph.get(f"{GRAPH}/drives/{drive}/items/{identifier}/content", timeout=60)
+            if not response.ok:
+                raise ValueError(f"Requester could not download the HTML file (Graph HTTP {response.status_code}).")
+            html = response.content.decode("utf-8-sig")
+            data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', html, re.S)
+            if not data or 'addEventListener("click"' not in html or 'addEventListener("input"' not in html:
+                raise ValueError("Delivered file is not an interactive graph.")
+            payload = json.loads(data.group(1))
+            if not payload.get("people") or not payload.get("references") or not payload.get("links"):
+                raise ValueError("Delivered graph contains no evidence-linked person/topic associations.")
+            if "statements" not in payload or 'id="filters"' not in html or 'id="zoom-in"' not in html:
+                raise ValueError("Delivered graph does not include the expected evidence nodes and controls.")
+            print(f"Knowledge graph: requester retrieved HTML ({len(response.content)} bytes); "
+                  f"{len(payload['people'])} people, {len(payload['links'])} evidence-linked associations.")
+            return
+        if any("可視化できませんでした" in plain_text((item.get("body") or {}).get("content") or "")
+               for item in replies):
+            raise ValueError("The agent reported graph generation failure.")
+        time.sleep(acc.poll)
+    raise TimeoutError("No knowledge graph HTML link arrived in Teams.")
+
+
+def verify_persona_photo(acc) -> None:
+    import io
+    from PIL import Image, ImageChops, ImageOps, ImageStat
+
+    image = getattr(acc, "last_image_bytes", b"")
+    if not image:
+        raise ValueError("The received image bytes were not retained for photo verification.")
+    response = acc.directory.get(f"{GRAPH}/users/{quote(acc.agent, safe='')}/photo/$value", timeout=60)
+    response.raise_for_status()
+    with Image.open(io.BytesIO(response.content)) as source:
+        expected = ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"), (384, 416))
+    left, top = 576 + (384-expected.width)//2, 176 + (416-expected.height)//2
+    with Image.open(io.BytesIO(image)) as actual:
+        crop = actual.convert("RGB").crop((left+3, top+3, left+expected.width-3, top+expected.height-3))
+    error = max(ImageStat.Stat(ImageChops.difference(
+        crop, expected.crop((3, 3, expected.width-3, expected.height-3)),
+    )).rms)
+    if error > 10:
+        raise ValueError(f"The central image does not preserve the actual Entra photo (RMS {error:.3f}).")
+    print(f"Central Entra photo: RMS {error:.3f}, full-aspect preserved.")
+    artifacts = getattr(acc, "work_image_artifact_dir", None)
+    if artifacts:
+        artifacts.mkdir(parents=True, exist_ok=True)
+        (artifacts / "world-image.jpg").write_bytes(image)
+        (artifacts / "photo-check.json").write_text(json.dumps({"rms": error}, indent=2), encoding="utf-8")
+
+
+def verify_work_identity_reply(acc, sent_at: str, *, team_graph: bool = False) -> None:
+    from test_first_stage import graph_time
+
+    url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
+    started = graph_time(sent_at)
+    deadline = time.monotonic() + acc.timeout
+    final_at = None
+    while time.monotonic() < deadline:
+        replies = {
+            item["id"]: item for item in acc.request(acc.graph, "GET", url, params={"$top": 30})["value"]
+            if ((item.get("from") or {}).get("user") or {}).get("id") == acc.agent
+            and item.get("createdDateTime") and graph_time(item["createdDateTime"]) > started
+        }
+        captions = []
+        for item in replies.values():
+            text = plain_text((item.get("body") or {}).get("content") or "")
+            expected_title = "チームのナレッジグラフ" if team_graph else "仕事のインフォグラフィック"
+            if expected_title in text and "調査対象：Teams" in text and "根拠" in text:
+                captions.append(item)
+            elif re.search(
+                "できませんでした|作れなかった|まだ作っていません|"
+                "画像生成に失敗|図はまだ送っていません|利用上限に達しました|"
+                "図の作成は保留|自動再送はしません|止めています|作成を止めました|画像は送っていません", text,
+            ):
+                raise ValueError("The agent returned a failure instead of a work identity image.")
+        if captions:
+            if final_at is None:
+                final_at = time.monotonic()
+            if time.monotonic() - final_at < 5:
+                time.sleep(acc.poll)
+                continue
+            if len(captions) != 1:
+                raise ValueError("Expected one work identity image, not multiple captions.")
+            images = {key: image for key, item in replies.items() if (image := acc.image_in_message(item))}
+            if not images:
+                time.sleep(acc.poll)
+                continue
+            if len(images) != 1:
+                raise ValueError("Expected exactly one decodable Teams image.")
+            image = next(iter(images.values()))
+            if (image["format"], image["width"], image["height"]) != ("JPEG", 1536, 1024):
+                raise ValueError("The received Teams image did not match the full-resolution generated whiteboard.")
+            result_ids = {captions[0]["id"], *images}
+            progress = sorted(
+                graph_time(item["createdDateTime"]) for key, item in replies.items() if key not in result_ids
+            )
+            finished = max(graph_time(replies[key]["createdDateTime"]) for key in result_ids)
+            if progress and (progress[0] - started).total_seconds() < 55:
+                raise ValueError("The work image request was interrupted by an unnecessary early message.")
+            timeline = [started, *progress, finished]
+            if any((b - a).total_seconds() > 65 for a, b in zip(timeline, timeline[1:])):
+                raise ValueError("More than one minute elapsed between visible Teams updates.")
+            if getattr(acc, "runtime_version", ""):
+                verify_work_identity_runtime(acc, started, finished, team_graph=team_graph)
+            verify_persona_photo(acc)
+            print(f"Work identity: 1 JPEG (1536x1024), {len(progress)} progress message(s), "
+                  f"elapsed {(finished - started).total_seconds():.1f}s.")
+            return
+        time.sleep(acc.poll)
+    raise TimeoutError("No generated work identity image arrived in Teams.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
@@ -227,10 +459,19 @@ def main() -> int:
     parser.add_argument("--collaborator-name", default="", help="Optional colleague display/first name for task & share test")
     parser.add_argument("--collaborator-auth-record", type=Path, help="Optional cached auth_record json path for dual-user natural sharing E2E")
     parser.add_argument("--sharing-only", action="store_true", help="Run only Scenario 4 (natural command-free owner-approved sharing)")
+    parser.add_argument("--work-identity-only", action="store_true", help="Request one work identity image in ordinary Teams conversation")
+    parser.add_argument("--team-graph-only", action="store_true", help="Request one team knowledge graph in ordinary Teams conversation")
+    parser.add_argument("--artifact-dir", type=Path, help="Local private directory for the received work image; never commit")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
+    if sum((args.work_identity_only, args.team_graph_only, args.sharing_only)) > 1:
+        parser.error("Choose only one scenario selector")
 
     if not args.execute:
+        if args.work_identity_only or args.team_graph_only:
+            print("Plan: send one natural request to the existing teammate and verify the "
+                  + ("requester-accessible HTML graph." if args.team_graph_only else "generated Teams image and real central photo."))
+            return 0
         print(
             "Plan: natural Teams conversations without test IDs or tool hints:\n"
             "  1) Natural team member question\n"
@@ -253,9 +494,16 @@ def main() -> int:
     import auth_helper  # type: ignore
     from test_first_stage import Acceptance
 
-    acc = Acceptance(env, auth_helper, timeout=300)
+    acc = Acceptance(env, auth_helper, timeout=660 if args.work_identity_only else 300)
     acc.runtime_version = args.runtime_version
+    acc.work_image_artifact_dir = args.artifact_dir
     acc.connect(require_skills=False)
+    if args.work_identity_only:
+        verify_work_identity_image(acc)
+        return 0
+    if args.team_graph_only:
+        verify_work_identity_image(acc, team_graph=True)
+        return 0
     owner_chat = acc.chat
     prefix = acc.prefix
     agent_key = acc.key

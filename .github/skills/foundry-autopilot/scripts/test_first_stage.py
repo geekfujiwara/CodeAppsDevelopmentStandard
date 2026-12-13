@@ -667,30 +667,39 @@ class Acceptance:
             created = message.get("createdDateTime")
             if sender.get("id") != self.agent or not created or not start <= graph_time(created) <= end:
                 continue
-            body = (message.get("body") or {}).get("content") or ""
-            attachments = message.get("attachments") or []
-            urls = re.findall(r'<img\b[^>]*\bsrc=["\']([^"\']+)', body, re.I)
-            urls += [item.get("contentUrl") or "" for item in attachments]
-            for url in urls:
-                match = re.fullmatch(r"data:image/[^;]+;base64,(.+)", url, re.I)
-                if match:
-                    try:
-                        data = base64.b64decode(match[1], validate=True)
-                    except (ValueError, binascii.Error):
-                        continue
-                    if details := image_details(data):
-                        self.last_image_sha256 = hashlib.sha256(data).hexdigest()
-                        return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
-            if not urls and not re.search(r"<img\b", body, re.I):
-                continue
-            hosted_url = f"{message_url}/{quote(message['id'], safe='')}/hostedContents"
+            if details := self.image_in_message(message):
+                return details
+        raise ValueError("No decodable Teams image was delivered by the agent during this turn.")
+
+    def image_in_message(self, message: dict) -> dict | None:
+        def decoded(data: bytes) -> dict | None:
+            if details := image_details(data):
+                self.last_image_sha256 = hashlib.sha256(data).hexdigest()
+                self.last_image_bytes = data
+                return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
+            return None
+
+        body = (message.get("body") or {}).get("content") or ""
+        urls = re.findall(r'<img\b[^>]*\bsrc=["\']([^"\']+)', body, re.I)
+        urls += [item.get("contentUrl") or "" for item in message.get("attachments") or []]
+        for url in urls:
+            match = re.fullmatch(r"data:image/[^;]+;base64,(.+)", url, re.I)
+            if match:
+                try:
+                    data = base64.b64decode(match[1], validate=True)
+                except (ValueError, binascii.Error):
+                    continue
+                if details := decoded(data):
+                    return details
+        if urls or re.search(r"<img\b", body, re.I):
+            hosted_url = (f"{GRAPH}/chats/{quote(self.chat, safe='')}/messages/"
+                          f"{quote(message['id'], safe='')}/hostedContents")
             for item in self.collection(self.graph, hosted_url):
                 response = self.graph.get(f"{hosted_url}/{quote(item['id'], safe='')}/$value", timeout=60)
                 response.raise_for_status()
-                if details := image_details(response.content):
-                    self.last_image_sha256 = hashlib.sha256(response.content).hexdigest()
-                    return {**details, "sha256": self.last_image_sha256, "messageId": message["id"]}
-        raise ValueError("No decodable Teams image was delivered by the agent during this turn.")
+                if details := decoded(response.content):
+                    return details
+        return None
 
     def profile_photo(self, source: Path) -> dict:
         if not source.is_file():

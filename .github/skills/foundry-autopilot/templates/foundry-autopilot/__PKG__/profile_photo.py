@@ -34,7 +34,9 @@ def _verified_image(data: bytes, content_type: str) -> None:
     if not content_type.casefold().startswith("image/"):
         raise ValueError("Graph did not return an image profile photo.")
     with Image.open(io.BytesIO(data)) as image:
-        image.verify()
+        if image.width * image.height > 12_000_000:
+            raise ValueError("The profile photo exceeds the supported pixel count.")
+        image.load()
 
 
 async def fetch_agent_profile_photo(
@@ -47,15 +49,27 @@ async def fetch_agent_profile_photo(
     identity.raise_for_status()
     if str((identity.json() or {}).get("id") or "").casefold() != agent_id.casefold():
         raise ValueError("The Graph /me identity is not this hired agent.")
-    response = await client.get("/me/photo/$value", headers=headers)
-    if response.status_code == 404:
-        raise FileNotFoundError("The hired agent user has no profile photo.")
-    response.raise_for_status()
-    content_type = str(
-        response.headers.get("Content-Type") or "image/jpeg"
-    ).partition(";")[0].strip()
-    data = response.content
-    _verified_image(data, content_type)
+    return await read_profile_photo(client, headers, "/me/photo/$value")
+
+
+async def read_profile_photo(
+    client: httpx.AsyncClient, headers: dict[str, str], path: str,
+) -> tuple[bytes, str]:
+    async with client.stream("GET", path, headers=headers) as response:
+        if response.status_code == 404:
+            raise FileNotFoundError("Graph has no profile photo for the verified user.")
+        response.raise_for_status()
+        content_type = str(response.headers.get("Content-Type") or "image/jpeg").partition(";")[0].strip()
+        buffer = bytearray()
+        async for chunk in response.aiter_bytes(chunk_size=65536):
+            if len(buffer) + len(chunk) > MAX_BYTES:
+                raise ValueError("The profile photo is too large for Teams.")
+            buffer.extend(chunk)
+        data = bytes(buffer)
+    try:
+        _verified_image(data, content_type)
+    except Image.DecompressionBombError as error:
+        raise ValueError("The profile photo exceeds the supported pixel count.") from error
     return data, content_type
 
 
