@@ -63,6 +63,10 @@ from .skill_activation import activate_requested
 from .teams_notice import Requester
 from .untrusted_content import reset_active_autonomy_mode, set_active_autonomy_mode
 from .usage import build_usage_tool, record_turn
+from .turn_progress import TurnProgress
+from .work_identity_visualization import (
+    Mode, is_concise_persona_request, is_concise_team_graph_request, is_concise_world_request, requested_modes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -475,35 +479,40 @@ class TeammateAgent(AgentInterface):
         requester: Requester | None = None
         access_allowed = scheduled
         access_reason = ""
-        confirmation_policy = await load_confirmation_policy(
-            getattr(self, "_custom_skills", None),
-            getattr(self, "_skill_dirs", []),
-        )
-        autonomy_token = set_active_autonomy_mode(confirmation_policy.autonomy_mode)
-        try:
-            return await self._process_user_message_with_policy(
-                message=message,
-                raw_message=raw_message,
-                turn_started_at=turn_started_at,
-                conversation_id=conversation_id,
-                activity=activity,
-                channel=channel,
-                teams_message=teams_message,
-                scheduled=scheduled,
-                meeting=meeting,
-                graph_token=graph_token,
-                auth=auth,
-                auth_handler_name=auth_handler_name,
-                context=context,
-                external=external,
-                entrusted_task=entrusted_task,
-                confirmation_policy=confirmation_policy,
-                requester=requester,
-                access_allowed=access_allowed,
-                access_reason=access_reason,
+        async with TurnProgress(
+            getattr(context, "send_activity", None) if teams_message else None,
+            received_at=getattr(activity, "timestamp", None),
+        ) as progress:
+            confirmation_policy = await load_confirmation_policy(
+                getattr(self, "_custom_skills", None),
+                getattr(self, "_skill_dirs", []),
             )
-        finally:
-            reset_active_autonomy_mode(autonomy_token)
+            autonomy_token = set_active_autonomy_mode(confirmation_policy.autonomy_mode)
+            try:
+                return await self._process_user_message_with_policy(
+                    message=message,
+                    raw_message=raw_message,
+                    turn_started_at=turn_started_at,
+                    conversation_id=conversation_id,
+                    activity=activity,
+                    channel=channel,
+                    teams_message=teams_message,
+                    scheduled=scheduled,
+                    meeting=meeting,
+                    graph_token=graph_token,
+                    auth=auth,
+                    auth_handler_name=auth_handler_name,
+                    context=context,
+                    external=external,
+                    entrusted_task=entrusted_task,
+                    confirmation_policy=confirmation_policy,
+                    requester=requester,
+                    access_allowed=access_allowed,
+                    access_reason=access_reason,
+                    progress=progress,
+                )
+            finally:
+                reset_active_autonomy_mode(autonomy_token)
 
     async def _process_user_message_with_policy(
         self,
@@ -527,6 +536,7 @@ class TeammateAgent(AgentInterface):
         requester: Requester | None,
         access_allowed: bool,
         access_reason: str,
+        progress: TurnProgress,
     ) -> str:
         from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
 
@@ -611,6 +621,8 @@ class TeammateAgent(AgentInterface):
             if getattr(activity, "type", "") == "event":
                 logger.warning("Ignoring event without a redeemed Routine invocation")
                 return ""
+            if requested_modes(raw_message):
+                return f"仕事の可視化はまだ作っていません。{access_reason}"
             caller_id = requester.id if requester else (
                 getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
             )
@@ -626,12 +638,31 @@ class TeammateAgent(AgentInterface):
         meeting_images: list[tuple[bytes, str]] | None = (
             [] if meeting_request and requires_material(raw_message) else None
         )
+        modes = requested_modes(raw_message)
+        visualization_result = ""
+        if modes:
+            visualization_result = await self._work_identity_reply(
+                raw_message, modes, auth, auth_handler_name, context, meeting_images=meeting_images,
+                progress=progress,
+            )
+            if (is_concise_persona_request(raw_message) or is_concise_team_graph_request(raw_message)
+                    or is_concise_world_request(raw_message)):
+                return visualization_result
+        progress.stage("依頼に必要な準備をしています。")
         include_teams = is_outbound_teams_request(message) and not meeting_request
         zone_name, current_time = user_clock(context)
         instructions = self._instructions.replace("{user_timezone}", zone_name).replace(
             "{current_time}", current_time
         )
         instructions += render_policy_instructions(confirmation_policy)
+        if modes:
+            instructions += (
+                "\n\n## Work visualization already handled\n"
+                "この依頼の Work IQ 可視化は専用処理で実行済みです。同じ成果物を再生成しないでください。"
+                "会議への添付を含め未実行の作業を完了と報告せず、他の依頼も処理してください。"
+                + (f"\n可視化の結果: {visualization_result}" if visualization_result else
+                   "\n可視化成果物は Teams に投稿しました。")
+            )
         if meeting_request:
             instructions += PROPOSAL_INSTRUCTIONS
         policy_adjust_intent = bool(
@@ -1001,6 +1032,8 @@ class TeammateAgent(AgentInterface):
             answer, requester_id=caller_oid, current_chat_id=conversation_id,
         )
         answer = normalize_teams_markdown(answer)
+        if visualization_result:
+            answer = f"{visualization_result}\n\n{answer}" if answer.strip() else visualization_result
         if meeting_proposals:
             proposal = meeting_proposals[-1]
             if proposal not in answer:
@@ -1160,7 +1193,7 @@ class TeammateAgent(AgentInterface):
         The host calls this through ``getattr``; returning ``None`` simply sends nothing.
         Falling back to a fixed string would put the English template line back.
         """
-        if not message.strip() or is_sharing_command(message):
+        if not message.strip() or is_sharing_command(message) or requested_modes(message):
             return None
         activity = getattr(context, "activity", None) if context is not None else None
         conv_id = getattr(getattr(activity, "conversation", None), "id", "") or ""
@@ -1302,6 +1335,147 @@ class TeammateAgent(AgentInterface):
                 }
             )
         return tools
+
+    async def _work_identity_reply(
+        self, message: str, modes: tuple[Mode, ...], auth: Authorization, auth_handler_name: str | None,
+        context: TurnContext, *, meeting_images: list[tuple[bytes, str]] | None = None,
+        progress: TurnProgress | None = None,
+    ) -> str:
+        import httpx2
+        from mcp.shared.exceptions import MCPError
+
+        from .work_identity_visualization import (
+            SKILL_NAME, VisualizationError, create_visualizations, failure_code, failure_reply,
+        )
+
+        delivered = 0
+
+        async def token(scope: str) -> str | None:
+            if not auth or not auth_handler_name:
+                raise VisualizationError("delegated-token-unavailable")
+            return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
+
+        async def send(data: bytes, filename: str, caption: str) -> None:
+            nonlocal delivered
+            encoded = base64.b64encode(data).decode("ascii")
+            content_type = "image/jpeg" if filename.endswith(".jpg") else "image/png"
+            # The Foundry adapter may return no resource responses for accepted replies.
+            try:
+                await context.send_activity(Activity(
+                    type="message", text=caption, text_format="markdown",
+                    attachments=[Attachment(content_type=content_type, name=filename,
+                                            content_url=f"data:{content_type};base64,{encoded}")],
+                ))
+            except (aiohttp.ClientError, httpx.HTTPError, ValueError) as error:
+                raise VisualizationError("teams-delivery-error") from error
+            delivered += 1
+            if meeting_images is not None:
+                meeting_images.append((data, content_type))
+
+        async def send_document(data: bytes, filename: str, caption: str) -> None:
+            from urllib.parse import quote
+            from uuid import uuid4
+
+            from .file_delivery import FILES_READ_WRITE, save_and_link
+
+            nonlocal delivered
+            requester = getattr(getattr(context.activity, "from_property", None), "aad_object_id", "") or ""
+            graph_token = await token(FILES_READ_WRITE)
+            if not requester or not graph_token:
+                raise VisualizationError("delegated-token-unavailable")
+            target = quote(f"成果物/knowledge-graph-{uuid4().hex}.html", safe="/")
+            async with httpx.AsyncClient(timeout=120) as client:
+                _, url = await save_and_link(
+                    client, {"Authorization": f"Bearer {graph_token}"}, target, data, requester=requester,
+                )
+            try:
+                await context.send_activity(Activity(
+                    type="message", text=f"{caption}\n\n[{filename}]({url})", text_format="markdown",
+                ))
+            except (aiohttp.ClientError, httpx.HTTPError, ValueError) as error:
+                raise VisualizationError("teams-delivery-error") from error
+            delivered += 1
+
+        async def generate_persona(snapshot):
+            from openai import APIError
+
+            from .image_tools import ImageGenerationError, generate_image_bytes
+            from .persona_image import create_persona_image
+
+            if os.getenv("IMAGE_GENERATION_ENABLED", "").lower() == "false":
+                raise VisualizationError("image-generation-unconfigured")
+
+            async def image_token() -> str:
+                return (await self._credential.get_token(FOUNDRY_SCOPE)).token
+
+            async def select(instructions: str, data: str, schema: dict) -> dict:
+                response = await asyncio.wait_for(self._openai_client.responses.create(
+                    model=self._deployment, instructions=instructions,
+                    input=[{"role": "user", "content": data}], max_output_tokens=6500, store=False,
+                    reasoning={"effort": "low"},
+                    text={"format": {"type": "json_schema", "name": "work_evidence", "strict": True, "schema": schema}},
+                ), timeout=90)
+                payload = json.loads(response.output_text)
+                if not isinstance(payload, dict):
+                    raise VisualizationError("persona-evidence-invalid")
+                return payload
+
+            async def generate(prompt: str) -> bytes:
+                return await generate_image_bytes(
+                    project_endpoint=self._project_endpoint, deployment=os.getenv("IMAGE_MODEL_DEPLOYMENT", "").strip(),
+                    token_provider=image_token, prompt=prompt, size="1536x1024", quality="high", output_compression=95,
+                )
+
+            async def audit(instructions: str, image: bytes, schema: dict) -> dict:
+                encoded = base64.b64encode(image).decode("ascii")
+                response = await asyncio.wait_for(self._openai_client.responses.create(
+                    model=self._deployment, instructions=instructions,
+                    input=[{"role": "user", "content": [
+                        {"type": "input_text", "text": "生成した図を確認し、問題があれば具体的に挙げてください。"},
+                        {"type": "input_image", "image_url": f"data:image/jpeg;base64,{encoded}", "detail": "high"},
+                    ]}], max_output_tokens=2500, store=False, reasoning={"effort": "low"},
+                    text={"format": {"type": "json_schema", "name": "image_audit", "strict": True, "schema": schema}},
+                ), timeout=90)
+                payload = json.loads(response.output_text)
+                if not isinstance(payload, dict):
+                    raise VisualizationError("persona-design-rejected")
+                return payload
+
+            try:
+                return await create_persona_image(
+                    snapshot, select=select, generate=generate, audit=audit,
+                    stage=progress.stage if progress is not None else lambda _: None,
+                )
+            except ImageGenerationError as error:
+                raise VisualizationError(f"image-generation-{error.status}") from error
+            except (APIError, json.JSONDecodeError) as error:
+                logger.warning("Persona model unavailable: type=%s", type(error).__name__)
+                raise VisualizationError("persona-model-unavailable") from None
+
+        try:
+            logger.info("Work visualization started: skill=%s requested=%d", SKILL_NAME, len(modes))
+            await create_visualizations(
+                activity=context.activity, text=message, modes=modes, graph_token=token,
+                agent=os.getenv("AGENTIC_USER_ID", ""),
+                tenant=os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+                domains={
+                    domain.strip().casefold()
+                    for domain in os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()
+                },
+                zone=user_clock(context)[0],
+                send=send,
+                send_document=send_document,
+                generate_persona=generate_persona,
+                **({"stage": progress.stage} if progress is not None else {}),
+            )
+        except (AzureError, aiohttp.ClientError, httpx.HTTPError, httpx2.HTTPError,
+                MCPError, OSError, TimeoutError, ValueError) as error:
+            code = failure_code(error)
+            logger.warning("Work visualization stopped: code=%s delivered=%d requested=%d", code, delivered, len(modes))
+            if str(getattr(context.activity, "channel_id", "")).startswith(("email", "agents:email")):
+                return ""
+            return (f"{len(modes)}枚のうち{delivered}枚をTeamsに送信しました。 " if delivered else "") + failure_reply(code)
+        return ""
 
     async def on_meeting_deadline(self, context, auth, auth_handler_name) -> None:
         from .meeting_coordinator import FAILURES, audit, meeting_failure_code

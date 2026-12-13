@@ -16,7 +16,7 @@ from .work_iq_tools import (
     GRAPH_SCOPE,
     WORK_IQ_SCOPE,
     WorkIQFailure,
-    direct_report_people,
+    directory_people,
     exact_manager,
     graph_directory_pages,
     search_internal_people,
@@ -39,15 +39,27 @@ async def requester_has_team_access(
     except (ValueError, TypeError, AttributeError):
         return False
 
+    try:
+        members = await manager_team_members(agent_id=agent_id, token_provider=token_provider)
+    except WorkIQFailure as error:
+        if error.code not in {"manager-unconfigured", "workiq-token", "reports-graph-token"}:
+            raise
+        logger.warning("Team information access is unavailable: %s", error.code)
+        return False
+    member_ids = {str(person.get("id") or "").casefold() for person in members}
+    return requester_id.casefold() in member_ids
+
+
+async def manager_team_members(*, agent_id: str, token_provider: TokenProvider) -> list[dict]:
+    """Return the configured manager and complete active direct reports, or fail closed."""
+    UUID(agent_id)
     manager_query = (os.getenv("TEAM_SHARING_MANAGER_QUERY") or "").strip()
     if not manager_query or len(manager_query) > 80 or not re.fullmatch(r"[^\"\\\r\n]+", manager_query):
-        logger.warning("Team information access is unavailable: manager query is not configured.")
-        return False
+        raise WorkIQFailure("manager-unconfigured", "The manager query is missing or invalid.")
 
     work_iq_token = await token_provider(WORK_IQ_SCOPE)
     if not work_iq_token:
-        logger.warning("Team information access is unavailable: hired-agent Work IQ token is missing.")
-        return False
+        raise WorkIQFailure("workiq-token", "The hired-agent Work IQ token is unavailable.")
 
     try:
         members = await search_internal_people(
@@ -67,12 +79,10 @@ async def requester_has_team_access(
         manager = exact_manager(managers, manager_query)
         graph_token = await token_provider(GRAPH_SCOPE)
         if not graph_token:
-            logger.warning("Direct-report lookup needs Graph, but the hired-agent token is missing.")
-            return False
+            raise WorkIQFailure("reports-graph-token", "The hired-agent Graph token is unavailable.")
         path = f"/users/{manager['id']}/directReports?$select={DIRECTORY_FIELDS}"
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             rows = await graph_directory_pages(client, graph_token, path)
-        members = direct_report_people(rows)
+        members = directory_people({"value": rows}, strict=True)
         members.insert(0, manager)
-    member_ids = {str(person.get("id") or "").casefold() for person in members}
-    return requester_id.casefold() in member_ids
+    return members

@@ -25,6 +25,7 @@ class Host:
                     return
 
                 logger.info("%s", user_message)
+                await context.send_activity(_create_message_activity(response))
             except Exception as ex:
                 logger.exception("Error processing message")
                 if is_email_activity(context.activity):
@@ -60,6 +61,13 @@ class PatchTurnHandlingTests(unittest.TestCase):
         once = self.path.read_text(encoding="utf-8")
         self.assertTrue(scaffold.patch_turn_handling(self.path))
         self.assertEqual(once, self.path.read_text(encoding="utf-8"))
+
+    def test_graph_delivery_avoids_empty_reply_and_private_body_logging(self):
+        self.assertTrue(scaffold.patch_turn_handling(self.path))
+        patched = self.path.read_text(encoding="utf-8")
+        self.assertIn("if not requested_modes(user_message):", patched)
+        self.assertIn("if response or not requested_modes(user_message):", patched)
+        self.assertIn('logger.error("Error processing private work visualization")', patched)
 
     def test_changed_upstream_is_reported(self):
         self.path.write_text("class Host: pass\n", encoding="utf-8")

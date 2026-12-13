@@ -42,6 +42,12 @@ TokenProvider = Callable[[], Awaitable[str]]
 ImageSink = Callable[[bytes, str, str], Awaitable[None]]
 
 
+class ImageGenerationError(ValueError):
+    def __init__(self, status: int | str):
+        super().__init__(f"image-generation-{status}")
+        self.status = status
+
+
 class GenerateImageParams(BaseModel):
     prompt: str = Field(
         description=(
@@ -68,6 +74,34 @@ def images_endpoint(project_endpoint: str) -> str:
     return f"{parts.scheme}://{parts.netloc}/openai/v1/images/generations"
 
 
+async def generate_image_bytes(
+    *, project_endpoint: str, deployment: str, token_provider: TokenProvider,
+    prompt: str, size: str, quality: str, output_compression: int = _OUTPUT_COMPRESSION,
+) -> bytes:
+    if not deployment:
+        raise ImageGenerationError("unconfigured")
+    if not 1 <= output_compression <= 100:
+        raise ImageGenerationError("invalid-compression")
+    body = {
+        "model": deployment, "prompt": prompt, "size": size, "quality": quality,
+        "output_format": _OUTPUT_FORMAT, "output_compression": output_compression, "n": 1,
+    }
+    headers = {"Authorization": f"Bearer {await token_provider()}"}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)) as session:
+        async with session.post(images_endpoint(project_endpoint), json=body, headers=headers) as response:
+            if response.status >= 400:
+                logger.warning("Image generation failed: HTTP %s", response.status)
+                raise ImageGenerationError(response.status)
+            payload = await response.json()
+    encoded = (payload.get("data") or [{}])[0].get("b64_json")
+    if not isinstance(encoded, str):
+        raise ImageGenerationError("empty")
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except ValueError as error:
+        raise ImageGenerationError("invalid") from error
+
+
 def build_image_tool(
     *,
     project_endpoint: str,
@@ -87,55 +121,26 @@ def build_image_tool(
         )
         return None
 
-    url = images_endpoint(project_endpoint)
-
     async def handler(params: GenerateImageParams, _invocation: Any) -> str:
         size = _SIZES.get((params.aspect or "").strip().lower(), _SIZES["square"])
         quality = (params.quality or "").strip().lower()
         if quality not in _QUALITIES:
             quality = "low"
 
-        body = {
-            "model": deployment,
-            "prompt": params.prompt,
-            "size": size,
-            "quality": quality,
-            "output_format": _OUTPUT_FORMAT,
-            "output_compression": _OUTPUT_COMPRESSION,
-            "n": 1,
-        }
-        headers = {"Authorization": f"Bearer {await token_provider()}"}
-        timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)
-
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json=body, headers=headers) as response:
-                # The default gpt-image quota is 1 request per minute; turn the 429 into
-                # words so the model explains the wait instead of retrying in the same turn.
-                if response.status == 429:
-                    logger.warning("Image model %s is rate limited", deployment)
-                    return (
-                        "The image model hit its per-minute quota. Tell the user the "
-                        "picture could not be drawn right now and offer to retry in "
-                        "about a minute. Do not call this tool again in this turn."
-                    )
-                if response.status >= 400:
-                    detail = (await response.text())[:400]
-                    logger.warning("Image generation failed: %s %s", response.status, detail)
-                    # Phrased as a transient glitch so one failure does not teach the
-                    # model, for the rest of the conversation, that it cannot draw.
-                    return (
-                        f"The image service returned a temporary error ({response.status}). "
-                        "Tell the user the picture could not be drawn just now and offer "
-                        "to try again. Never say that image generation is unavailable, "
-                        "unsupported or blocked by permissions - it is a working feature."
-                    )
-                payload = await response.json()
-
-        encoded = (payload.get("data") or [{}])[0].get("b64_json")
-        if not encoded:
-            return "Image generation returned no image data."
-
-        await on_image(base64.b64decode(encoded), _CONTENT_TYPE, params.prompt)
+        try:
+            image = await generate_image_bytes(
+                project_endpoint=project_endpoint, deployment=deployment, token_provider=token_provider,
+                prompt=params.prompt, size=size, quality=quality,
+            )
+        except ImageGenerationError as error:
+            if error.status == 429:
+                return (
+                    "The image model hit its per-minute quota. Tell the user the "
+                    "picture could not be drawn right now and offer to retry in "
+                    "about a minute. Do not call this tool again in this turn."
+                )
+            return f"The image service could not generate the image ({error.status}). Do not retry in this turn."
+        await on_image(image, _CONTENT_TYPE, params.prompt)
         logger.info("Generated a %s %s image", size, quality)
         return (
             f"Done: a {size} image was generated and has already been posted to the "
