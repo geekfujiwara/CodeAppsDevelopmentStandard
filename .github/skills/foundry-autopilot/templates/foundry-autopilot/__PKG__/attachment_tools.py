@@ -436,21 +436,7 @@ def build_attachment_and_colleague_tools(
                 work_iq = MeetingGraph(client, agent_id, tenant_id, w_token)
 
                 async def _write_teams(path: str, payload: dict[str, Any]) -> dict[str, Any]:
-                    try:
-                        return await work_iq.work_iq_entity("create_entity", "parentUrl", path, payload, 201)
-                    except CalendarWriteBlocked as error:
-                        if error.code not in {"workiq-http-405", "workiq-http-501"}:
-                            raise
-                    resp = await client.post(
-                        f"{GRAPH_BASE}{path}",
-                        headers={"Authorization": f"Bearer {g_token}"},
-                        json=payload,
-                    )
-                    resp.raise_for_status()
-                    body = resp.json()
-                    if resp.status_code != 201 or not isinstance(body, dict):
-                        raise ValueError("Teams did not confirm the message write.")
-                    return body
+                    return await work_iq.work_iq_entity("create_entity", "parentUrl", path, payload, 201)
 
                 dm_id = ""
                 existing_chats = await client.get(

@@ -155,6 +155,19 @@ class GuardTests(unittest.TestCase):
             "workiq-create_entity", args, message="送信していいよ", channel="msteams"
         ))
 
+    def test_direct_tell_request_is_limited_to_teams_chat(self):
+        message = "Alex に今日の日報を提出するように言って。"
+        chat = {"parentUrl": "/chats/example/messages"}
+        for tool, args in (("send_colleague_teams_message", {}), ("workiq-create_entity", chat)):
+            with self.subTest(tool=tool):
+                self.assertIsNone(uc.guard_work_iq_write(tool, args, message=message, channel="msteams"))
+                self.assertIsNotNone(uc.guard_work_iq_write(tool, args, message=message, channel="agents:email"))
+                for refused in ("Alex に今日の日報を提出するように言っていいですか？",
+                                "Alex に今日の日報を提出するように言わないで。"):
+                    self.assertIsNotNone(uc.guard_work_iq_write(tool, args, message=refused, channel="msteams"))
+        for tool, args in (("send_approved_email", {}), ("workiq-create_entity", {"parentUrl": "/me/events"})):
+            self.assertIsNotNone(uc.guard_work_iq_write(tool, args, message=message, channel="msteams"))
+
     def test_work_iq_calendar_action_and_reads_need_no_write_approval(self):
         self.assertIsNone(uc.guard_work_iq_write(
             "workiq-do_action", {"actionUrl": "/me/calendar/getSchedule"},

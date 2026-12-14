@@ -197,6 +197,10 @@ _FEEDBACK_DIRECT_REQUEST = re.compile(
     r"\s*[.!。！]?\s*$|^\s*please (?:register|record)\b.{0,120}\bfeedback\s*[.!。！]?\s*$",
     re.IGNORECASE,
 )
+_DIRECT_COLLEAGUE_REQUEST = re.compile(
+    r"^\s*[^。！？?\n]{1,60}に\s*[^。！？?\n]{1,120}するように言って"
+    r"(?:ください|ね)?\s*[。！!]*\s*$"
+)
 
 
 def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str) -> str | None:
@@ -259,6 +263,11 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
             and parent.casefold().startswith(("/chats", "/me/chats"))
         )
     )
+    is_colleague_chat = name == "send-colleague-teams-message" or (
+        name.endswith("create-entity")
+        and isinstance(parent, str)
+        and parent.casefold().startswith(("/chats", "/me/chats"))
+    )
     approval: Any = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
     if name == "record-feedback":
         approval = (
@@ -270,7 +279,10 @@ def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str
     elif name in {"update-confirmation-skill", "create-custom-skill"}:
         approval = approval or natural_ok or _SKILL_ADJUST_APPROVAL.search(message)
     elif is_chat_or_mail:
-        approval = approval or natural_ok
+        approval = approval or natural_ok or (
+            channel.casefold().startswith("msteams")
+            and is_colleague_chat and _DIRECT_COLLEAGUE_REQUEST.fullmatch(message)
+        )
     if not approval and _ACTIVE_AUTONOMY_MODE.get() == "autonomous" and message.strip():
         approval = True
     if not approval:

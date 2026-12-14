@@ -221,6 +221,15 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("teams.microsoft.com/l/", r_send.text_result_for_llm)
                 self.assertEqual(len(posted), 1)
                 self.assertIn("gear_spec.md", posted[0])
+                with patch.object(
+                    self.att.MeetingGraph, "work_iq_entity",
+                    new=AsyncMock(side_effect=self.att.CalendarWriteBlocked("workiq-http-405", "unsupported")),
+                ):
+                    failed = await by_name["send_colleague_teams_message"].handler(SimpleNamespace(arguments={
+                        "recipient": "Jordan Taylor", "message": "日報をお願いします。",
+                    }))
+                self.assertEqual(failed.result_type, "failure")
+                self.assertEqual(len(posted), 1)
 
     async def test_confirmation_policy_skill_and_natural_owner_sharing_without_commands(self) -> None:
         cp = sys.modules[f"{self.pkg}.confirmation_policy"]
