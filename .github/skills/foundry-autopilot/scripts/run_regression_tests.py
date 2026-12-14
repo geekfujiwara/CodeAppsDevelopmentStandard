@@ -55,6 +55,11 @@ def _resolve_auth_helper_dir() -> str:
     for candidate in candidates:
         if (candidate / "auth_helper.py").is_file():
             return str(candidate)
+    from run_first_stage import skill_root
+
+    candidate = skill_root(here.parents[1]).parent / "standard" / "scripts"
+    if (candidate / "auth_helper.py").is_file():
+        return str(candidate)
     raise ModuleNotFoundError("auth_helper.py not found (.github/skills/standard/scripts).")
 
 

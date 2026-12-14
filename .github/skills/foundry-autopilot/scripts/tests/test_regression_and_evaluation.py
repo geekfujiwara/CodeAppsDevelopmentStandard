@@ -81,6 +81,8 @@ class CaseEvaluationTests(unittest.TestCase):
                 "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
                 encoding="utf-8",
             )
+            natural_runner = SCRIPTS / "test_natural_teammate_e2e.py"
+            (scripts / natural_runner.name).write_bytes(natural_runner.read_bytes())
             for name, content in {
                 "agent_interface.py": "",
                 "main.py": "create_and_run_host(TeammateAgent)",
@@ -105,6 +107,7 @@ class CaseEvaluationTests(unittest.TestCase):
                 / "test_durable_tasks_live.py"
             )
             source_runner.parent.mkdir(parents=True)
+            (source_runner.parent / natural_runner.name).write_bytes(natural_runner.read_bytes())
             source_runner.write_text(
                 "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
                 encoding="utf-8",
@@ -164,6 +167,44 @@ class CaseEvaluationTests(unittest.TestCase):
             path.write_text(source.replace("return await operation()", "return None"), encoding="utf-8")
             self.assertTrue(any("host-side dispatch" in reason
                                 for _, reason in inspect_package(package)))
+
+    def test_harness_audit_rejects_unbound_meeting_writes(self):
+        from check_copilot_harness import inspect_package
+
+        with tempfile.TemporaryDirectory() as root:
+            package = Path(root)
+            source = package / "schedule_host.py"
+            source.write_text(
+                "async def run():\n"
+                " await meeting.followup(activity, token)\n"
+                " await meeting.complete(graph, row)\n"
+                " await agent._complete_meeting_deadline(context, auth, name)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                [location for location, _ in inspect_package(package)],
+                ["schedule_host.py:2", "schedule_host.py:3", "schedule_host.py:4"],
+            )
+
+    def test_natural_e2e_rejects_missing_sharing_trace_and_plan_without_confirmation(self):
+        from check_copilot_harness import inspect_natural_e2e
+        from test_natural_teammate_e2e import assert_plan_once
+
+        with tempfile.TemporaryDirectory() as root:
+            runner = Path(root) / "test_natural_teammate_e2e.py"
+            source = (SCRIPTS / runner.name).read_text(encoding="utf-8")
+            runner.write_text(source, encoding="utf-8")
+            self.assertEqual(inspect_natural_e2e(runner), [])
+            runner.write_text(
+                source.replace('bound_tools=("try_natural_owner_decision",)', 'bound_tools=()'), encoding="utf-8",
+            )
+            self.assertTrue(inspect_natural_e2e(runner))
+        reply = "候補を整理してからお知らせするね。こんな流れでいいですか？☺️"
+        assert_plan_once(reply, [])
+        with self.assertRaises(ValueError):
+            assert_plan_once(reply, ["accept_entrusted_task"])
+        with self.assertRaises(ValueError):
+            assert_plan_once("この進め方で登録しておきました。", [])
 
     def test_harness_audit_rejects_future_skill_bypasses_and_aliases(self):
         from check_copilot_harness import inspect_package
@@ -233,6 +274,12 @@ class CaseEvaluationTests(unittest.TestCase):
         ))
         self.assertFalse(harness_evidence_complete(messages + [messages[-1]], ["operation"]))
         self.assertFalse(harness_evidence_complete(messages, ["host_side_operation"]))
+        self.assertFalse(harness_evidence_complete(
+            messages[:4], ["operation"], bound_tools=("operation",),
+        ))
+        self.assertFalse(harness_evidence_complete(
+            [message.replace("success=True", "success=False") for message in messages], ["operation"],
+        ))
 
     def test_hub_mcp_names_keep_server_identity_when_matching_sdk_evidence(self):
         from test_natural_teammate_e2e import harness_evidence_complete, tool_names_from_hub

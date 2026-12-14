@@ -191,6 +191,15 @@ class MeetingCoordinator:
             logger.warning("Meeting followup stopped: outcome=%s", meeting_failure_code(error))
             return "会議の確認処理結果を検証できませんでした。自動再送はしません。"
 
+    async def has_pending_participant(self, activity) -> bool:
+        sender = getattr(activity.from_property, "aad_object_id", "") or ""
+        chat = getattr(activity.conversation, "id", "") or ""
+        kind = str(getattr(activity.conversation, "conversation_type", "") or "").casefold()
+        if not (sender and chat and kind in {"personal", "oneonone"}):
+            return False
+        found = await self.state.read(bucket_key(sender, chat))
+        return bool(found and found[0]["stage"] == "needs-participant")
+
     @staticmethod
     async def requester(graph, activity):
         return await graph.requester(

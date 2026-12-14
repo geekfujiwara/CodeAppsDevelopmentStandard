@@ -34,6 +34,8 @@ Hosted Autopilot では、会話の推論・ツール選択・実行の制御を
    CI をマージ必須チェックにする branch protection は、repository 管理者の設定と別に確認する。
 
 共有 adapter の `HarnessToolGate` は新しいツールにも自動適用される。
+会議の候補作成に加え、既存の打診・返信確認と Routine による期限処理は限定 SDK ツールとして起動する。
+台帳の索引照会や起動イベントの配送自体はホストの責務だが、打診や招待を作成する処理をそこから直接実行しない。
 登録時に SDK の permission check を省略しない構成へ揃え、既存 pre-tool ポリシーを通過した
 session ID・tool call ID・tool 名・変更後の引数が一致したときだけ handler を1回実行する。
 これによって利用者へ追加の承認定型句を要求することはない。既存の自然な承認とアクセス制御を維持する。

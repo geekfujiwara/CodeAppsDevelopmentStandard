@@ -484,8 +484,6 @@ class TeammateAgent(AgentInterface):
         if str(channel).startswith(("email", "agents:email")) and not email_enabled():
             logger.info("Email request ignored (EMAIL_CHANNEL_ENABLED is not true)")
             return ""
-        from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
-
         meeting = getattr(self, "meeting_coordinator", None)
         teams_message = str(channel).startswith("msteams") and getattr(activity, "type", "") == "message"
         scheduled = redeemed_routine and getattr(activity, "type", "") == "event"
@@ -555,7 +553,9 @@ class TeammateAgent(AgentInterface):
         access_reason: str,
         progress: TurnProgress,
     ) -> str:
-        from .meeting_coordinator import PROPOSAL_INSTRUCTIONS, coordinates_meeting, requires_material
+        from .meeting_coordinator import (
+            PROPOSAL_INSTRUCTIONS, coordinates_meeting, is_approval_request, is_name_reply, requires_material,
+        )
 
         doc_hosts = expand_document_hosts(os.getenv("OWNER_SHARING_DOCUMENT_HOSTS", ""))
         share_command = not scheduled and is_sharing_command(raw_message)
@@ -586,7 +586,7 @@ class TeammateAgent(AgentInterface):
                          os.getenv("ORGANIZATION_INTERNAL_DOMAINS", "").split(",") if domain.strip()},
                     )
                     if share_command:
-                        return await self._run_bound_sdk_tool(
+                        answer = await self._run_bound_sdk_tool(
                             "handle_sharing_command",
                             lambda: handle_sharing_command(
                                 raw_message, requester, conversation_id, client=client,
@@ -597,6 +597,8 @@ class TeammateAgent(AgentInterface):
                             ),
                             conversation_id=conversation_id,
                         )
+                        self._mirror_bound_reply(activity, raw_message, answer, conversation_id, "handle_sharing_command")
+                        return answer
                     if natural_share_dec:
                         decided = await self._run_bound_sdk_tool(
                             "try_natural_owner_decision",
@@ -610,6 +612,7 @@ class TeammateAgent(AgentInterface):
                             conversation_id=conversation_id,
                         )
                         if decided is not None:
+                            self._mirror_bound_reply(activity, raw_message, decided, conversation_id, "try_natural_owner_decision")
                             return decided
                     owner_id = os.getenv("TEAMMATE_OWNER_ID", "")
                     if requester.id.casefold() == owner_id.casefold() and owner_id:
@@ -625,7 +628,7 @@ class TeammateAgent(AgentInterface):
                             timeout=20,
                         )
                     if not access_allowed and natural_share_req:
-                        return await self._run_bound_sdk_tool(
+                        answer = await self._run_bound_sdk_tool(
                             "handle_sharing_command",
                             lambda: handle_sharing_command(
                                 raw_message, requester, conversation_id, client=client,
@@ -636,6 +639,8 @@ class TeammateAgent(AgentInterface):
                             ),
                             conversation_id=conversation_id,
                         )
+                        self._mirror_bound_reply(activity, raw_message, answer, conversation_id, "handle_sharing_command")
+                        return answer
                 if not access_allowed:
                     access_reason = (
                         "依頼者が設定された上司の直属メンバーであることをWork IQで確認できませんでした。"
@@ -776,9 +781,22 @@ class TeammateAgent(AgentInterface):
         assert self._brain is not None
 
         if meeting and teams_message:
-            result = await meeting.followup(activity, graph_token)
-            if result:
-                return result
+            from .meeting_coordinator import FAILURES
+
+            try:
+                if is_approval_request(raw_message) or (
+                    requester is not None and is_name_reply(raw_message) and await meeting.has_pending_participant(activity)
+                ):
+                    result = await self._run_bound_sdk_tool(
+                        "meeting_followup", lambda: meeting.followup(activity, graph_token),
+                        conversation_id=conversation_id,
+                    )
+                    if result:
+                        self._mirror_bound_reply(activity, raw_message, result, conversation_id, "meeting_followup")
+                        return result
+            except FAILURES as error:
+                logger.warning("Meeting Harness followup was not verified: %s", type(error).__name__)
+                return "会議の確認処理結果を検証できませんでした。自動再送はしません。"
 
         if meeting_request:
             instructions += PROPOSAL_INSTRUCTIONS
@@ -1306,6 +1324,22 @@ class TeammateAgent(AgentInterface):
             isolated_provider="azure" if deployment else "",
         )
 
+    def _mirror_bound_reply(self, activity, query: str, response: str, conversation_id: str, tool: str) -> None:
+        from .eval_turns import source_of
+
+        mirror = getattr(self, "_turn_mirror", None)
+        if mirror is None or not mirror.enabled:
+            return
+        caller = getattr(activity, "from_property", None)
+        task = asyncio.create_task(mirror.record(
+            query=query, response=response, tool_calls=[tool], tool_success=[True],
+            actor=getattr(caller, "name", "") or getattr(caller, "aad_object_id", "") or "",
+            source=source_of(activity), conversation_id=conversation_id, operation_id=_current_operation_id(),
+            runtime_version=os.getenv("FOUNDRY_AGENT_VERSION", ""),
+        ))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
+
     async def _run_bound_sdk_tool(
         self, name: str, operation: Callable[[], Awaitable[_BoundResult]], *, conversation_id: str,
     ) -> _BoundResult:
@@ -1621,11 +1655,28 @@ class TeammateAgent(AgentInterface):
         return ""
 
     async def on_meeting_deadline(self, context, auth, auth_handler_name) -> None:
+        activity = context.activity
+        conversation_id = getattr(activity.conversation, "id", "") or ""
+        try:
+            reply = await self._run_bound_sdk_tool(
+                "meeting_deadline", lambda: self._complete_meeting_deadline(context, auth, auth_handler_name),
+                conversation_id=conversation_id,
+            )
+        except (OSError, RuntimeError, ValueError, AzureError, httpx.HTTPError) as error:
+            logger.warning("Meeting deadline Harness outcome unverified: %s", type(error).__name__)
+            reply = "会議の確認処理結果を検証できませんでした。自動再送はしません。"
+        else:
+            if reply:
+                self._mirror_bound_reply(activity, "会議候補の期限確認", reply, conversation_id, "meeting_deadline")
+        if reply:
+            await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
+
+    async def _complete_meeting_deadline(self, context, auth, auth_handler_name) -> str:
         from .meeting_coordinator import FAILURES, audit, meeting_failure_code
 
         meeting = self.meeting_coordinator
         if meeting is None:
-            return
+            return ""
         activity = context.activity
         value = activity.value if isinstance(activity.value, dict) else {}
         row = await meeting.claim(
@@ -1634,7 +1685,7 @@ class TeammateAgent(AgentInterface):
         )
         if row is None:
             logger.warning("Meeting deadline did not redeem.")
-            return
+            return ""
         stage, event_id = "invite-unverified", ""
         try:
             if not auth or not auth_handler_name:
@@ -1652,7 +1703,7 @@ class TeammateAgent(AgentInterface):
         except FAILURES as error:
             audit(row, "result-persistence-failed", type(error).__name__)
             detail += " 処理結果の記録に失敗しました。自動再試行はしません。"
-        await context.send_activity(Activity(type="message", text=f"{row['id']}：{detail}", text_format="markdown"))
+        return f"{row['id']}：{detail}"
 
     async def _acquire_mcp_token(
         self,

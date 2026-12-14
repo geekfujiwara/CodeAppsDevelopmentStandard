@@ -377,10 +377,11 @@ async def _person(
         photo_status = "確認済み"
     except FileNotFoundError:
         data, photo_status = None, "写真未登録"
+        logger.info("Work visualization photo unavailable: subject=%s code=http-404", "agent" if own else "colleague")
     except (httpx.HTTPError, ValueError, OSError) as error:
         code = failure_code(error)
         data, photo_status = None, "写真アクセス不可" if code in {"http-401", "http-403"} else "写真取得失敗"
-        logger.warning("Work visualization photo unavailable: %s", code)
+        logger.warning("Work visualization photo unavailable: subject=%s code=%s", "agent" if own else "colleague", code)
     return Person(name, _label(profile.get("jobTitle")), data, photo_status, upn)
 
 

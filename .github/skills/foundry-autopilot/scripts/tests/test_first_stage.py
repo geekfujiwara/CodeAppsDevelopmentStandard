@@ -499,6 +499,14 @@ class DecisionTests(unittest.TestCase):
             self.assertIn("--expected-version", diagnostic.stdout)
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "test_durable_tasks_live.py").is_file())
+            for name in ("run_regression_tests.py", "test_durable_tasks_live.py"):
+                help_result = subprocess.run(
+                    [sys.executable, "-B", str(target / "scripts" / name), "--help"],
+                    cwd=target, capture_output=True,
+                )
+                self.assertEqual(help_result.returncode, 0, help_result.stderr.decode("utf-8", errors="replace"))
+            self.assertIn("regression/natural-teammate-e2e-results.json",
+                          (target / ".gitignore").read_text(encoding="utf-8").splitlines())
             self.assertTrue((target / "scripts" / "recover_recent_tasks_live.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
@@ -1347,7 +1355,7 @@ class AcceptanceTests(unittest.TestCase):
         html = (
             '<script id="graph-data" type="application/json">'
             + json.dumps(payload, ensure_ascii=False)
-            + '</script><div id="filters"></div><button id="zoom-in"></button>'
+            + '</script><div id="filters"></div><div id="questions"></div><button id="zoom-in"></button>'
             + '<script>addEventListener("click", f); addEventListener("input", f)</script>'
         ).encode()
         acc = SimpleNamespace(

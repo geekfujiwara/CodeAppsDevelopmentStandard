@@ -168,6 +168,10 @@ svg text { fill: var(--cp-text); font-size: 15px; pointer-events: none; paint-or
 a { color: var(--cp-link); overflow-wrap: anywhere; }
 li { margin: 12px 0; }
 .toolbar { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+.questions { display: grid; gap: 6px; }
+.questions button { text-align: start; }
+.questions button[aria-pressed=true] { background: var(--cp-accent-soft); border-color: var(--cp-accent); }
+.empty { position: absolute; inset: 20px auto auto 20px; }
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; height: auto; } .left, .right { border: 0; } .canvas { height: 620px; } }
 </style></head>
 <body><header><div class="eyebrow">WORK IQ / KNOWLEDGE</div><h1 id="title"></h1>
@@ -175,9 +179,11 @@ li { margin: 12px 0; }
 <div class="layout"><aside class="left"><h2>検索</h2><label for="search" class="muted">人物・話題・発言</label>
 <input id="search" type="search" placeholder="キーワードを入力">
 <h2>表示するノード</h2><div id="filters"></div><button id="reset" type="button">全体表示に戻す</button>
+<h2>問いから探す</h2><div class="questions" id="questions"></div>
 <p class="muted">ノードを選ぶと関連する発言と根拠を表示します。ドラッグで移動、ホイールまたはボタンで拡大縮小できます。</p>
 <h2>調査範囲</h2><p class="muted" id="limits"></p><p class="muted" id="omitted"></p></aside>
 <main class="canvas" aria-label="人物と話題のナレッジグラフ"><svg id="graph" role="group" aria-label="人物・話題・発言の関係"></svg>
+<p id="empty" class="muted empty" role="status" hidden>条件に合う根拠はありません。検索や表示条件を変更してください。</p>
 <div class="toolbar"><button id="zoom-in" type="button" aria-label="拡大">＋</button><button id="zoom-out" type="button" aria-label="縮小">−</button></div></main>
 <aside class="right" aria-live="polite"><div class="card"><span class="tag" id="detail-type">詳細</span>
 <h2 id="detail-title">ノードを選択</h2><p class="muted" id="detail">人物・話題・発言を選ぶと関連情報を確認できます。</p></div>
@@ -225,6 +231,25 @@ li { margin: 12px 0; }
       ...statement.topics.map(topic => ({from: "s:" + statement.reference, to: "t:" + topic, refs: [statement.reference]}))
     ])
   ];
+  const questions = [
+    ["team", "確認できた直属メンバーは誰？", nodes.filter(node => node.id === "p:" + data.manager ||
+      (node.kind === "person" && data.reports.includes(node.value.id)))],
+    ["shared", "同じ話題に登場する人は？", nodes.filter(node => node.kind === "topic" &&
+      new Set(data.links.filter(link => link.topic === node.name).map(link => link.person)).size > 1)],
+    ["recent", "最近どんな発言があった？", nodes.filter(node => node.kind === "statement")
+      .sort((a, b) => b.value.date.localeCompare(a.value.date)).slice(0, 5)]
+  ].filter(([id]) => id !== "team" || data.manager);
+  const questionButtons = new Map(), sources = new Map(questions.map(([id, , items]) => [id, items]));
+  for (const [id, label] of questions) {
+    const button = document.createElement("button");
+    button.type = "button"; button.textContent = label; button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => {
+      question = question === id ? "" : id; search.value = "";
+      resetFilters(); clearSelection(); draw();
+    });
+    questionButtons.set(id, button);
+    document.getElementById("questions").appendChild(button);
+  }
   for (const kind of Object.keys(names)) {
     const items = nodes.filter(node => node.kind === kind);
     items.forEach((node, i) => {
@@ -233,7 +258,17 @@ li { margin: 12px 0; }
       positions.set(node.id, {x: 640 + radius * Math.cos(angle), y: 440 + radius * .68 * Math.sin(angle)});
     });
   }
-  let selected = "", scale = 1;
+  let selected = "", scale = 1, question = "";
+  function resetFilters() {
+    for (const [kind, checkbox] of checkboxes) { checkbox.checked = true; active.add(kind); }
+  }
+  function clearSelection() {
+    selected = "";
+    document.getElementById("detail-type").textContent = "詳細";
+    document.getElementById("detail-title").textContent = "ノードを選択";
+    document.getElementById("detail").textContent = "人物・話題・発言を選ぶと関連情報を確認できます。";
+    evidence.replaceChildren();
+  }
   function element(tag, attrs, parent) {
     const el = document.createElementNS(ns, tag);
     for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
@@ -265,19 +300,23 @@ li { margin: 12px 0; }
   }
   function draw() {
     const query = search.value.trim().toLocaleLowerCase();
-    const matched = new Set(nodes.filter(node => !query || node.name.toLocaleLowerCase().includes(query)).map(node => node.id));
+    const candidates = sources.get(question) ?? nodes;
+    const matched = new Set(candidates.filter(node => !query || node.name.toLocaleLowerCase().includes(query)).map(node => node.id));
+    for (const [id, button] of questionButtons) button.setAttribute("aria-pressed", String(id === question));
     const neighbors = new Set(selected ? [selected] : []);
     if (selected) for (const edge of edges) {
       if (edge.from === selected) neighbors.add(edge.to);
       if (edge.to === selected) neighbors.add(edge.from);
     }
     const directlyMatched = new Set(matched);
-    if (query) for (const edge of edges) {
+    if (question !== "team" && (query || question)) for (const edge of edges) {
       if (directlyMatched.has(edge.from)) matched.add(edge.to);
       if (directlyMatched.has(edge.to)) matched.add(edge.from);
     }
     const visible = nodes.filter(node => active.has(node.kind) && matched.has(node.id));
     const visibleIds = new Set(visible.map(node => node.id));
+    document.getElementById("empty").hidden = visible.length > 0;
+    if (selected && !visibleIds.has(selected)) clearSelection();
     svg.replaceChildren();
     svg.setAttribute("viewBox", "0 0 1280 880");
     const layer = element("g", {transform: `translate(${640 * (1-scale)},${440 * (1-scale)}) scale(${scale})`}, svg);
@@ -315,10 +354,10 @@ li { margin: 12px 0; }
       });
     }
   }
-  search.addEventListener("input", draw);
+  search.addEventListener("input", () => { question = ""; draw(); });
   document.getElementById("reset").addEventListener("click", () => {
-    search.value = ""; selected = ""; scale = 1;
-    for (const [kind, checkbox] of checkboxes) { checkbox.checked = true; active.add(kind); }
+    search.value = ""; question = ""; scale = 1;
+    resetFilters(); clearSelection();
     draw();
   });
   function zoom(factor) { scale = Math.max(.5, Math.min(3, scale * factor)); draw(); }

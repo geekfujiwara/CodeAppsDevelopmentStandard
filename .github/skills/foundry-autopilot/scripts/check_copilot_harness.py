@@ -8,17 +8,26 @@ import json
 from pathlib import Path
 
 
-# These user-request routes currently execute before CopilotBrain.ask.
 HOST_DISPATCH = {
     "_work_identity_reply": "work persona image and team knowledge graph",
     "record_feedback": "feedback intake",
     "build_presentation": "presentation from chat history",
     "handle_sharing_command": "owner-approved document sharing",
+    "try_natural_owner_decision": "natural owner-approved document sharing",
+    "followup": "meeting follow-up and approved outreach",
+    "_complete_meeting_deadline": "meeting deadline and approved invitation",
 }
 BOUND_TOOL_NAMES = {
     "record_feedback": "record_feedback",
     "build_presentation": "create_presentation_from_conversation",
     "handle_sharing_command": "handle_sharing_command",
+    "try_natural_owner_decision": "try_natural_owner_decision",
+    "followup": "meeting_followup",
+    "_complete_meeting_deadline": "meeting_deadline",
+}
+TOOL_IMPLEMENTATIONS = {
+    "feedback_intake.py": {"record_feedback"},
+    "native_foundry_tools.py": {"build_presentation"},
 }
 MODEL_METHODS = (".responses.create", ".chat.completions.create", ".messages.create",
                  ".generate_content", ".generate_content_stream", ".invoke_model")
@@ -105,6 +114,7 @@ def inspect_package(package: Path) -> list[tuple[str, str]]:
                         assignments.setdefault(target.id, []).append(assignment.value)
         scoped_visualization_calls = set()
         scoped_bound_calls = set()
+        scoped_meeting_completion = set()
         if relative.as_posix() == "teammate_agent.py":
             bound_helpers = [
                 node for node in ast.walk(tree)
@@ -158,6 +168,13 @@ def inspect_package(package: Path) -> list[tuple[str, str]]:
                             name = ast.unparse(candidate.func).rsplit(".", 1)[-1]
                             if BOUND_TOOL_NAMES.get(name) == call.args[0].value:
                                 scoped_bound_calls.add(candidate)
+                                if name == "_complete_meeting_deadline":
+                                    scoped_meeting_completion.update(
+                                        item for definition in ast.walk(tree)
+                                        if isinstance(definition, ast.AsyncFunctionDef)
+                                        and definition.name == "_complete_meeting_deadline"
+                                        for item in ast.walk(definition)
+                                    )
             for scope in ast.walk(tree):
                 if not isinstance(scope, ast.AsyncFunctionDef) or scope.name != "_run_work_visualization_tool":
                     continue
@@ -208,10 +225,12 @@ def inspect_package(package: Path) -> list[tuple[str, str]]:
                 for argument in node.args for fragment in _fragments(argument, assignments)
             ):
                 reason = "dynamic model/runtime import outside the reviewed adapter"
-            elif (relative.as_posix() == "teammate_agent.py" and name in HOST_DISPATCH
+            elif (name in HOST_DISPATCH and name not in TOOL_IMPLEMENTATIONS.get(relative.as_posix(), ())
                   and node not in scoped_bound_calls
                   and not (name == "_work_identity_reply" and node in scoped_visualization_calls)):
                 reason = f"host-side dispatch: {HOST_DISPATCH[name]}"
+            elif (function == "meeting.complete" and node not in scoped_meeting_completion):
+                reason = "host-side dispatch: direct meeting completion without the bound deadline tool"
             if reason:
                 findings.append((f"{relative}:{node.lineno}", reason))
         if relative.as_posix() == "copilot_brain.py" and any(
@@ -252,6 +271,30 @@ def inspect_live_task_e2e(path: Path) -> list[tuple[str, str]]:
     return []
 
 
+def inspect_natural_e2e(path: Path) -> list[tuple[str, str]]:
+    location = f"scripts/{path.name}"
+    if not path.is_file():
+        return [(location, "missing natural Teams E2E runner")]
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=location)
+    scopes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    main = scopes.get("main")
+    verify_sent = scopes.get("verify_sent_turn")
+    if main and verify_sent:
+        verifiers = {ast.unparse(call.func) for call in ast.walk(verify_sent) if isinstance(call, ast.Call)}
+        sharing = {
+            (ast.unparse(call.args[2]), ast.unparse(kw.value))
+            for call in ast.walk(main)
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "verify_sent_turn" and len(call.args) >= 3
+            for kw in call.keywords if kw.arg == "bound_tools"
+        }
+        if "verify_harness_runtime" in verifiers and {
+            ("collab_chat", "('handle_sharing_command',)"),
+            ("owner_chat", "('try_natural_owner_decision',)"),
+        } <= sharing:
+            return []
+    return [(location, "both participants' inbound sharing turns must verify their bound same-trace SDK tool")]
+
+
 def check_project(target: Path) -> list[tuple[str, str]]:
     plan_path = target / "scaffold-plan.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
@@ -274,6 +317,7 @@ def check_project(target: Path) -> list[tuple[str, str]]:
         if source_runner.is_file():
             runner = source_runner
     findings.extend(inspect_live_task_e2e(runner))
+    findings.extend(inspect_natural_e2e(runner.with_name("test_natural_teammate_e2e.py")))
     for path in sorted((target / "src").rglob("*.py")):
         if package not in path.parents:
             findings.append((str(path.relative_to(target)), "Python runtime code must live in the audited package"))

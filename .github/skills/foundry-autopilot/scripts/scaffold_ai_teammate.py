@@ -1311,6 +1311,7 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "test_meeting_coordination_live.py",
         "test_durable_tasks_live.py",
         "test_natural_teammate_e2e.py",
+        "run_regression_tests.py",
         "check_copilot_harness.py",
         "test_copilot_harness_live.py",
         "recover_recent_tasks_live.py",
@@ -1352,7 +1353,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
                "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
                "regression/existing-autopilot-backups/", ".mcp/work-iq-readiness.json",
-               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json")
+               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json",
+               "regression/natural-teammate-e2e-results.json")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")

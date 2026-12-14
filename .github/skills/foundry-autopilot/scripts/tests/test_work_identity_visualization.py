@@ -804,6 +804,13 @@ const node = buttons()[0];
 if (!node) throw Error("No graph node");
 node.events.click();
 if (!ids.evidence.children.length) throw Error("No evidence after selection");
+const fullCount = buttons().length;
+const recent = ids.questions.children.find(button => button.textContent.includes("最近"));
+recent.events.click();
+if (recent["aria-pressed"] !== "true" || ids.evidence.children.length ||
+    !buttons().some(button => button.class === "node statement")) throw Error("Recent evidence view did not activate");
+recent.events.click();
+if (recent["aria-pressed"] !== "false" || buttons().length !== fullCount) throw Error("Question toggle did not restore graph");
 const before = buttons()[0].transform;
 buttons()[0].events.pointerdown({clientX: 100, clientY: 100});
 window.events.pointermove({clientX: 140, clientY: 120});
@@ -1062,7 +1069,27 @@ class WorldImageTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(issue=issue), self.assertRaisesRegex(visual.VisualizationError, "persona-design-rejected"):
                 await create({"passed": False, "issues": [issue]})
-        self.assertEqual(generate.await_count, 4)
+        self.assertEqual(generate.await_count, 5)
+
+    async def test_persona_redraws_lettering_once_and_delivers_only_after_the_new_audit(self):
+        from _world_visualization_test_pkg.persona_image import create_persona_image
+
+        snapshot = self.snapshot()
+        generate = AsyncMock(return_value=photo(BLUE, (1536, 1024)))
+        audit = AsyncMock(side_effect=[
+            {"passed": False, "issues": [
+                {"code": "unexpected_text", "area": "illustration", "evidence": "readable device label"},
+            ]},
+            {"passed": True, "issues": []},
+        ])
+        result = await create_persona_image(
+            snapshot, select=AsyncMock(return_value={"items": [
+                {"section": "日々の仕事", "reference": 1, "quote": snapshot.observations[0].excerpt},
+            ]}), generate=generate, audit=audit, stage=lambda _: None,
+        )
+        self.assertEqual(audit.await_count, 2)
+        self.assertIn("completely blank surfaces", generate.await_args.args[0])
+        self.assertEqual(result.references[0][0], 1)
 
     async def test_mail_and_calendar_require_shared_audience_and_are_rechecked(self):
         from _world_visualization_test_pkg.persona_context import collect_context, recheck_context, shared_record
