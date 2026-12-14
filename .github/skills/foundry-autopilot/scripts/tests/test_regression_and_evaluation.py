@@ -302,6 +302,36 @@ class CaseEvaluationTests(unittest.TestCase):
             [message.replace("workiq-fetch", "other-fetch") for message in messages], expected,
         ))
 
+    def test_natural_reply_retries_reads_but_bounds_connection_failures(self):
+        import test_natural_teammate_e2e as natural
+
+        response = Mock()
+        reply = {
+            "id": "reply", "messageType": "message",
+            "createdDateTime": "2026-01-01T00:00:01Z",
+            "from": {"user": {"id": "agent"}},
+            "body": {"content": "I found the team members in the company directory and confirmed that they report to the requested manager."},
+        }
+        response.json.return_value = {"value": [reply]}
+        for recover in (True, False):
+            with self.subTest(recover=recover):
+                failure = natural.requests.ConnectionError("connection interrupted")
+                effects = [failure, response, response] if recover else [failure] * 3
+                with (
+                    patch.object(natural.requests, "get", side_effect=effects) as read,
+                    patch.object(natural.requests, "post") as write,
+                    patch.object(natural.time, "monotonic", side_effect=[0, 1, 3, 4, 12, 13]),
+                    patch.object(natural.time, "sleep"),
+                ):
+                    args = ("token", "chat", "agent", "2026-01-01T00:00:00Z")
+                    if recover:
+                        self.assertEqual(natural.wait_agent_reply(*args), [reply])
+                    else:
+                        with self.assertRaises(natural.requests.ConnectionError):
+                            natural.wait_agent_reply(*args)
+                self.assertEqual(read.call_count, 3)
+                write.assert_not_called()
+
     def test_natural_trace_waits_for_delayed_monitor_ingestion(self):
         import test_natural_teammate_e2e as natural
 

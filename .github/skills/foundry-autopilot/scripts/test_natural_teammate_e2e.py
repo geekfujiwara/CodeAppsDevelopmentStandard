@@ -134,15 +134,25 @@ def wait_agent_reply(
     seen_ids: set[str] = set()
     last_new_at: float | None = None
     collected: list[dict[str, Any]] = []
+    read_failures = 0
 
     while time.monotonic() < deadline:
-        resp = requests.get(
-            f"{GRAPH}/chats/{chat_id}/messages",
-            headers={"Authorization": f"Bearer {token}"},
-            params={"$top": 12},
-            timeout=30,
-        )
+        try:
+            resp = requests.get(
+                f"{GRAPH}/chats/{chat_id}/messages",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"$top": 12},
+                timeout=30,
+            )
+        except (requests.ConnectionError, requests.Timeout) as error:
+            read_failures += 1
+            if read_failures >= 3:
+                raise
+            print(f"Teams reply read interrupted ({type(error).__name__}); retrying read only.", file=sys.stderr)
+            time.sleep(2)
+            continue
         resp.raise_for_status()
+        read_failures = 0
         items = resp.json().get("value") or []
         newer = []
         for m in reversed(items):
