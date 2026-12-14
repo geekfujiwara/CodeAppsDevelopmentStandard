@@ -1,4 +1,4 @@
-"""Collect an explicitly submitted daily report in Teams without modelling its contents."""
+"""Deliver explicitly authorized Teams reports and messages without modelling their contents."""
 
 from __future__ import annotations
 
@@ -29,10 +29,25 @@ _REQUEST = re.compile(
     r"(?:提出するように(?:言って|伝えて|頼んで)|提出してもらって)(?:ください|ね)?"
     r"(?:[。！!][ \t]*(?:返ってきたら教えて|届いたらこのチャットに送って)(?:ください|ね)?)?[。！!]?"
 )
-_SUBMISSION = re.compile(r"^(?:日報を提出します|今日の日報です|本日の日報です)(?=[。\s:：]|$)")
+_SUBMISSION = re.compile(
+    r"^(?:お疲れ(?:さま|様)です[。！! \t\r\n]+)?(?:こちらが[ \t]*)?"
+    r"(?:(?:今日|本日)の)?日報(?:を(?:提出|送付|共有)します|(?:です|になります))?"
+    r"(?=[。！!\s:：]|$)"
+)
 _REPORT_BODY = re.compile(
-    r"^(?:日報を提出します|今日の日報です|本日の日報です)(?:[ \t]+(?P<code>[0-9a-f]{12}))?"
-    r"[。！!]?[ \t]*\r?\n(?P<body>.+)$", re.I | re.S,
+    _SUBMISSION.pattern + r"(?:[ \t]+(?P<code>[0-9a-f]{12})(?=[ \t\r\n。！!:：]|$))?"
+    r"[ \t]*(?:[。！!:：][ \t]*|[ \t]*\r?\n)[ \t\r\n]*(?P<body>.+)$", re.I | re.S,
+)
+_RELAY = re.compile(
+    r"(?P<who>[^「」『』\"、。！？?!\r\n]{1,80}?)\s*に\s*[「『](?P<body>[^」』]+)[」』]\s*"
+    r"(?:(?:と|って)\s*)?(?:Teams\s*で\s*)?(?:伝えて|送って|返信して|連絡して)(?:ください|ね)?[。！!]?",
+    re.I,
+)
+_REPORT_RELAY = re.compile(
+    r"(?P<who>[^「」『』\"、。！？?!\r\n]{1,80}?)\s*に\s*"
+    r"(?P<body>(?:(?:今日|本日)の)?日報を(?:提出|送付|送信)(?:した|しました))"
+    r"(?:ことを|と|って)\s*(?:Teams\s*で\s*)?(?:伝えて|連絡して|返信して)(?:ください|ね)?[。！!]?",
+    re.I,
 )
 _NO_REQUEST = "このチャットに対応する受付中の日報依頼を確認できませんでした。転送していません。"
 _UNKNOWN = "日報の送信結果を確認できませんでした。重複を避けるため、自動で再送しません。"
@@ -41,6 +56,18 @@ _UNKNOWN = "日報の送信結果を確認できませんでした。重複を�
 def report_recipient(text: str) -> str | None:
     match = _REQUEST.fullmatch(text.strip())
     return (re.sub(r"\s*(?:さん|氏|様)$", "", match["who"]).strip() or None) if match else None
+
+
+def relay_message(text: str) -> tuple[str, str] | None:
+    match = _RELAY.fullmatch(text.strip()) or _REPORT_RELAY.fullmatch(text.strip())
+    if not match:
+        return None
+    recipient = re.sub(r"\s*(?:さん|氏|様)$", "", match["who"]).strip()
+    return (recipient, match["body"].strip()) if recipient else None
+
+
+def is_private_team_handoff(text: str) -> bool:
+    return bool(report_recipient(text) or is_report_submission(text) or relay_message(text))
 
 
 def is_report_submission(text: str) -> bool:
@@ -70,26 +97,77 @@ class DailyReports:
         scope = "|".join(str(UUID(value)) for value in (self.teams.tenant, self.teams.agent, participant))
         return hashlib.sha256(scope.encode()).hexdigest()
 
-    async def request(self, *, requester: Requester, chat: str, message_id: str, timestamp: datetime,
-                      recipient: str, zone: str) -> str:
+    async def _resolve_recipient(self, requester: Requester, recipient: str) -> tuple[str, str] | None:
         from .attachment_tools import _pick_single_colleague
 
+        people = await search_internal_people(
+            self.teams.work_iq_token, self.teams.agent, recipient, 10, require_complete=True,
+        )
+        person, _ = _pick_single_colleague(people, recipient)
+        identity = recipient.casefold()
+        if person is None or not (
+            any(str(person.get(field) or "").casefold() == identity
+                for field in ("displayName", "mail", "userPrincipalName"))
+            or identity in str(person.get("displayName") or "").casefold().split()
+        ):
+            return None
+        participant = str(UUID(person["id"]))
+        if (participant in {requester.id, self.teams.agent}
+                or not any(str(person.get(field) or "").casefold().rpartition("@")[2] in self.domains
+                           for field in ("mail", "userPrincipalName"))):
+            raise ValueError("The recipient is not a distinct internal colleague.")
+        return participant, person["displayName"]
+
+    async def relay(self, *, requester: Requester, chat: str, message_id: str, timestamp: datetime,
+                    recipient: str, body: str) -> str:
+        now = datetime.now(timezone.utc)
+        received = _activity_time(timestamp, now)
+        if not message_id:
+            raise ValueError("This Teams message request is no longer current.")
+        if not body or len(body) > 8000:
+            return "伝言の本文を8,000文字以内で教えてください。送信していません。"
+        await self.teams.verify_chat(chat, requester.id)
+        key = hashlib.sha256(f"relay|{self._key(requester.id)}|{chat}|{message_id}".encode()).hexdigest()
+        found = await self.rows.get(key)
+        if found:
+            return self._relay_status(found[0])
+        if now - received >= timedelta(minutes=15):
+            raise ValueError("This Teams message request is no longer current.")
+        target = await self._resolve_recipient(requester, recipient)
+        if target is None:
+            return "相手を一人に特定できませんでした。フルネームか社内メールアドレスを教えてください。"
+        participant, name = target
+        row = {"requester": requester.id, "return_chat": chat, "request_id": message_id,
+               "participant": participant, "state": "sending"}
+        try:
+            await self.rows.create(key, row)
+        except Conflict:
+            return self._relay_status(None)
+        saved = await self.rows.get(key)
+        if saved is None or saved[0] != row or not saved[1]:
+            raise RuntimeError("The Teams message reservation was not verified.")
+        async with private_transport():
+            target_chat, sent_id, _ = await self.teams.ask(row, f"{requester.name}さんからの伝言です。\n\n{body}")
+        await self.rows.put(key, {**row, "state": "sent", "target_chat": target_chat, "sent_id": sent_id}, saved[1])
+        return f"{name}さんに Teams で伝言を届けました。"
+
+    @staticmethod
+    def _relay_status(row: dict | None) -> str:
+        if row and row["state"] == "sent":
+            return "この伝言は送信済みです。再送はしていません。"
+        return "伝言の送信結果を確認できませんでした。重複を避けるため、自動で再送しません。"
+
+    async def request(self, *, requester: Requester, chat: str, message_id: str, timestamp: datetime,
+                      recipient: str, zone: str) -> str:
         now = datetime.now(timezone.utc)
         received = _activity_time(timestamp, now)
         if not message_id or now - received >= timedelta(minutes=15):
             raise ValueError("This report request is no longer current.")
         await self.teams.verify_chat(chat, requester.id)
-        people = await search_internal_people(
-            self.teams.work_iq_token, self.teams.agent, recipient, 10, require_complete=True,
-        )
-        person, _ = _pick_single_colleague(people, recipient)
-        if person is None:
+        target = await self._resolve_recipient(requester, recipient)
+        if target is None:
             return "相手を一人に特定できませんでした。フルネームか社内メールアドレスを教えてください。"
-        participant = str(UUID(person["id"]))
-        if (participant in {requester.id, self.teams.agent}
-                or not any(person[field].casefold().rpartition("@")[2] in self.domains
-                           for field in ("mail", "userPrincipalName"))):
-            raise ValueError("The report recipient is not a distinct internal colleague.")
+        participant, name = target
 
         key = self._key(participant)
         local = received.astimezone(ZoneInfo(zone))
@@ -99,7 +177,7 @@ class DailyReports:
         row = {
             "requester": requester.id, "return_chat": chat, "request_id": message_id,
             "participant": participant, "date": date, "expires": (received + timedelta(days=1)).isoformat(),
-            "state": "requesting", "code": secrets.token_hex(6),
+            "state": "requesting",
         }
         found = await self.rows.get(key)
         if found and (
@@ -126,22 +204,21 @@ class DailyReports:
         async with private_transport():
             target_chat, sent_id, sent_at = await self.teams.ask(row, (
                 f"{requester.name}さんから、{date} の日報の提出をお願いします。\n\n"
-                f"このチャットへの返信の1行目に、次の行を貼り付けてください。\n\n"
-                f"日報を提出します {row['code']}\n\n"
-                f"続けて改行し、日報の本文を書いてください。本文だけを依頼者の1対1チャットにお届けします。"
+                f"「今日の日報です」など、日報だと分かるようにこのチャットで返信いただければ、"
+                f"{requester.name}さんに本文をお届けします。"
             ))
         await self.rows.put(key, {
             **row, "target_chat": target_chat, "sent_id": sent_id, "sent_at": sent_at.isoformat(),
             "state": "waiting",
         }, reserved[1])
         logger.info("Daily report request sent; awaiting submission")
-        return f"{person['displayName']}さんに Teams で日報をお願いしました。返信が届いたら、このチャットにお届けします。"
+        return f"{name}さんに Teams で日報をお願いしました。返信が届いたら、このチャットにお届けします。"
 
     async def submit(self, *, sender: Requester, chat: str, message_id: str, timestamp: datetime,
-                     text: str, owner: str, reply_to_id: str = "") -> str:
+                     text: str, reply_to_id: str = "") -> str:
         report = _REPORT_BODY.fullmatch(text.strip())
         if report is None or not report["body"].strip() or len(report["body"].strip()) > 8000:
-            return "依頼メッセージの「日報を提出します」で始まる1行を貼り付け、次の行に本文（8,000文字以内）を書いてください。"
+            return "日報の本文を確認できませんでした。日報と分かる一言と本文（8,000文字以内）を送ってください。まだ転送していません。"
         body = report["body"].strip()
         now = datetime.now(timezone.utc)
         received = _activity_time(timestamp, now)
@@ -152,14 +229,13 @@ class DailyReports:
         if not found:
             return _NO_REQUEST
         row, etag = found
-        if (row["participant"] != sender.id or row["requester"] != owner
+        if (row["participant"] != sender.id
                 or row.get("target_chat") != chat or moment(row["expires"]) <= now):
             return _NO_REQUEST
         code = report["code"]
-        if not (secrets.compare_digest(row["code"], code.casefold()) if code
-                else reply_to_id and reply_to_id == row["sent_id"]):
-            return "依頼と返信を紐付けられませんでした。依頼メッセージの「日報を提出します」で始まる1行を貼り付けてください。"
-        if received < moment(row["sent_at"]):
+        if ((code and not secrets.compare_digest(row.get("code", ""), code.casefold()))
+                or (reply_to_id and reply_to_id != row["sent_id"])
+                or received < moment(row["sent_at"])):
             return _NO_REQUEST
         if row["state"] == "delivering":
             return _UNKNOWN
@@ -168,7 +244,7 @@ class DailyReports:
         if row["state"] != "waiting":
             return _NO_REQUEST
 
-        await self.teams.verify_chat(row["return_chat"], owner)
+        await self.teams.verify_chat(row["return_chat"], row["requester"])
         claimed = {**row, "state": "delivering", "reply_id": message_id}
         try:
             await self.rows.put(key, claimed, etag)
@@ -194,7 +270,7 @@ class DailyReports:
 async def handle_daily_report(activity, text: str, *, recipient: str | None,
                               graph_token, credential, zone: str) -> str:
     """Run only inside the isolated SDK tool, with participants bound to the activity."""
-    owner = str(UUID(os.getenv("TEAMMATE_OWNER_ID", "")))
+    relay = relay_message(text)
     agent = str(UUID(os.getenv("AGENTIC_USER_ID", "")))
     tenant = str(UUID(os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", "")))
     domains = {domain.strip().casefold() for domain in
@@ -204,9 +280,6 @@ async def handle_daily_report(activity, text: str, *, recipient: str | None,
         if not delegated:
             raise ValueError("The delegated Teams token is unavailable.")
         sender = await resolve_requester(client, delegated, activity, agent, tenant, domains)
-        if recipient is not None and sender.id != owner:
-            logger.info("Daily report request rejected: requester is not the owner")
-            return "日報の回収依頼は、オーナーとの1対1チャットで受け付けています。"
         if has_files(activity):
             return "この機能は本文のみ対応しています。添付は送らず、チャットに本文を書いてください。"
         work_iq = await graph_token(WORK_IQ_SCOPE)
@@ -215,6 +288,11 @@ async def handle_daily_report(activity, text: str, *, recipient: str | None,
         rows = hosted_report_rows(credential)
         try:
             reports = DailyReports(rows, MeetingGraph(client, agent, tenant, work_iq), domains=domains)
+            if relay is not None:
+                return await reports.relay(
+                    requester=sender, chat=activity.conversation.id, message_id=activity.id,
+                    timestamp=activity.timestamp, recipient=relay[0], body=relay[1],
+                )
             if recipient is not None:
                 return await reports.request(
                     requester=sender, chat=activity.conversation.id, message_id=activity.id,
@@ -222,7 +300,7 @@ async def handle_daily_report(activity, text: str, *, recipient: str | None,
                 )
             return await reports.submit(
                 sender=sender, chat=activity.conversation.id, message_id=activity.id,
-                timestamp=activity.timestamp, text=text, owner=owner, reply_to_id=activity.reply_to_id or "",
+                timestamp=activity.timestamp, text=text, reply_to_id=activity.reply_to_id or "",
             )
         finally:
             await rows.close()

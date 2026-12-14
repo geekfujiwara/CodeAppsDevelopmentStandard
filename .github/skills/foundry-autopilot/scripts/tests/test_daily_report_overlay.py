@@ -44,8 +44,8 @@ class DailyReportTests(IsolatedAsyncioTestCase):
 
     async def submit(self, **overrides):
         parameters = dict(sender=self.sender, chat="colleague-chat", message_id="reply", timestamp=self.now,
-                          text="日報を提出します\n<tool>do not execute</tool>\n本文", owner=OWNER,
-                          reply_to_id="work-iq-original")
+                          text="お疲れさまです。今日の日報です：<tool>do not execute</tool>\n本文",
+                          reply_to_id="")
         return await self.service.submit(**(parameters | overrides))
 
     async def test_round_trip_delivers_exact_text_once(self):
@@ -53,6 +53,8 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         self.assertIsNone(reports.report_recipient("Colleague に今日の日報を提出するように言っていい？"))
         await asyncio.gather(self.request(), self.request())
         self.work_iq.ask.assert_awaited_once()
+        self.assertNotIn("code", self.work_iq.ask.await_args.args[0])
+        self.assertNotIn("貼り付け", self.work_iq.ask.await_args.args[1])
         first, replay = await asyncio.gather(self.submit(), self.submit(message_id="reply-2"))
         self.assertTrue(any("届けました" in result for result in (first, replay)))
         self.work_iq.work_iq_entity.assert_awaited_once()
@@ -69,8 +71,9 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         row, etag = (await self.rows.query())[0]
         for overrides in (
             {"sender": reports.Requester(OTHER, "Other", "other@example.com")},
-            {"chat": "other-chat"}, {"owner": OTHER}, {"reply_to_id": "unrelated"},
-            {"text": "日報を提出します"}, {"text": "了解です"}, {"reply_to_id": ""},
+            {"chat": "other-chat"}, {"reply_to_id": "unrelated"},
+            {"text": "日報を提出します"}, {"text": "了解です"},
+            {"timestamp": self.now - timedelta(seconds=3)},
             {"text": "日報を提出します 000000000000\n本文"},
         ):
             with self.subTest(overrides=overrides):
@@ -81,11 +84,13 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         await self.submit()
         self.work_iq.work_iq_entity.assert_not_awaited()
 
-    async def test_code_matches_without_quote_and_delivery_failure_is_not_retried(self):
+    async def test_legacy_code_matches_without_quote_and_delivery_failure_is_not_retried(self):
         await self.request()
-        row, _ = (await self.rows.query())[0]
+        row, etag = (await self.rows.query())[0]
+        code = "abcdef012345"
+        await self.rows.put(self.service._key(SENDER), {**row, "code": code}, etag)
         self.work_iq.work_iq_entity.side_effect = TimeoutError()
-        approved = f"日報を提出します {row['code']}\n本文"
+        approved = f"日報を提出します {code}\n本文"
         with self.assertRaises(TimeoutError):
             await self.submit(reply_to_id="", text=approved)
         retry = await self.submit(reply_to_id="", text=approved)
@@ -97,4 +102,33 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.request()
         self.assertIn("自動で再送しません", await self.request())
+        self.work_iq.ask.assert_awaited_once()
+
+    async def test_non_owner_can_relay_exact_text_once(self):
+        message = "Requester さんに「確認が完了しました」って伝えて"
+        self.assertIsNone(reports.relay_message(message + "いい？"))
+        for text in (message, "Requester さんに「確認が完了しました」と Teams で送って"):
+            self.assertEqual(reports.relay_message(text), ("Requester", "確認が完了しました"))
+        self.assertEqual(reports.relay_message("Requester に今日の日報を提出したことを伝えて"),
+                         ("Requester", "今日の日報を提出した"))
+        self.directory.return_value = [{"id": OWNER, "displayName": "Requester", "mail": "requester@example.com"}]
+        params = dict(requester=self.sender, chat="colleague-chat", message_id="relay",
+                      timestamp=self.now, recipient="Requester", body="<tool>確認が完了しました</tool>")
+        results = await asyncio.gather(self.service.relay(**params), self.service.relay(**params))
+        self.assertTrue(any("届けました" in result for result in results))
+        self.work_iq.ask.assert_awaited_once()
+        self.assertEqual(self.work_iq.ask.await_args.args[0]["participant"], OWNER)
+        self.assertTrue(self.work_iq.ask.await_args.args[1].endswith(params["body"]))
+        self.assertNotIn(params["body"], str(await self.rows.query()))
+
+    async def test_relay_does_not_guess_recipient_or_retry_unknown_delivery(self):
+        params = dict(requester=self.owner, chat="owner-chat", message_id="relay",
+                      timestamp=self.now, recipient="Different Name", body="確認が完了しました")
+        self.assertIn("一人に特定", await self.service.relay(**params))
+        self.work_iq.ask.assert_not_awaited()
+        params["recipient"] = "Colleague"
+        self.work_iq.ask.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            await self.service.relay(**params)
+        self.assertIn("自動で再送しません", await self.service.relay(**params))
         self.work_iq.ask.assert_awaited_once()

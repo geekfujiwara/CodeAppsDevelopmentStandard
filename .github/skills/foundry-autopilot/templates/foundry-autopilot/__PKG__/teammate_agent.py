@@ -38,7 +38,7 @@ from opentelemetry import trace
 from .agent_interface import AgentInterface
 from .copilot_brain import CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool
 from .conversation_assets import ConversationAssets
-from .daily_report import handle_daily_report, is_report_submission, report_recipient
+from .daily_report import handle_daily_report, is_private_team_handoff, report_recipient
 from .incoming_files import IncomingFiles, describe as describe_files
 from .confirmation_policy import (
     build_confirmation_skill_tool,
@@ -493,10 +493,10 @@ class TeammateAgent(AgentInterface):
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
 
         recipient = report_recipient(raw_message) if teams_message else None
-        if recipient or is_report_submission(raw_message):
+        if is_private_team_handoff(raw_message):
             kind = str(getattr(getattr(activity, "conversation", None), "conversation_type", "") or "").casefold()
             if not teams_message or kind not in {"personal", "oneonone"}:
-                return "日報は、社内 Teams の1対1チャットでのみ受け付けます。"
+                return "日報や伝言は、私との社内 Teams 1対1チャットで受け付けています。"
             zone, _ = user_clock(context)
             return await self._run_bound_sdk_tool(
                 "process_daily_report",
@@ -1272,7 +1272,7 @@ class TeammateAgent(AgentInterface):
         Falling back to a fixed string would put the English template line back.
         """
         if (not message.strip() or is_sharing_command(message) or requested_modes(message)
-                or report_recipient(message) or is_report_submission(message)):
+                or is_private_team_handoff(message)):
             return None
         activity = getattr(context, "activity", None) if context is not None else None
         conv_id = getattr(getattr(activity, "conversation", None), "id", "") or ""

@@ -710,7 +710,7 @@ def validate_host_patches(path: Path) -> bool:
     required_calls = {
         "acknowledge",
         "has_files",
-        "is_report_submission",
+        "is_private_team_handoff",
         "register_schedule_routes",
         "help_handler",
         "should_handle_teams_message",
@@ -922,33 +922,41 @@ ERROR_TEXT_ANCHOR = re.compile(
 )
 
 VISUALIZATION_IMPORT = "from .work_identity_visualization import requested_modes\n"
-DAILY_REPORT_IMPORT = "from .daily_report import is_report_submission\n"
+DAILY_REPORT_IMPORT = "from .daily_report import is_private_team_handoff\n"
 MESSAGE_BODY_LOG = re.compile(
     r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$"
 )
 
 
 def guard_daily_report_host(content: str) -> str:
-    if "Daily report processing stopped" in content:
+    if "Private Teams handoff processing stopped" in content:
         return content
+    if "Daily report processing stopped" in content:
+        content = content.replace(
+            "from .daily_report import is_report_submission, report_recipient\n", DAILY_REPORT_IMPORT,
+        ).replace("is_report_submission(report_text) or bool(report_recipient(report_text))",
+                  "is_private_team_handoff(report_text)")
+        return (content.replace("is_report_submission", "is_private_team_handoff")
+                .replace("Daily report processing stopped", "Private Teams handoff processing stopped"))
     content = content.replace(VISUALIZATION_IMPORT, VISUALIZATION_IMPORT + DAILY_REPORT_IMPORT, 1)
     content = MESSAGE_BODY_LOG.sub(
-        r"\g<indent>if not is_report_submission(user_message):\n\g<indent>    \g<log>",
+        r"\g<indent>if not is_private_team_handoff(user_message):\n\g<indent>    \g<log>",
         content,
     )
     return re.sub(
         r'(?m)^(?P<i>[ \t]+)(?P<guard>if private_sharing:|if requested_modes\(context\.activity\.text or ""\):)$',
-        r'\g<i>if is_report_submission(context.activity.text or ""):'
-        r'\n\g<i>    logger.error("Daily report processing stopped")'
-        r'\n\g<i>    await context.send_activity("日報の処理結果を確認できませんでした。自動で再送しません。")'
+        r'\g<i>if is_private_team_handoff(context.activity.text or ""):'
+        r'\n\g<i>    logger.error("Private Teams handoff processing stopped")'
+        r'\n\g<i>    await context.send_activity("日報または伝言の処理結果を確認できませんでした。自動で再送しません。")'
         r'\n\g<i>    return\n\g<i>\g<guard>',
         content, count=1,
     )
 
 
 def guard_daily_report_trace(content: str) -> str:
-    if 'and not private_report:' in content and DAILY_REPORT_IMPORT in content:
-        return content
+    if 'and not private_report:' in content:
+        if DAILY_REPORT_IMPORT in content or "from .daily_report import is_report_submission\n" in content:
+            return content.replace("is_report_submission", "is_private_team_handoff")
     import_anchor = "from opentelemetry.trace import Span, Status, StatusCode\n"
     input_anchor = '                input_text = getattr(context.activity, "text", None)\n'
     capture = '                    ).lower() == "true"'
@@ -957,7 +965,7 @@ def guard_daily_report_trace(content: str) -> str:
     if any(content.count(anchor) != 1 for anchor in (import_anchor, input_anchor, capture, errors)):
         raise ValueError("The upstream trace changed; verify that daily report text is never recorded.")
     content = content.replace(import_anchor, import_anchor + "\n" + DAILY_REPORT_IMPORT, 1)
-    content = content.replace(input_anchor, input_anchor + '                private_report = is_report_submission(input_text or "")\n', 1)
+    content = content.replace(input_anchor, input_anchor + '                private_report = is_private_team_handoff(input_text or "")\n', 1)
     content = re.sub(r'(?m)^' + re.escape(capture) + r'([^\n]*):$',
                      capture + r'\1 and not private_report:', content, count=1)
     return content.replace(errors, (
