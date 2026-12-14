@@ -590,7 +590,7 @@ class Acceptance:
         require(len(links) == 1, "The agent did not deliver one unambiguous OneDrive link in Teams.")
         link, message_id = next(iter(links.items()))
         token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-        expected_scope = "users" if marked else "organization"
+        expected_scope = "organization"
         if self.use_work_iq:
             data = self.work_iq_document(token, marker, expected_scope)
             assert_html(data.decode("utf-8-sig"), marker)
@@ -648,7 +648,7 @@ class Acceptance:
         require(len(links) == 1, "The agent did not deliver one exact PowerPoint link in Teams.")
         link, message_id = next(iter(links.items()))
         token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-        expected_scope = "users" if marked else "organization"
+        expected_scope = "organization"
         if self.use_work_iq:
             data = self.work_iq_document(
                 token, marker, expected_scope, filename=filename, max_bytes=10_000_000

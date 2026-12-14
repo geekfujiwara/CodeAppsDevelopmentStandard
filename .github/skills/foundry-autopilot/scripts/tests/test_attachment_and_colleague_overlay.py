@@ -158,7 +158,7 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(201, json={"id": "up-1", "name": "gear_spec.md"})
                 if request.method == "POST" and path == "/v1.0/me/drive/items/up-1/createLink":
                     return httpx.Response(200, json={"link": {
-                        "scope": "users", "webUrl": "https://contoso-my.sharepoint.com/:u:/g/personal/agent/link1",
+                        "scope": "users", "type": "view", "webUrl": "https://contoso-my.sharepoint.com/:u:/g/personal/agent/link1",
                     }})
                 if request.method == "POST" and path.endswith("/permission/grant"):
                     return httpx.Response(200, json={"value": [{

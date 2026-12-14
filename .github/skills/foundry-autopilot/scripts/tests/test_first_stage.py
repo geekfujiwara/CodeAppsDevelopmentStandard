@@ -1518,7 +1518,7 @@ class AcceptanceTests(unittest.TestCase):
                  "body": {"contentType": "html", "content": '<p>Sent the requested file.</p>'}}
         test.collection = Mock(side_effect=[
             [earlier, other_user, delivery],
-            [{"link": {"scope": "users"}}],
+            [{"link": {"scope": "organization"}}],
         ])
         item = Mock(ok=True)
         item.json.return_value = {"id": "new-item", "parentReference": {"driveId": "drive"},
@@ -1532,7 +1532,7 @@ class AcceptanceTests(unittest.TestCase):
         url = f"{origin}/New_ID?x=A&y=B"
         token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
         self.assertEqual(test.graph.get.call_args_list[0].args[0], f"{acceptance.GRAPH}/shares/{token}/driveItem")
-        self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "users"})
+        self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "organization"})
 
     def test_feedback_acceptance_verifies_and_removes_its_single_row(self):
         test = acceptance.Acceptance({

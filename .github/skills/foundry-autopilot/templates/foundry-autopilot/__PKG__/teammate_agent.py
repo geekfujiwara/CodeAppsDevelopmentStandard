@@ -1053,7 +1053,7 @@ class TeammateAgent(AgentInterface):
             answer = f"{outcomes}\n\n{answer}" if answer.strip() else outcomes
         if document_deliveries:
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
-            delivered = f"{names} を OneDrive に保存し、同じ Teams 会話へ依頼者向けの閲覧リンクを投稿しました。"
+            delivered = f"{names} を OneDrive に保存し、同じ Teams 会話へ組織内の閲覧リンクを投稿しました。"
             model_answer = _without_document_delivery_denials(answer)
             answer = "\n\n".join(
                 result for result in [
@@ -1758,7 +1758,7 @@ class TeammateAgent(AgentInterface):
         if context is None:
             return []
         from .attachment_tools import build_attachment_and_colleague_tools
-        from .file_delivery import build_delivery_tool
+        from .file_delivery import build_delivery_tool, build_stored_file_link_tool
 
         async def graph_token(scope: str) -> Optional[str]:
             return await self._acquire_mcp_token(auth, auth_handler_name, context, scope=scope)
@@ -1776,6 +1776,8 @@ class TeammateAgent(AgentInterface):
         tools: list[Any] = []
         if requester or not private_teams:
             tools.append(build_delivery_tool(graph_token=graph_token, requester=requester))
+        if requester and is_owner_private_teams(context.activity):
+            tools.append(build_stored_file_link_tool(graph_token=graph_token))
         if not scheduled and context.activity is not None:
             tools += build_attachment_and_colleague_tools(
                 activity=context.activity,

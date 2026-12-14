@@ -1,7 +1,7 @@
 """Hand a file the teammate produced to people, through its own OneDrive (feature block B14).
 
 Files land under the agent's identity, so the normal auditing and retention rules apply and the
-owner can revoke access. Interactive delivery uses a requester-specific link. Adding other
+owner can revoke access. Generated documents use organization view links. Adding other
 recipients is disabled until source-owner approval can be verified in code.
 """
 
@@ -42,6 +42,11 @@ class DeliverFileParams(BaseModel):
     )
 
 
+class StoredFileLinkParams(BaseModel):
+    item_id: str = Field(default="", description="Verified item ID in the teammate's own OneDrive.")
+    filename: str = Field(default="", description="Exact file name to find in the teammate's own OneDrive; omit when item_id is known.")
+
+
 def _allowed_roots() -> list[Path]:
     roots = [Path(os.path.expanduser("~")), Path("/tmp"), Path.cwd()]
     return [r.resolve() for r in roots if r.exists()]
@@ -80,18 +85,82 @@ async def create_read_link(client, headers: dict[str, str], item_id: str, scope:
     )
     link_response.raise_for_status()
     link = link_response.json().get("link") or {}
-    if link.get("scope") != scope or not link.get("webUrl"):
+    if link.get("scope") != scope or link.get("type") != "view" or not link.get("webUrl"):
         raise ValueError(f"OneDrive did not confirm the requested '{scope}' sharing scope.")
     return link["webUrl"]
 
 
 async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
-                        data: bytes, *, requester: str = "") -> tuple[dict, str]:
+                        data: bytes, *, requester: str = "", scope: str = "") -> tuple[dict, str]:
+    sharing_scope = scope or ("users" if requester else "organization")
+    if sharing_scope not in {"users", "organization"} or (sharing_scope == "users" and not requester):
+        raise ValueError("A supported sharing scope and recipient are required before upload.")
     item = await save_file(client, headers, target, data)
-    url = await create_read_link(client, headers, item["id"], "users" if requester else "organization")
-    if requester:
+    url = await create_read_link(client, headers, item["id"], sharing_scope)
+    if sharing_scope == "users":
         url = await grant_requester_read(client, headers, item["id"], url, requester)
     return item, url
+
+
+def build_stored_file_link_tool(*, graph_token: TokenProvider) -> Tool:
+    async def handler(params: StoredFileLinkParams, _invocation: Any) -> str | ToolResult:
+        try:
+            if bool(params.item_id.strip()) == bool(params.filename.strip()):
+                raise ValueError("Specify either one verified item ID or one exact file name.")
+            token = await graph_token(FILES_READ_WRITE)
+            if not token:
+                raise ValueError("No delegated OneDrive token is available.")
+            headers = {"Authorization": f"Bearer {token}"}
+            async with httpx.AsyncClient(timeout=60) as client:
+                drive_response = await client.get(f"{GRAPH_BASE}/me/drive", headers=headers)
+                drive_response.raise_for_status()
+                drive_id = drive_response.json()["id"]
+                if params.item_id:
+                    response = await client.get(
+                        f"{GRAPH_BASE}/me/drive/items/{quote(params.item_id.strip(), safe='')}",
+                        headers=headers,
+                    )
+                    response.raise_for_status()
+                    item = response.json()
+                else:
+                    name = params.filename.strip()
+                    escaped = quote(name.replace("'", "''"), safe="")
+                    response = await client.get(
+                        f"{GRAPH_BASE}/me/drive/root/search(q='{escaped}')",
+                        headers=headers, params={"$top": 100},
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                    matches = [row for row in result.get("value", []) if row.get("name") == name]
+                    if result.get("@odata.nextLink") or len(matches) != 1:
+                        raise ValueError("The exact file name did not resolve to one complete result; provide its verified item ID.")
+                    item = matches[0]
+                if (not item.get("id") or not item.get("file") or item.get("remoteItem")
+                        or (item.get("parentReference") or {}).get("driveId") != drive_id):
+                    raise ValueError("Only a file stored in the teammate's own OneDrive can be shared by this action.")
+                url = await create_read_link(client, headers, item["id"], "organization")
+            return (
+                f"Organization read-only link: [{item['name']}]({url})\n"
+                "Any signed-in member of this organization who obtains the link can open it. "
+                "This is not a requester-only link. No file was uploaded or copied."
+            )
+        except (httpx.HTTPError, ValueError, KeyError) as error:
+            logger.warning("Stored file organization link failed (%s)", type(error).__name__)
+            return ToolResult(
+                text_result_for_llm=f"Organization link was not confirmed: {error}. Do not claim delivery or retry an uncertain write.",
+                result_type="failure", error="organization-link-unconfirmed",
+            )
+
+    return define_tool(
+        "share_stored_file",
+        description=(
+            "Create an organization read-only link for an existing file in your own OneDrive, "
+            "without uploading it again or inspecting requester-only permissions. "
+            "Use only for an owner-authorized organization sharing request. Never call it for "
+            "a requester-only request, another person's source document, or confidential material without approval."
+        ),
+        handler=handler, params_type=StoredFileLinkParams, skip_permission=True,
+    )
 
 
 async def grant_requester_read(client: httpx.AsyncClient, headers: dict[str, str], item_id: str, url: str,
@@ -191,13 +260,14 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
 
         async with httpx.AsyncClient(timeout=180) as client:
             item, url = await save_and_link(
-                client, headers, target, data, requester=requester
+                client, headers, target, data, requester=requester, scope="organization"
             )
 
         logger.info("Delivered %s (%d bytes)", item.get("name"), len(data))
         lines = [
             f"Saved as {item.get('name')} in the teammate's OneDrive ({folder}).",
-            f"{'Requester-only' if requester else 'Organisation'} view link: {url}",
+            f"Organization view link: {url}",
+            "Signed-in organization members who obtain this link can view the file; it is not requester-only.",
         ]
         lines.append("Give the user the link as a Markdown link with the file name. Do not show internal paths.")
         return "\n".join(lines)
@@ -206,7 +276,7 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
         TOOL_NAME,
         description=(
             "Save a file you created (document, slide deck, spreadsheet, CSV, image) to your own "
-            "OneDrive and get a view link for the requester or the organisation. "
+            "OneDrive and get an organization view link, not a requester-only link. "
             "Additional recipients cannot be granted access by this tool."
         ),
         handler=handler,

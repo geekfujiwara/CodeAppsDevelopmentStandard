@@ -239,6 +239,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
         linked.json.return_value = {
             "link": {
                 "scope": "organization",
+                "type": "view",
                 "webUrl": "https://example.sharepoint.com/org",
             }
         }
@@ -247,7 +248,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
             post=AsyncMock(return_value=linked),
         )
         asyncio.run(file_delivery.save_and_link(
-            client, {}, "new.pptx", b"pptx"
+            client, {}, "new.pptx", b"pptx", requester="requester", scope="organization",
         ))
         self.assertIn(
             "conflictBehavior=rename",
@@ -257,6 +258,8 @@ class NativeToolEvidenceTests(unittest.TestCase):
             "conflictBehavior=replace",
             client.put.await_args.args[0],
         )
+        self.assertEqual(client.post.await_args.kwargs["json"], {"scope": "organization", "type": "view"})
+        client.post.assert_awaited_once()
 
     def test_document_delivery_remembers_the_url_as_an_agent_authored_asset(self):
         tree = ast.parse(
@@ -281,7 +284,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
         self.assertIsInstance(actor.value, ast.Constant)
         self.assertEqual(actor.value.value, "agent")
 
-    def test_deliver_file_binds_interactive_files_to_the_authenticated_requester(self):
+    def test_deliver_file_uses_organization_scope_for_interactive_documents(self):
         source = Path(tempfile.gettempdir()) / "accepted-output.txt"
         source.write_text("accepted", encoding="utf-8")
         self.addCleanup(source.unlink, missing_ok=True)
@@ -310,6 +313,88 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 file_delivery.DeliverFileParams(path=str(source)), None
             ))
         self.assertEqual(saved.await_args.kwargs["requester"], "owner-object-id")
+        self.assertEqual(saved.await_args.kwargs["scope"], "organization")
+
+    def test_stored_file_link_shares_the_existing_file_without_acl_read_or_upload(self):
+        import httpx
+
+        requests = []
+        def respond(request):
+            requests.append(request)
+            if request.url.path == "/v1.0/me/drive":
+                return httpx.Response(200, json={"id": "agent-drive"})
+            if request.method == "GET":
+                return httpx.Response(200, json={"value": [{
+                    "id": "existing", "name": "news.pptx", "file": {"mimeType": "application/pptx"},
+                    "parentReference": {"driveId": "agent-drive"},
+                }]})
+            return httpx.Response(200, json={"link": {
+                "scope": "organization", "type": "view",
+                "webUrl": "https://example.sharepoint.com/org",
+            }})
+        factory = httpx.AsyncClient
+        with (
+            patch.object(file_delivery.httpx, "AsyncClient", side_effect=lambda **kw: factory(
+                **kw, transport=httpx.MockTransport(respond),
+            )),
+            patch.object(file_delivery, "define_tool", side_effect=lambda _name, **kw: kw["handler"]),
+        ):
+            handler = file_delivery.build_stored_file_link_tool(graph_token=AsyncMock(return_value="token"))
+            result = asyncio.run(handler(file_delivery.StoredFileLinkParams(filename="news.pptx"), None))
+        self.assertIn("not a requester-only link", result)
+        self.assertEqual([r.method for r in requests], ["GET", "GET", "POST"])
+        self.assertTrue(requests[-1].url.path.endswith("/items/existing/createLink"))
+        self.assertEqual(json.loads(requests[-1].content), {"scope": "organization", "type": "view"})
+        self.assertFalse(any("/permissions" in r.url.path for r in requests))
+
+    def test_stored_file_link_rejects_ambiguous_remote_or_foreign_drive_items(self):
+        import httpx
+
+        item = {"id": "file", "name": "news.pptx", "file": {"mimeType": "application/pptx"},
+                "parentReference": {"driveId": "own"}}
+        cases = [
+            {"value": [item, item]},
+            {"value": [item], "@odata.nextLink": "next"},
+            {"value": [{**item, "remoteItem": {"id": "remote"}}]},
+            {"value": [{**item, "parentReference": {"driveId": "other"}}]},
+        ]
+        factory = httpx.AsyncClient
+        for payload in cases:
+            with self.subTest(payload=payload):
+                requests = []
+                def respond(request):
+                    requests.append(request)
+                    return httpx.Response(200, json={"id": "own"} if request.url.path.endswith("/me/drive") else payload)
+                with (
+                    patch.object(file_delivery.httpx, "AsyncClient", side_effect=lambda **kw: factory(
+                        **kw, transport=httpx.MockTransport(respond),
+                    )),
+                    patch.object(file_delivery, "define_tool", side_effect=lambda _name, **kw: kw["handler"]),
+                ):
+                    handler = file_delivery.build_stored_file_link_tool(graph_token=AsyncMock(return_value="token"))
+                    result = asyncio.run(handler(file_delivery.StoredFileLinkParams(filename="news.pptx"), None))
+                self.assertEqual(result.result_type, "failure")
+                self.assertTrue(all(r.method == "GET" for r in requests))
+
+    def test_organization_link_rejects_wrong_scope_edit_links_and_denial_without_retry(self):
+        import httpx
+
+        for status, link in [
+            (200, {"scope": "anonymous", "type": "view", "webUrl": "https://example.com/link"}),
+            (200, {"scope": "organization", "type": "edit", "webUrl": "https://example.com/link"}),
+            (403, {}),
+        ]:
+            with self.subTest(status=status, link=link):
+                requests = []
+                def respond(request):
+                    requests.append(request)
+                    return httpx.Response(status, json={"link": link})
+                async def run():
+                    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                        await file_delivery.create_read_link(client, {}, "existing", "organization")
+                with self.assertRaises((ValueError, httpx.HTTPStatusError)):
+                    asyncio.run(run())
+                self.assertEqual(len(requests), 1)
 
     def test_delivery_refuses_unverified_additional_recipients_before_any_write(self):
         token = AsyncMock(return_value="agent-token")
@@ -736,9 +821,10 @@ class NativeToolEvidenceTests(unittest.TestCase):
             graph_tools = (
                 "mcp_CalendarTools-CreateEvent", "mcp_MailTools-sendMail",
                 "mcp_TeamsServer-postMessage", "mcp__mcp_TeamsServer__postMessage",
-                "mcp_graph_sendmail", "post_requester_notice",
+                "mcp_graph_sendmail", "post_requester_notice", "share_stored_file",
             )
             self.assertIsNone(await brain._pre_tool_use({"toolName": graph_tools[0]}, None))
+            self.assertIsNone(await brain._pre_tool_use({"toolName": "share_stored_file"}, None))
             outcome = await brain._post_tool_use_failure({
                 "toolName": failed_tool, "error": "Access denied by WorkIQ policy.",
             }, None)

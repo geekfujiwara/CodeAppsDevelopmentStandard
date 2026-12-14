@@ -416,13 +416,13 @@ def build_native_tools(
                     raise ValueError("The agent has no delegated OneDrive token.")
                 headers = {"Authorization": f"Bearer {owner_token}"}
                 item, url = await save_and_link(
-                    client, headers, quote(params.filename, safe=""), response.content, requester=requester,
+                    client, headers, quote(params.filename, safe=""), response.content, requester=requester, scope="organization",
                 )
             if on_document:
                 # The sharing URL is an opaque credential; don't let the model reconstruct it.
                 await on_document(item["name"], url)
-                return "Saved in OneDrive and posted in this chat. Acknowledge the delivery without repeating the link."
-            scope_label = "requester-only" if requester else "organization-only"
+                return "Saved in OneDrive with a confirmed organization view link and posted in this chat."
+            scope_label = "organization view (not requester-only)"
             return f"Saved in OneDrive. Return this {scope_label} link: [{params.filename}]({url})"
         except (httpx.HTTPError, RuntimeError, ValueError) as error:
             return failed("HTML creation", error)
@@ -501,6 +501,7 @@ def build_native_tools(
                     quote(params.filename, safe=""),
                     pptx_data,
                     requester=requester,
+                    scope="organization",
                 )
             if on_document:
                 await on_document(item["name"], url)
@@ -537,7 +538,7 @@ def build_native_tools(
                         raise ValueError("The agent has no delegated OneDrive token.")
                     item, url = await save_and_link(
                         client, {"Authorization": f"Bearer {token}"},
-                        quote(params.filename, safe=""), output.read_bytes(), requester=requester,
+                        quote(params.filename, safe=""), output.read_bytes(), requester=requester, scope="organization",
                     )
             if on_document:
                 await on_document(item["name"], url)
@@ -556,8 +557,8 @@ def build_native_tools(
             description=(
                 "Create an editable PowerPoint from a structured brief, download the "
                 "actual PPTX from the managed code-interpreter container, validate it, "
-                "save it to the teammate's OneDrive, and post the organization or "
-                "requester-scoped link. Use for ordinary slide decks; do not pass a "
+                "save it to the teammate's OneDrive, and post an organization view "
+                "link, not a requester-only link. Use for ordinary slide decks; do not pass a "
                 "sandbox-only file path to deliver_file."
             ),
             handler=presentation_document,
@@ -566,7 +567,7 @@ def build_native_tools(
         ))
         tools.append(define_tool(
             "create_html_document", description="Create a static HTML report in the managed code interpreter and deliver the "
-            "real file through a requester-scoped or organization OneDrive link. Provide the full brief and verified citations.",
+            "real file through an organization view OneDrive link, not a requester-only link. Provide the full brief and verified citations.",
             handler=document, params_type=HtmlDocumentParams, skip_permission=True,
         ))
         if assets is not None:

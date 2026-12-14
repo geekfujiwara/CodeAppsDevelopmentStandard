@@ -634,7 +634,7 @@ class CopilotBrain:
             name.removeprefix("mcp_").removeprefix("mcp_").startswith(
                 ("calendartools_", "mailtools_", "teamsserver_", "graph_")
             )
-            or name == "post_requester_notice"
+            or name in {"post_requester_notice", "share_stored_file"}
         ):
             return {
                 "permissionDecision": "deny",
