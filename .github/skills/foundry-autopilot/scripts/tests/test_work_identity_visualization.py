@@ -194,6 +194,12 @@ class WorkIdentityVisualizationTests(unittest.TestCase):
         ), ("persona", "team-graph"))
 
 class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_document_delivery_keeps_other_results_without_the_model_denial(self):
+        from _world_visualization_test_pkg.teammate_agent import _without_document_delivery_denials
+
+        answer = "会議の候補時刻は10時です。資料は作成できませんでした。"
+        self.assertEqual(_without_document_delivery_denials(answer), "会議の候補時刻は10時です。")
+
     async def test_host_connects_grounded_persona_to_image_service(self):
         from _world_visualization_test_pkg.teammate_agent import TeammateAgent
         from _world_visualization_test_pkg import image_tools, persona_image
@@ -1037,14 +1043,26 @@ class WorldImageTests(unittest.IsolatedAsyncioTestCase):
 
         snapshot = self.snapshot()
         generate = AsyncMock(return_value=photo(BLUE, (1536, 1024)))
-        with self.assertRaisesRegex(visual.VisualizationError, "persona-design-rejected"):
-            await create_persona_image(
+
+        async def create(report):
+            return await create_persona_image(
                 snapshot, select=AsyncMock(return_value={"items": [{
                     "section": "日々の仕事", "reference": 1, "quote": snapshot.observations[0].excerpt,
-                }]}), generate=generate,
-                audit=AsyncMock(return_value={"passed": False, "issues": ["架空の人物"]}), stage=lambda _: None,
+                }]}), generate=generate, audit=AsyncMock(return_value=report), stage=lambda _: None,
             )
-        self.assertEqual(generate.await_count, 1)
+
+        result = await create({"passed": False, "issues": [{
+            "code": "unreadable_japanese", "area": "illustration", "evidence": "abstract decorative strokes",
+        }]})
+        self.assertEqual(result.data[:2], b"\xff\xd8")
+        for issue in (
+            {"code": "unreadable_japanese", "area": "caption", "evidence": "caption glyphs are malformed"},
+            {"code": "unexpected_text", "area": "illustration", "evidence": "visible lettering in vignette"},
+            {"code": "invented_person", "area": "illustration", "evidence": "an identifiable figure is depicted"},
+        ):
+            with self.subTest(issue=issue), self.assertRaisesRegex(visual.VisualizationError, "persona-design-rejected"):
+                await create({"passed": False, "issues": [issue]})
+        self.assertEqual(generate.await_count, 4)
 
     async def test_mail_and_calendar_require_shared_audience_and_are_rechecked(self):
         from _world_visualization_test_pkg.persona_context import collect_context, recheck_context, shared_record

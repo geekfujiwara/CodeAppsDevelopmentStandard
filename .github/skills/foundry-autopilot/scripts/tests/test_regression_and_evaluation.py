@@ -10,6 +10,7 @@ Run with:
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 import tempfile
@@ -73,6 +74,13 @@ class CaseEvaluationTests(unittest.TestCase):
             (target / "scaffold-plan.json").write_text(
                 '{"hosting":"foundry-autopilot","runtime":"copilot-sdk"}', encoding="utf-8",
             )
+            scripts = target / "scripts"
+            scripts.mkdir()
+            runner = scripts / "test_durable_tasks_live.py"
+            runner.write_text(
+                "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
+                encoding="utf-8",
+            )
             for name, content in {
                 "agent_interface.py": "",
                 "main.py": "create_and_run_host(TeammateAgent)",
@@ -82,6 +90,37 @@ class CaseEvaluationTests(unittest.TestCase):
             }.items():
                 (package / name).write_text(content, encoding="utf-8")
             self.assertEqual(regression.check_project(target), [])
+
+            runner.write_text("async def natural_turn():\n await wait_hub_turn(...)\n", encoding="utf-8")
+            self.assertTrue(any(
+                "same-trace Copilot Harness evidence" in reason
+                for _, reason in regression.check_project(target)
+            ))
+            runner.write_text(
+                "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
+                encoding="utf-8",
+            )
+            source_runner = (
+                target / ".github" / "skills" / "foundry-autopilot" / "scripts"
+                / "test_durable_tasks_live.py"
+            )
+            source_runner.parent.mkdir(parents=True)
+            source_runner.write_text(
+                "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
+                encoding="utf-8",
+            )
+            runner.unlink()
+            self.assertEqual(regression.check_project(target), [])
+            source_runner.write_text("async def natural_turn():\n await wait_hub_turn(...)\n", encoding="utf-8")
+            self.assertTrue(any(
+                "same-trace Copilot Harness evidence" in reason
+                for _, reason in regression.check_project(target)
+            ))
+            source_runner.unlink()
+            runner.write_text(
+                "async def natural_turn():\n await verify_harness_runtime(test, record)\n",
+                encoding="utf-8",
+            )
 
             (package / "teammate_agent.py").write_text(
                 "self._brain.ask()\nself._work_identity_reply()", encoding="utf-8",
@@ -239,6 +278,19 @@ class CaseEvaluationTests(unittest.TestCase):
         ):
             natural.verify_harness_runtime(acc, turn)
         self.assertEqual(logs.get.call_count, 2)
+
+    def test_durable_task_live_runner_verifies_each_turn_with_copilot_harness(self):
+        source = (SCRIPTS / "test_durable_tasks_live.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        natural_turn = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "natural_turn"
+        )
+        calls = {
+            node.func.id if isinstance(node.func, ast.Name) else ast.unparse(node.func)
+            for node in ast.walk(natural_turn) if isinstance(node, ast.Call)
+        }
+        self.assertIn("verify_harness_runtime", calls)
 
     def test_a_case_that_never_completed_fails(self) -> None:
         passed, detail = self.evaluate({"name": "c"}, status=regression.STATUS_WAITING)

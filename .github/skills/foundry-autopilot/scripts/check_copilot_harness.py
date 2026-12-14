@@ -231,6 +231,27 @@ def inspect_package(package: Path) -> list[tuple[str, str]]:
     return findings
 
 
+def inspect_live_task_e2e(path: Path) -> list[tuple[str, str]]:
+    location = f"scripts/{path.name}"
+    if not path.is_file():
+        return [(location, "missing natural entrusted-task E2E runner")]
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=location)
+    turns = [
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "natural_turn"
+    ]
+    if len(turns) != 1:
+        return [(f"{location}:natural_turn",
+                 "expected exactly one natural_turn function in the live E2E runner")]
+    if not any(
+        isinstance(node, ast.Call) and ast.unparse(node.func).rsplit(".", 1)[-1] == "verify_harness_runtime"
+        for node in ast.walk(turns[0])
+    ):
+        return [(f"{location}:natural_turn",
+                 "each live Teams turn must verify same-trace Copilot Harness evidence")]
+    return []
+
+
 def check_project(target: Path) -> list[tuple[str, str]]:
     plan_path = target / "scaffold-plan.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
@@ -247,6 +268,12 @@ def check_project(target: Path) -> list[tuple[str, str]]:
     if missing:
         return [("src", "missing runtime files: " + ", ".join(missing))]
     findings = inspect_package(package)
+    runner = target / "scripts" / "test_durable_tasks_live.py"
+    if not runner.is_file():
+        source_runner = target / ".github" / "skills" / "foundry-autopilot" / "scripts" / runner.name
+        if source_runner.is_file():
+            runner = source_runner
+    findings.extend(inspect_live_task_e2e(runner))
     for path in sorted((target / "src").rglob("*.py")):
         if package not in path.parents:
             findings.append((str(path.relative_to(target)), "Python runtime code must live in the audited package"))

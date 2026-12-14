@@ -70,6 +70,24 @@ from .work_identity_visualization import (
 
 logger = logging.getLogger(__name__)
 
+_DOCUMENT_TERMS = re.compile(r"資料|文書|ファイル|添付|スライド|パワーポイント|PowerPoint|PPTX|PDF|HTML", re.I)
+_DOCUMENT_FAILURE = re.compile(
+    r"できませんでした|できません|できなかった|できない|できず|"
+    r"未作成|未生成|未保存|未送信|作成されていません|生成されていません|"
+    r"could not|couldn't|cannot|can't|unable to|failed to|not created|not generated|not saved|not sent|not ready",
+    re.I,
+)
+
+
+def _without_document_delivery_denials(answer: str) -> str:
+    sentences = re.split(r"(?<=[。！？!?])|[\r\n]+", answer)
+    return "\n".join(
+        sentence.strip() for sentence in sentences
+        if sentence.strip() and not (
+            _DOCUMENT_TERMS.search(sentence) and _DOCUMENT_FAILURE.search(sentence)
+        )
+    )
+
 
 def _is_agent_user_token(token: str, agent_id: str, tenant_id: str) -> bool:
     """Check claims on a token obtained directly from the trusted token exchange."""
@@ -1018,8 +1036,11 @@ class TeammateAgent(AgentInterface):
         if document_deliveries:
             names = "、".join(dict.fromkeys(name for name, _ in document_deliveries))
             delivered = f"{names} を OneDrive に保存し、同じ Teams 会話へ依頼者向けの閲覧リンクを投稿しました。"
+            model_answer = _without_document_delivery_denials(answer)
             answer = "\n\n".join(
-                result for result in [visualization_result, *(text for _, text in special_results), delivered]
+                result for result in [
+                    model_answer, visualization_result, *(text for _, text in special_results), delivered,
+                ]
                 if result
             )
         caller_oid = requester.id if requester else (getattr(getattr(activity, "from_property", None), "aad_object_id", "") or "")

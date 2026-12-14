@@ -16,7 +16,14 @@ from requests import RequestException
 from run_first_stage import approval, skill_root
 from scaffold_ai_teammate import load_dotenv
 from test_first_stage import Acceptance, GRAPH, plain, require
-from test_natural_teammate_e2e import assert_natural_prompt, plain_text, tool_names_from_hub, wait_agent_reply, wait_hub_turn
+from test_natural_teammate_e2e import (
+    assert_natural_prompt,
+    plain_text,
+    tool_names_from_hub,
+    verify_harness_runtime,
+    wait_agent_reply,
+    wait_hub_turn,
+)
 
 
 def main() -> int:
@@ -58,6 +65,7 @@ def main() -> int:
         require(bool(plain(reply_text)), "No final Teams reply was delivered.")
         record = wait_hub_turn(dv_url, dv_token, p, test.key, message["createdDateTime"], prompt)
         require(record is not None, f"Hub turn was not recorded for step {step}.")
+        verify_harness_runtime(test, record)
         tools = tool_names_from_hub(record, p)
         if require_tool:
             require(require_tool in tools, f"The Teams turn did not verify {require_tool}; got {tools}.")
