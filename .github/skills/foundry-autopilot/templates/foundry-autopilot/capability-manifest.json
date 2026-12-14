@@ -9,6 +9,7 @@
     "conversation_assets.py",
     "copilot_brain.py",
     "durable_tasks.py",
+    "daily_report.py",
     "custom_skills.py",
     "dataverse.py",
     "eval_turns.py",

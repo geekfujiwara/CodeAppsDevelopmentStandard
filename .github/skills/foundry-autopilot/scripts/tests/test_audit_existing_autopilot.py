@@ -80,6 +80,7 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
         + """
 from .teams_mention_gate import should_handle_teams_message
 from .incoming_files import has_files
+from .daily_report import is_report_submission
 from .work_identity_visualization import requested_modes
 TEAMMATE_WELCOME_MESSAGE = ""
 async def acknowledge(message, context):
@@ -89,6 +90,8 @@ async def help_handler(context, state):
     return None
 
 async def process(user_message, context, req, self):
+    if is_report_submission(user_message):
+        logger.error("Daily report processing stopped")
     ack = await acknowledge(user_message, context) if acknowledge else None
     if not should_handle_teams_message(context.activity):
         return
@@ -101,6 +104,14 @@ async def process(user_message, context, req, self):
     if request.path == SCHEDULE_ROUTE:
         return await handler(request)
 """,
+        encoding="utf-8",
+    )
+    (package_dir / "request_correlation.py").write_text(
+        'from .daily_report import is_report_submission\n'
+        'def should_capture(content, private_report):\n'
+        '    if content and not private_report:\n'
+        '        return True\n'
+        '    return False\n',
         encoding="utf-8",
     )
     (package_dir / "prompts").mkdir()

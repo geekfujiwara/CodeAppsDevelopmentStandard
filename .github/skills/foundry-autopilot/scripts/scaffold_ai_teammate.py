@@ -710,6 +710,7 @@ def validate_host_patches(path: Path) -> bool:
     required_calls = {
         "acknowledge",
         "has_files",
+        "is_report_submission",
         "register_schedule_routes",
         "help_handler",
         "should_handle_teams_message",
@@ -921,6 +922,51 @@ ERROR_TEXT_ANCHOR = re.compile(
 )
 
 VISUALIZATION_IMPORT = "from .work_identity_visualization import requested_modes\n"
+DAILY_REPORT_IMPORT = "from .daily_report import is_report_submission\n"
+MESSAGE_BODY_LOG = re.compile(
+    r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$"
+)
+
+
+def guard_daily_report_host(content: str) -> str:
+    if "Daily report processing stopped" in content:
+        return content
+    content = content.replace(VISUALIZATION_IMPORT, VISUALIZATION_IMPORT + DAILY_REPORT_IMPORT, 1)
+    content = MESSAGE_BODY_LOG.sub(
+        r"\g<indent>if not is_report_submission(user_message):\n\g<indent>    \g<log>",
+        content,
+    )
+    return re.sub(
+        r'(?m)^(?P<i>[ \t]+)(?P<guard>if private_sharing:|if requested_modes\(context\.activity\.text or ""\):)$',
+        r'\g<i>if is_report_submission(context.activity.text or ""):'
+        r'\n\g<i>    logger.error("Daily report processing stopped")'
+        r'\n\g<i>    await context.send_activity("日報の処理結果を確認できませんでした。自動で再送しません。")'
+        r'\n\g<i>    return\n\g<i>\g<guard>',
+        content, count=1,
+    )
+
+
+def guard_daily_report_trace(content: str) -> str:
+    if 'and not private_report:' in content and DAILY_REPORT_IMPORT in content:
+        return content
+    import_anchor = "from opentelemetry.trace import Span, Status, StatusCode\n"
+    input_anchor = '                input_text = getattr(context.activity, "text", None)\n'
+    capture = '                    ).lower() == "true"'
+    errors = ('                    span.record_exception(ex)\n'
+              '                    span.set_status(Status(StatusCode.ERROR, str(ex)))\n')
+    if any(content.count(anchor) != 1 for anchor in (import_anchor, input_anchor, capture, errors)):
+        raise ValueError("The upstream trace changed; verify that daily report text is never recorded.")
+    content = content.replace(import_anchor, import_anchor + "\n" + DAILY_REPORT_IMPORT, 1)
+    content = content.replace(input_anchor, input_anchor + '                private_report = is_report_submission(input_text or "")\n', 1)
+    content = re.sub(r'(?m)^' + re.escape(capture) + r'([^\n]*):$',
+                     capture + r'\1 and not private_report:', content, count=1)
+    return content.replace(errors, (
+        '                    if private_report:\n'
+        '                        span.set_status(Status(StatusCode.ERROR, type(ex).__name__))\n'
+        '                    else:\n'
+        '                        span.record_exception(ex)\n'
+        '                        span.set_status(Status(StatusCode.ERROR, str(ex)))\n'
+    ), 1)
 
 
 def guard_work_visualization(content: str) -> str:
@@ -930,8 +976,7 @@ def guard_work_visualization(content: str) -> str:
     if files_import not in content:
         raise ValueError("Cannot guard work visualization without the attachment host patch.")
     content = content.replace(files_import, files_import + VISUALIZATION_IMPORT, 1)
-    content = re.sub(
-        r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$",
+    content = MESSAGE_BODY_LOG.sub(
         r"\g<indent>if not requested_modes(user_message):\n\g<indent>    \g<log>",
         content,
     )
@@ -956,7 +1001,7 @@ def patch_turn_handling(path: Path) -> bool:
     content = path.read_text(encoding="utf-8")
     marker = HOST_PATCH_MARKERS["turn-handling"]
     if "has_files(" in content:
-        patched = guard_work_visualization(content)
+        patched = guard_daily_report_host(guard_work_visualization(content))
         if marker not in patched or patched != content:
             path.write_text(
                 with_host_marker(patched, marker),
@@ -1001,7 +1046,8 @@ def patch_turn_handling(path: Path) -> bool:
         1,
     )
     path.write_text(
-        with_host_marker(guard_work_visualization(patched), marker), encoding="utf-8", newline="\n"
+        with_host_marker(guard_daily_report_host(guard_work_visualization(patched)), marker),
+        encoding="utf-8", newline="\n",
     )
     return True
 
@@ -1467,6 +1513,9 @@ def scaffold_foundry_autopilot(
             "The generated quickstart host is not AST-verified after all managed "
             "patches; do not deploy it."
         )
+    correlation = package_dir / "request_correlation.py"
+    correlation.write_text(guard_daily_report_trace(correlation.read_text(encoding="utf-8")),
+                           encoding="utf-8", newline="\n")
     # The quickstart ships its own README; keep both rather than silently replacing theirs.
     write_deploy_script(
         plan.target, package_dir, reuse_existing_foundry=reuse_existing_foundry

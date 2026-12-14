@@ -48,8 +48,22 @@ read-back、手動疎通、旧trigger停止、新Routine有効化、定刻のcom
 `test_durable_tasks_live.py --runtime-version <version> --execute` は実Teamsで
 受付・話題変更・回想・中止を照合する。`recover_recent_tasks_live.py` は
 オーナーの復元依頼を実行し、同じruntime・ツール結果・最終返信を確認する。
-営業時間内の定刻配送、第三者の別会話回答の自動紐付け、第三者催促の承認経路、
+営業時間内の定刻配送、日報以外の第三者回答の自動紐付け、第三者催促の承認経路、
 完了通知の独立outboxは、この台帳の基本E2E合格とは分けて受け入れる。
+
+## Teams 日報回収（本文のみ）
+
+オーナーの社内 Teams 1対1で「同僚に今日の日報を提出するように言って」と頼むと、採用済み
+agent user から同僚1名に依頼する。同僚は依頼に表示された「日報を提出します」と照合コードの行を貼り付け、
+次の行から本文を書く。Teams が元投稿の `replyToId` を渡す場合はコードなしの明示提出も受け付ける。
+依頼受付から24時間以内の、確認済み本人・同じ1対1からの受付だけを、オーナーとの元チャットへ送る。
+本文はプレーンテキストのまま扱い、添付は受け付けず、モデル・評価Hub・台帳には入れない。
+
+要求と提出は同じ `process_daily_report` 限定 Copilot SDK ツールを通る。認可・台帳予約が揃うまで投稿せず、
+Work IQ の書き込みが失敗・不明の場合はフォールバックも再送もしない。台帳は会話をまたぐ Foundry
+state store を使う。既存の未追跡投稿を推測で関連付けたり、過去の実依頼を再送したりしない。
+実機受け入れでは同意済みの協力者が合成本文を手動で返し、依頼チャット・返却チャットの各1件と、
+両ターンの配備版・限定ツール実行を照合する。違う相手・チャット・古いコード・繰り返し提出では追加送信0件。
 
 公式契約: [Foundry Routines](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/use-routines)、
 [chat messagesの順序とページング](https://learn.microsoft.com/en-us/graph/api/chat-list-messages?view=graph-rest-1.0)。
