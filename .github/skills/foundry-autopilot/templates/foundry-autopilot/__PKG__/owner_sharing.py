@@ -21,7 +21,7 @@ from azure.core.exceptions import AzureError
 from mcp.shared.exceptions import MCPError
 
 from .calendar_writes import CalendarWriteBlocked
-from .meeting_graph import MeetingGraph
+from .meeting_graph import MeetingGraph, moment
 from .outbound_formatting import teams_text_body
 from .private_transport import private_transport
 from .schedules import FOUNDRY_SCOPE, Conflict, RemoteSchedules, Rows, StateStoreRows
@@ -42,42 +42,6 @@ STORE = "teammate-owner-sharing-v1"
 OP_TYPE = "owner_sharing_op"
 OP_SESSION = "owner-sharing-admin"
 DEFAULT_SHARE_CONFIRMATION = "共有してもいいですか？よかったらOKとか良いよって言ってくださいね☺️"
-_REQUEST = re.compile(r"(?:共有依頼|request share)\s+(https://\S+)", re.I)
-_REQUEST_BY_OWNER = re.compile(
-    r'(?:共有依頼|request share)\s+(?:"([^"\r\n]{1,80})"|\'([^\'\r\n]{1,80})\'|([^\s"\']+@[^\s"\']+))\s+(.{1,300})',
-    re.I,
-)
-_DECIDE = re.compile(
-    r"(共有承認|共有拒否|approve share|deny share)\s+(s-[a-f0-9]{32})(?:\s+(https://\S+))?",
-    re.I,
-)
-_COMMAND = re.compile(r"^(?:共有依頼|共有承認|共有拒否|request share|approve share|deny share)(?:\s|$)", re.I)
-_URL_IN_TEXT = re.compile(r"https://[^\s<>\"')\]」』]+", re.I)
-_SHARE_DESIRE = re.compile(
-    r"共有|シェア|見たい|見せて|見せてもら|もらえ|ほしい|欲しい|開きたい|読みたい|アクセス|閲覧|送って|渡して|お願い|\bshare\b|\baccess\b",
-    re.I,
-)
-_SHARE_NEGATIVE = re.compile(r"共有しない|共有しないで|見せないで|送らないで|渡さないで", re.I)
-_NATURAL_NAMED_REQUEST = re.compile(
-    r"(?P<owner>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z][A-Za-z .'-]{1,40}|[^\s「」『』、。！？]{2,24}?)"
-    r"(?:さん|氏|様)?(?:が作った|の作成した|の持っている|の)?\s*[「『](?P<label>[^「」『』\r\n]{2,140})[」』].{0,40}?"
-    r"(?:共有|見たい|見せて|もらえ|ほしい|欲しい|送って|お願い)",
-    re.I,
-)
-_NATURAL_APPROVE = re.compile(
-    r"^\s*(?:OK|ＯＫ|おっけー|オッケー|いいよ|良いよ|よいよ|いいですよ|良いですよ|はい|うん|ええ|"
-    r"どうぞ|大丈夫(?:です)?|了解(?:です)?|りょうかい|お願い(?:します)?|よろしく(?:お願いします)?|"
-    r"共有して(?:あげて|ください|いいよ|OK)?|渡して(?:あげて|ください)?|送って(?:あげて|ください)?|"
-    r"許可(?:します)?|承認(?:します)?|yes|sure|okay|go ahead)"
-    r"(?:[！!。、\s✨☺️😊👍🙏📎ー〜~]|(?:共有して|渡して|送って)(?:あげて|ね|ください)?)*(?:https://\S+)?\s*$",
-    re.I,
-)
-_NATURAL_DENY = re.compile(
-    r"^\s*(?:今回は)?(?:見送り(?:で|ます)?|見送って(?:ください)?|ダメ|だめ|やめて(?:おいて)?|"
-    r"共有しないで(?:ください)?|共有しない|拒否(?:します)?|NG|難しい(?:です)?|今はちょっと|no|deny)"
-    r"[！!。、\s🙏💦ー〜~]*$",
-    re.I,
-)
 _HOST = re.compile(r"([a-z0-9-]+?)(-my)?\.sharepoint\.com")
 _SELECT = "id,name,file,webUrl,cTag,parentReference,createdBy"
 FAILURES = (
@@ -87,42 +51,50 @@ FAILURES = (
 
 
 def is_sharing_command(text: str) -> bool:
-    return bool(_COMMAND.match(text.strip()))
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return intent is not None and intent.share_kind != "none"
 
 
 def extract_natural_share_request(text: str, document_hosts: frozenset[str]) -> tuple[str, str, str] | None:
     """Return ('url', url, '') or ('owner', owner_query, label) when *text* naturally asks for file sharing."""
-    stripped = (text or "").strip()
-    if not stripped or _SHARE_NEGATIVE.search(stripped):
+    from .semantic_intent import current_context, source_instruction_is_unquoted
+    context = current_context()
+    if context is not None:
+        intent = context.intent
+        if not source_instruction_is_unquoted(context.message, intent.share_instruction):
+            return None
+        source = text + "\n" + "\n".join(item["content"] for item in context.history)
+        if intent.share_kind == "url":
+            parts = urlsplit(intent.share_url)
+            if (intent.share_url and intent.share_url in source and parts.scheme == "https"
+                    and parts.netloc.lower() in document_hosts):
+                return ("url", intent.share_url, "")
+            raise ValueError("The interpreted document URL is outside the verified source or hosts.")
+        if intent.share_kind == "owner":
+            if (intent.share_owner and intent.share_label
+                    and intent.share_owner in source and intent.share_label in source):
+                return ("owner", intent.share_owner, intent.share_label)
+            raise ValueError("The interpreted document owner or label is not in the verified conversation.")
         return None
-    if match := _REQUEST.fullmatch(stripped):
-        return ("url", match[1], "")
-    if match := _REQUEST_BY_OWNER.fullmatch(stripped):
-        owner_q = match[1] or match[2] or match[3]
-        return ("owner", owner_q, match[4])
-    without_urls = _URL_IN_TEXT.sub(" ", stripped)
-    if _SHARE_DESIRE.search(without_urls):
-        for raw_url in _URL_IN_TEXT.findall(stripped):
-            cleaned = raw_url.rstrip(".,;:")
-            host = urlsplit(cleaned).netloc.lower()
-            if host and (not document_hosts or host in document_hosts):
-                return ("url", cleaned, "")
-    if named := _NATURAL_NAMED_REQUEST.search(stripped):
-        return ("owner", named.group("owner").strip(), named.group("label").strip())
     return None
 
 
 def parse_natural_share_decision(text: str) -> tuple[bool, str] | None:
     """Return (approve, optional_supplied_url) when *text* is a natural owner approval or denial."""
-    stripped = (text or "").strip()
-    if not stripped:
-        return None
-    if _NATURAL_DENY.match(stripped):
-        return (False, "")
-    urls = [u.rstrip(".,;:") for u in _URL_IN_TEXT.findall(stripped)]
-    without_urls = _URL_IN_TEXT.sub("", stripped).strip()
-    if _NATURAL_APPROVE.match(stripped) or (urls and (not without_urls or _NATURAL_APPROVE.match(without_urls))):
-        return (True, urls[0] if urls else "")
+    from .semantic_intent import current_context
+    context = current_context()
+    if context is not None:
+        intent = context.intent
+        from .semantic_intent import source_instruction_is_unquoted
+        if intent.share_decision == "none" or not source_instruction_is_unquoted(
+            context.message, intent.share_instruction,
+        ):
+            return None
+        source = text + "\n" + "\n".join(item["content"] for item in context.history)
+        if intent.share_url and intent.share_url not in source:
+            raise ValueError("The interpreted sharing link is not source-bound.")
+        return intent.share_decision == "approve", intent.share_url
     return None
 
 
@@ -186,8 +158,11 @@ async def handle_op(rows: Rows, body: dict[str, Any]) -> tuple[dict[str, Any], i
 class RemoteSharingRows(RemoteSchedules):
     """Cross-session sharing ledger backed by the canonical Invocations state store."""
 
+    op_type = OP_TYPE
+    op_session = OP_SESSION
+
     async def _call_store(self, op: str, **args: Any) -> dict[str, Any]:
-        response = await self._post(OP_SESSION, {"type": OP_TYPE, "op": op, "args": args}, 60)
+        response = await self._post(self.op_session, {"type": self.op_type, "op": op, "args": args}, 60)
         if response.status_code == 409:
             payload = response.json() if response.content else {}
             if payload.get("error_kind") == "conflict":
@@ -314,6 +289,40 @@ class OwnerSharing:
         return users
 
     @classmethod
+    async def verify_existing_file_view(
+        cls, work_iq: MeetingGraph, url: str, *, requester_id: str,
+        document_hosts: frozenset[str], modified_since: datetime, now: datetime,
+    ) -> None:
+        parts = urlsplit(url)
+        if (len(url) > 2048 or parts.scheme != "https" or parts.netloc.lower() not in document_hosts
+                or not parts.path.strip("/") or parts.fragment or re.search(r'[\s<>\[\]()\\]', url)):
+            raise ValueError("The result link is outside the configured document hosts.")
+        share_id = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+        path = f"/shares/{share_id}"
+        share = await work_iq.work_iq_fetch(f"{path}?$expand=permission")
+        permission = share.get("permission")
+        link = permission.get("link") if isinstance(permission, dict) else None
+        expires = permission.get("expirationDateTime") if isinstance(permission, dict) else None
+        if (not isinstance(link, dict) or link.get("scope") != "users" or link.get("type") != "view"
+                or link.get("webUrl") != url or permission.get("roles") != ["read"]
+                or requester_id.casefold() not in cls._permission_users(permission)
+                or (expires is not None and (not isinstance(expires, str) or moment(expires) <= now))):
+            raise ValueError("The existing view link does not confirm access for the original requester.")
+        item = await work_iq.work_iq_fetch(f"{path}/driveItem")
+        size = item.get("size")
+        modified = item.get("lastModifiedDateTime")
+        if (not item.get("id") or not isinstance(item.get("file"), dict) or not item["file"]
+                or not isinstance(modified, str) or not modified_since <= moment(modified) <= now
+                or type(size) is not int or not 0 < size <= 5_000_000):
+            raise ValueError("The link did not confirm a bounded file updated after the assignment.")
+        blob = await work_iq.work_iq("fetch_blob", {"path": f"{path}/driveItem/content"})
+        encoded = blob.get("base64Content")
+        if (blob.get("statusCode") != 200 or blob.get("sizeBytes") != size
+                or not isinstance(encoded, str) or len(encoded) != ((size + 2) // 3) * 4
+                or len(base64.b64decode(encoded, validate=True)) != size):
+            raise ValueError("Work IQ did not confirm the readable bytes of the exact result file.")
+
+    @classmethod
     def _direct_permission(cls, permission: dict, user: str, roles: set[str]) -> bool:
         perm_roles = {str(r).casefold() for r in (permission.get("roles") or []) if isinstance(r, str)}
         return (
@@ -404,6 +413,7 @@ class OwnerSharing:
         found = await self.rows.get(idx_key)
         if found is None:
             return None
+        pending = []
         for key in (found[0].get("keys") or []):
             if not isinstance(key, str):
                 continue
@@ -417,8 +427,10 @@ class OwnerSharing:
                 and row.get("owner_chat") == chat
                 and now < datetime.fromisoformat(row["expires"])
             ):
-                return key, row
-        return None
+                pending.append((key, row))
+        if len(pending) > 1:
+            raise ValueError("Multiple pending shares require the owner to identify the document.")
+        return pending[0] if pending else None
 
     async def latest_pending_key_for_owner(self, owner: str, chat: str, now: datetime) -> str | None:
         hit = await self.latest_pending_for_owner(owner, chat, now)
@@ -426,30 +438,9 @@ class OwnerSharing:
 
     async def _is_replying_to_share_notice(self, chat: str, notice_id: str, raw_text: str) -> bool:
         """Ensure generic 'いいよ'/'OK' in the owner's DM applies to the share prompt, not a newer unrelated topic."""
-        if re.search(r"共有|見送り|見送っ", raw_text) or _URL_IN_TEXT.search(raw_text):
-            return True
-        try:
-            resp = await self.client.get(
-                f"{GRAPH_BASE}/chats/{_id_segment(chat)}/messages",
-                headers=self.headers,
-                params={"$top": 6},
-            )
-            if resp.status_code != 200:
-                return True
-            messages = resp.json().get("value") or []
-            agent_msgs = [
-                m for m in messages
-                if str(((m.get("from") or {}).get("user") or {}).get("id") or "").casefold() == self.agent.casefold()
-            ]
-            if not agent_msgs:
-                return True
-            latest_agent = agent_msgs[0]
-            if notice_id and str(latest_agent.get("id") or "") == notice_id:
-                return True
-            latest_body = str((latest_agent.get("body") or {}).get("content") or "")
-            return "の共有をお願いされ" in latest_body or "共有してもいいですか" in latest_body
-        except httpx.HTTPError:
-            return True
+        from .semantic_intent import current_intent
+        intent = current_intent()
+        return intent is not None and intent.share_decision != "none"
 
     async def _notify_owner_and_persist(self, key: str, row: dict, owner: str, notice: str, *, link: str = "") -> str:
         try:
@@ -591,6 +582,12 @@ class OwnerSharing:
         if (row["state"] != "pending" or row["owner"].casefold() != requester.id.casefold()
                 or row["owner_chat"] != chat or now >= datetime.fromisoformat(row["expires"])):
             raise ValueError("The approval is not pending in this owner's chat.")
+        from .semantic_intent import authorize_write, current_context
+        if current_context() is not None and not await authorize_write("owner_share_decision", {
+            "approve": approve, "document": row.get("requested_label") or row.get("item"),
+            "recipient": row["requester"], "url": supplied_url,
+        }):
+            return "この資料への判断か確認できなかったため、まだ共有していません。対象を教えてください。"
         target = row["requester_chat"]
         await self._private_chat(target, row["requester"])
         if not approve:
@@ -632,16 +629,10 @@ class OwnerSharing:
 
     async def handle(self, text: str, requester: Requester, chat: str, now: datetime | None = None) -> str:
         now = now or datetime.now(timezone.utc)
+        from .semantic_intent import current_intent
+        if current_intent() is None:
+            return "この依頼の意図を確認できませんでした。まだ共有していません。"
         stripped = text.strip()
-        if match := _DECIDE.fullmatch(stripped):
-            return await self.decide(
-                match[2].lower(),
-                match[1].casefold() in {"共有承認", "approve share"},
-                requester,
-                chat,
-                now,
-                supplied_url=match[3] or "",
-            )
         if natural_dec := parse_natural_share_decision(stripped):
             approve, supplied_url = natural_dec
             latest_key = await self.latest_pending_key_for_owner(requester.id, chat, now)
@@ -701,7 +692,7 @@ async def try_natural_owner_decision(
             return await service.decide(latest_key, approve, requester, chat, now, supplied_url=supplied_url)
     except FAILURES as error:
         logger.warning("Natural owner sharing decision failed: %s", type(error).__name__)
-        return "共有承認の処理を完了できませんでした。もう一度お試しください🙏"
+        return "共有承認の処理結果を確認できませんでした。重複を避けるため、自動で再送しません。"
     finally:
         await rows.close()
 

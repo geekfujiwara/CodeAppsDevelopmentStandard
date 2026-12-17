@@ -1,21 +1,29 @@
 """Meeting operations using the hired agent's delegated credentials."""
 from __future__ import annotations
 
+import asyncio
 import html
 import json
+import logging
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Awaitable, Callable
 from urllib.parse import quote
 
 import httpx2
 from mcp.shared.exceptions import MCPError
 
 from .calendar_availability import graph_utc
+from . import semantic_intent
 from .calendar_writes import CalendarWriteBlocked, same_graph_time, work_iq_payload
+from .outbound_formatting import teams_text_body
 from .reactions import GRAPH_BASE
 from .teams_notice import AgentChatError, Requester
 
 INTERVAL = timedelta(minutes=5)
+logger = logging.getLogger(__name__)
+TRANSIENT_READ_ERRORS = {"workiq-transport", "workiq-http-429", "workiq-http-502",
+                         "workiq-http-503", "workiq-http-504"}
 
 
 def moment(value: str) -> datetime:
@@ -50,16 +58,24 @@ class MeetingGraph:
         return result["data"]
 
     async def work_iq_fetch(self, path: str) -> dict:
-        result = await self.work_iq("fetch", {"entityUrls": [path]})
-        rows = result.get("results")
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ returned no exact read result.")
-        status = rows[0].get("statusCode")
-        if type(status) is int and status >= 400:
-            raise CalendarWriteBlocked(f"workiq-http-{status}", "Work IQ rejected the exact read.")
-        if status != 200 or not isinstance(rows[0].get("data"), dict):
-            raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ did not confirm the exact read.")
-        return rows[0]["data"]
+        for attempt in range(3):
+            try:
+                result = await self.work_iq("fetch", {"entityUrls": [path]})
+                rows = result.get("results")
+                if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                    raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ returned no exact read result.")
+                status = rows[0].get("statusCode")
+                if type(status) is int and status >= 400:
+                    raise CalendarWriteBlocked(f"workiq-http-{status}", "Work IQ rejected the exact read.")
+                if status != 200 or not isinstance(rows[0].get("data"), dict):
+                    raise CalendarWriteBlocked("workiq-invalid-result", "Work IQ did not confirm the exact read.")
+                return rows[0]["data"]
+            except CalendarWriteBlocked as error:
+                if error.code not in TRANSIENT_READ_ERRORS or attempt == 2:
+                    raise
+                logger.warning("Work IQ read temporarily failed: outcome=%s attempt=%s", error.code, attempt + 1)
+                await asyncio.sleep(attempt + 1)
+        raise RuntimeError("Work IQ read retry loop ended unexpectedly.")
 
     async def verify_chat(self, chat: str, participant: str) -> list[dict]:
         identity = await self.work_iq_fetch("/me?$select=id")
@@ -132,7 +148,10 @@ class MeetingGraph:
             raise ValueError("Graph did not confirm the requested Teams write.")
         return data
 
-    async def ask(self, row: dict, text: str) -> tuple[str, str, datetime]:
+    async def ask(
+        self, row: dict, text: str, *, before_post: Callable[[str], Awaitable[None]] | None = None,
+        link: tuple[str, str] | None = None,
+    ) -> tuple[str, str, datetime]:
         if self.teams_write_token is not None:
             response = await self.client.get(
                 f"{GRAPH_BASE}/me", params={"$select": "id"},
@@ -153,17 +172,27 @@ class MeetingGraph:
         if not isinstance(chat_id, str) or chat_id in {"", ".", ".."}:
             raise ValueError("Teams did not confirm the chat ID.")
         await self.verify_chat(chat_id, row["participant"])
+        if before_post is not None:
+            await before_post(chat_id)
+        message_id, sent_at = (await self.post_chat_message(chat_id, text) if link is None
+                               else await self.post_chat_message(chat_id, text, link=link))
+        return chat_id, message_id, sent_at
+
+    async def post_chat_message(self, chat_id: str, text: str, *, link: tuple[str, str] | None = None) -> tuple[str, datetime]:
         message = await self.create_teams_entity(f"/chats/{quote(chat_id, safe='')}/messages", {
-            "body": {"contentType": "text", "content": text},
+            "body": teams_text_body(text, link=link),
         })
         sender = ((message.get("from") or {}).get("user") or {}).get("id")
         if (not isinstance(message.get("id"), str) or not message["id"] or sender != self.agent
                 or not isinstance(message.get("createdDateTime"), str)):
             raise ValueError("Teams did not confirm the message ID and sent time.")
-        return chat_id, message["id"], moment(message["createdDateTime"])
+        return message["id"], moment(message["createdDateTime"])
 
     async def replies(self, row: dict) -> set[int | None]:
         """Find replies after the verified probe; any unrecognized reply blocks auto-booking."""
+        context = semantic_intent.current_context()
+        if context is None or not callable(getattr(context, "interpret", None)):
+            raise RuntimeError("Meeting reply interpretation requires the shared SDK context.")
         path = f"/me/chats/{quote(row['target_chat'], safe='')}/messages"
         data = await self.work_iq_fetch(f"{path}?$orderby=createdDateTime%20desc&$top=10")
         entries = data.get("value")
@@ -174,6 +203,7 @@ class MeetingGraph:
         found = False
         seen: set[str] = set()
         replies: set[int | None] = set()
+        verified: list[str] = []
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
                 raise ValueError("Work IQ returned a message without its ID.")
@@ -195,16 +225,18 @@ class MeetingGraph:
             body = entry.get("body")
             content = body.get("content") if isinstance(body, dict) else None
             plain = html.unescape(re.sub(r"<[^>]*>", "", content)).strip() if isinstance(content, str) else ""
-            match = re.fullmatch(rf"{row['id']} ([1-3])", plain, re.IGNORECASE)
-            if (identity == row["participant"] and match and not entry.get("deletedDateTime")
+            if (identity == row["participant"] and plain and not entry.get("deletedDateTime")
                     and not entry.get("lastEditedDateTime") and created <= moment(row["next_run"])):
-                replies.add(int(match[1]))
+                verified.append(plain)
             else:
                 replies.add(None)
         # A capped page cannot prove that all messages tied with the probe were seen.
         if not found or ((data.get("@odata.nextLink") or len(entries) == 10)
                          and (previous is None or previous >= sent)):
             raise ValueError("Work IQ could not verify Teams message coverage.")
+        for plain in verified:
+            choice = await semantic_intent.interpret_meeting_reply(plain, row)
+            replies.add(choice if type(choice) is int and 1 <= choice <= len(row["slots"]) else None)
         return replies
 
     async def share_material(self, item: str, participants: set[str]) -> str:

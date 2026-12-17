@@ -1,7 +1,7 @@
 """Foundry hosted Evaluation Agent entry point.
 
 This agent is not published to Teams and has no agentic user. It exposes the same Microsoft Agents
-SDK hosted-agent harness as Mol, but its only supported operation is a schedule Invocations tick.
+SDK hosted-agent harness as the teammate, but its only supported operation is a schedule Invocations tick.
 """
 
 from __future__ import annotations

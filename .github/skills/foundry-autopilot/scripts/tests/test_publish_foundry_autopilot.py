@@ -45,6 +45,16 @@ class VersionBodyTests(unittest.TestCase):
 
         self.assertEqual(env_vars["IMAGE_MODEL_DEPLOYMENT"], "gpt-image-2")
 
+    def test_verified_build_digest_can_pin_the_version(self):
+        digest = "sha256:" + "a" * 64
+        with patch.dict(publish.os.environ, {**BASE_ENV, "AGENT_IMAGE_TAG": "unique",
+                                             "AGENT_IMAGE_DIGEST": digest}, clear=True):
+            self.assertEqual(publish.build_version_body()["definition"]["image"],
+                             f"example.azurecr.io/teammate@{digest}")
+            publish.os.environ["AGENT_IMAGE_DIGEST"] = "sha256:incomplete"
+            with self.assertRaises(publish.PreflightError):
+                publish.build_version_body()
+
     def test_owner_uses_non_reserved_hosted_agent_environment_name(self) -> None:
         env_vars = self.env_vars({
             "AGENT_OWNER_ID": "sample-owner",

@@ -43,17 +43,12 @@ PersonaGenerator = Callable[["Snapshot"], Awaitable["PersonaImage"]]
 _GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _CHAT = re.compile(r"19:[a-z0-9_.:@-]{1,240}", re.I)
 _UPN = re.compile(r"[^@\s/?#\\]+@([a-z0-9.-]+)", re.I)
-_CREATION = re.compile(r"(?:作成|生成|出力|可視化|視覚化)して|作って|描いて|画像にして|図にして|"
-                       r"\b(?:create|draw|generate|make|render|visuali[sz]e)\b", re.I)
-_GRAPH = re.compile(r"ナレッジグラフ|knowledge graph", re.I)
-_TEAM = re.compile(r"チーム|team\b", re.I)
-_PERSONA = re.compile(r"インフォグラフィック|persona sketch|infographic|働き方|仕事の全体像", re.I)
-_SELF = re.compile(r"あなた|自分自身|\bautopilot\b|persona sketch|\byour(?:self| work| role| day)\b", re.I)
-_DAILY_WORK = r"(?:普段の仕事|日々の仕事|いつもの仕事|毎日の仕事|どんな仕事を(?:している|してる|してきた)か|働き方)"
-_SINGLE_IMAGE = r"(?:を|って)?\s*(?:[1１一]\s*枚(?:の)?\s*)?(?:画像|イラスト|絵|図)(?:にして|を(?:作って|作成して|生成して|描いて))"
-_WORK_IMAGE = re.compile(_DAILY_WORK + r"[^。.!?\n]{0,24}" + _SINGLE_IMAGE)
-_ENGLISH_DAILY_WORK = re.compile(r"\byour (?:day[- ]to[- ]day|daily|everyday|usual) work\b", re.I)
-_ENGLISH_IMAGE = re.compile(r"\b(?:image|picture|illustration)\b", re.I)
+_VISUALIZATION_META = re.compile(
+    r"(?:ナレッジグラフ|インフォグラフィック|見えている世界|普段の仕事)"
+    r"[^。\n]{0,60}(?:作成|作って|描いて|画像に|見せて|教えて)"
+    r"|\b(?:create|make|show|illustrate)\b.{0,60}\b(?:knowledge graph|your world|your day-to-day work)\b",
+    re.I,
+)
 _TOPICS = {
     "開発・設計": r"開発|実装|設計|デプロイ|\b(?:deploy|code|api)\b",
     "試験・改善": r"テスト|検証|改善|障害|フィードバック|\b(?:test|review|feedback)\b",
@@ -69,64 +64,34 @@ _PRACTICES = {
 
 
 def requested_modes(text: str) -> tuple[Mode, ...]:
-    world = is_world_request(text)
-    if world:
-        return ("graph",) if re.search(r"動的|インタラクティブ|HTML|\binteractive\b", text, re.I) else ("persona",)
-    english_work_image = bool(_ENGLISH_DAILY_WORK.search(text) and _ENGLISH_IMAGE.search(text))
-    graph_request = bool(_GRAPH.search(text) and _CREATION.search(text))
-    team_graph = bool(graph_request and (_TEAM.search(text) or is_concise_team_graph_request(text)))
-    named = _agent_name_pattern()
-    if not (team_graph or english_work_image or _SELF.search(text) or re.search(named, text, re.I)):
+    from .semantic_intent import current_context
+    context = current_context()
+    if context is None or context.intent is None or text != context.message:
         return ()
-    modes: list[Mode] = []
-    if _WORK_IMAGE.search(text) or (_CREATION.search(text) and (_PERSONA.search(text) or english_work_image)):
-        modes.append("persona")
-    if team_graph:
-        modes.append("team-graph")
-    elif _GRAPH.search(text) and _CREATION.search(text):
-        modes.append("graph")
-    return tuple(modes)
-
-
-def _agent_name_pattern() -> str:
-    configured = [os.getenv("TEAMMATE_DISPLAY_NAME"), os.getenv("AGENT_DISPLAY_NAME"), os.getenv("AGENT_NAME")]
-    names = [re.escape(value.strip()) for value in configured if value and value.strip()]
-    return "(?:" + "|".join(names) + ")" if names else r"(?!)"
-
-
-def _world_subject() -> str:
-    return rf"(?:あなた(?:自身)?|自分自身|{_agent_name_pattern()})(?:の|が)(?:見えている|見ている|見える|見てる)世界"
+    return tuple(context.intent.visualization_modes)
 
 
 def is_world_request(text: str) -> bool:
-    subject = _world_subject()
-    return bool(re.search(subject + r"[^。！!？?\n]{0,40}(?:教えて|見せて|描いて|作って|作成して|画像にして|可視化して)", text)
-                or re.search(r"\b(?:show|illustrate|visuali[sz]e)\b.{0,30}\byour world\b", text, re.I))
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return bool(intent is not None and intent.visualization_only and intent.visualization_modes)
 
 
 def is_concise_world_request(text: str) -> bool:
-    return bool(re.fullmatch(
-        _world_subject() + r"(?:を|について)?(?:画像で|一枚の画像で|動的な形式で|HTMLで|インタラクティブに)?"
-        r"(?:教えて|見せて|描いて|作って|作成して|画像にして|可視化して)(?:ください|ほしい|くれる)?[。！？!? \s]*",
-        text.strip(), re.I,
-    ))
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return bool(intent is not None and intent.visualization_only and intent.visualization_modes)
 
 
 def is_concise_persona_request(text: str) -> bool:
-    if is_concise_world_request(text):
-        return not re.search(r"動的|インタラクティブ|HTML|\binteractive\b", text, re.I)
-    return bool(re.fullmatch(
-        rf"(?:{_agent_name_pattern()}|あなた自身|あなた|自分自身)の\s*{_DAILY_WORK}{_SINGLE_IMAGE}"
-        r"(?:ほしい|欲しい|ください|もらえる(?:かな)?|くれる)?[\s。！!？?]*",
-        text.strip(), re.I,
-    ))
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return bool(intent is not None and intent.visualization_only and intent.visualization_modes == ["persona"])
 
 def is_concise_team_graph_request(text: str) -> bool:
-    return bool(re.fullmatch(
-        r"(?:(?:私(?:たち)?の|自分の|うちの|この)?チームの)?ナレッジグラフを"
-        r"(?:作成して|作って|描いて|可視化して)(?:ください|ほしい|欲しい|くれる)?[\s。！!？?]*",
-        text.strip(),
-    ))
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return bool(intent is not None and intent.visualization_only and intent.visualization_modes == ["team-graph"])
 
 
 def _ignore_stage(_text: str) -> None:
@@ -283,7 +248,7 @@ def observations(
             continue
         seen.add(message)
         text = _body_text(_obj(record.get("body")))
-        if requested_modes(text) or "Work IQ：Teams" in text:
+        if _VISUALIZATION_META.search(text) or "Work IQ：Teams" in text:
             continue
         topics = tuple(name for name, pattern in _TOPICS.items() if re.search(pattern, text, re.I))
         practices = tuple(name for name, pattern in _PRACTICES.items() if re.search(pattern, text, re.I))

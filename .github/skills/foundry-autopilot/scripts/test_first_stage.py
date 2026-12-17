@@ -416,7 +416,7 @@ class Acceptance:
             params={"$filter": expression, "$top": 100},
         )
 
-    def connect(self, *, require_skills: bool = True) -> None:
+    def connect(self, *, require_skills: bool = True, existing_only: bool = False) -> None:
         me = self.request(self.graph, "GET", f"{GRAPH}/me")
         require(me["id"] == self.env["AGENT_OWNER_ID"], "The signed-in test account is not the selected owner.")
         agent = self.request(self.directory, "GET", f"https://graph.microsoft.com/beta/users/{self.agent}")
@@ -444,6 +444,7 @@ class Acceptance:
         if existing:
             self.chat = existing[0]["id"]
             return
+        require(not existing_only, "No existing owner/agent one-on-one chat was found. No chat was created.")
         members = [{"@odata.type": "#microsoft.graph.aadUserConversationMember", "roles": ["owner"],
                     "user@odata.bind": f"{GRAPH}/users('{identifier}')"} for identifier in (me["id"], self.agent)]
         self.chat = self.request(self.graph, "POST", f"{GRAPH}/chats",

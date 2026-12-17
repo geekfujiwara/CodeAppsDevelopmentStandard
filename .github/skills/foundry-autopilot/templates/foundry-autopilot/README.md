@@ -70,7 +70,7 @@ python <skill>/scripts/provision_schedule_trigger.py --execute --env .env
 ./deploy.ps1 -ContainerOnly -ConfirmExistingTemplate
 ```
 
-`deploy.ps1`はMolと同じcontainer tagから、Teams非公開の別Hosted Evaluation AgentもInvocations endpointへ発行します。
+`deploy.ps1` はチームメイトと同じ container tag から、Teams 非公開の別 Hosted Evaluation Agent も Invocations endpoint へ発行します。
 評価jobはCode AppがDataverseへ作り、標準schedule tickが処理します。Power Platform custom connectorは作りません。
 
 `AZURE_LOCATION` は未指定なら `japaneast`。ポリシーで public が禁止されている場合や
@@ -83,9 +83,11 @@ RBAC 割当権限が不足する場合は停止し、設定の緩和や別 hosti
 > `UserError: version already exists` で落ちます。また `accessBoundaries` を変更した場合は、
 > 再承認したうえで**インスタンスを作り直さないと**古い境界のまま動きます。
 >
-> **コードだけ直したときは `--container-only --recycle-sessions`。** イメージのタグはビルドごとに
-> 一意にし（`AGENT_IMAGE_TAG`）、既存チャットのセッションを作り直さないと古いコードのまま動きます
-> （セッションは作成時の version に固定されるため。troubleshooting.md #83）。
+> **機能改善は実 Teams で再現 → 修正 → デプロイ → 再検証。** 検証済み Agent template のコードだけを
+> 更新する場合は、ビルドごとに一意なタグと digest を照合し、`--container-only --confirm-existing-template` で配備します。
+> 既存セッションは通常維持します。`scripts/verify_feature_improvement_live.py` で既存の投稿と実行版を
+> 読み合わせ、依頼結果を別に検証するまで完了にしません。手順はインストール済みの
+> foundry-autopilot スキルの `references/feature-improvement.md` を参照してください。
 
 ## 設定（環境変数）
 

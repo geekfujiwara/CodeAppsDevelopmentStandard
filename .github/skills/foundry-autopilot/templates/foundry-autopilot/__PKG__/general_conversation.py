@@ -20,23 +20,6 @@ _PRIVATE_IDENTIFIER = re.compile(
     r"(?:\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|https?://\S+\.(?:sharepoint\.com|dynamics\.com|microsoft\.com/l/))",
     re.I,
 )
-_WEATHER_QUERY = re.compile(r"天気|気温|降水|雨降|傘いる|予報|weather|forecast", re.I)
-# Common location indicators (prefecture/city/ward/station suffixes or major Japanese/English place tokens).
-_LOCATION_HINT = re.compile(
-    r"(?:都|道|府|県|市|区|町|村|駅|周辺|地方|エリア"
-    r"|東京|横浜|川崎|名古屋|大阪|京都|神戸|札幌|仙台|さいたま|千葉|広島|福岡|那覇|沖縄|北海道"
-    r"|品川|新宿|渋谷|池袋|東京駅|丸の内|大手町|六本木|銀座|秋葉原|上野|大崎|五反田|目黒|恵比寿|新橋|浜松町|田町|横浜駅|梅田|難波|博多|栄"
-    r"|\b(?:in|at|for)\s+[A-Z][a-z]{2,})",
-)
-_PURE_GREETING_OR_OK = re.compile(
-    r"^\s*(?:おはよう(?:ございます)?|こんにちは|こんばんは|お疲れ(?:さま|様)(?:です)?|"
-    r"ありがとう(?:ございます)?|助かる|助かりました|サンキュー|"
-    r"OK|ＯＫ|いいよ|良いよ|はい|うん|了解(?:です)?|お願い(?:します)?|よろしく(?:お願いします)?)"
-    r"[!！。、\s☺️😊✨👍🙏☀️🌙]*$",
-    re.I,
-)
-
-
 def _history_path(conversation_id: str, caller_id: str, home: Path | None = None) -> Path | None:
     conv = (conversation_id or "").strip()
     caller = (caller_id or "").strip().casefold()
@@ -136,19 +119,6 @@ def latest_general_assistant_reply(
     return ""
 
 
-def should_skip_acknowledgement(message: str, prev_assistant: str = "") -> bool:
-    """Return True when sending a 'Checking...' preface would be redundant or misleading."""
-    stripped = (message or "").strip()
-    if not stripped or _PURE_GREETING_OR_OK.match(stripped):
-        return True
-    # Weather question without any location in the user's message:
-    # the agent will immediately ask 'Which area?' rather than searching a weather site first.
-    if _WEATHER_QUERY.search(stripped) and not _LOCATION_HINT.search(stripped):
-        return True
-    _ = prev_assistant
-    return False
-
-
 def can_use_public_web_search(
     message: str,
     *,
@@ -175,6 +145,7 @@ async def run_general_conversation(
     zone_name: str,
     current_time: str,
     public_web_available: bool = True,
+    scoped_workflows_available: bool = False,
     conversation_id: str = "",
     caller_id: str = "",
     home: Path | None = None,
@@ -196,8 +167,10 @@ async def run_general_conversation(
            "- このターンは公開Web検索を利用できません。最新情報を調べたふりをしないでください。\n")
         + "- 天気などを聞かれて場所（市区町村や駅名）がまだ分からないときは、調べたふりをせず"
         "「おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！」のように短く自然に聞き返してください。\n"
-        "- この会話モードでは社内の非公開データ（予定表・社内メール・Dataverse・社内ファイル）や他メンバーへの送信ツールにはアクセスできません。"
-        "それらが必要な依頼のときだけ、硬いエラー用語を使わずに優しく説明し、実行したふりはしないでください。"
+        "- この会話モードでは社内の非公開データ（予定表・社内メール・Dataverse・社内ファイル）へ一般アクセスできません。"
+        + ("本人と宛先を照合する専用ツールがあれば、その用途の範囲に限って利用できます。\n"
+           if scoped_workflows_available else "他メンバーへの送信ツールも利用できません。\n")
+        + "必要な操作を実行できない場合だけ、硬いエラー用語を使わず説明し、実行したふりはしないでください。"
         "社内資料の共有を希望された場合は、リンクを貼るか「〇〇さんの『資料名』を共有してほしい」と送ってもらえれば持ち主に確認できると案内してください☺️\n"
         f"（背景メモ: {reason}）"
     )

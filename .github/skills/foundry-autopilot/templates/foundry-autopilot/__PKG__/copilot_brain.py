@@ -2,8 +2,8 @@
 
 The Copilot SDK runs the full agentic loop (planning, tool iteration, context compaction) and
 reaches the tenant's own Foundry model deployment through its BYOK Azure provider, so no extra
-model quota is needed. Agent 365 MCP servers are handed over as remote HTTP servers carrying the
-agent user's delegated bearer token. Requester identity and data-sharing boundaries are checked separately.
+model quota is needed. Agent 365 MCP servers use tokens checked against the hired agent user;
+headless infrastructure operations use the configured managed identity.
 
 Skills are loaded from directories shipped with the container. Host discovery is never enabled:
 an agent must not inherit whatever SKILL.md happens to sit on the machine it runs on.
@@ -43,6 +43,11 @@ _WORK_IQ_TOOLS = {
     "get_schema", "list_agents", "retrieve", "search_paths", "update_entity",
     "get_calendar_availability", "create_calendar_event", "cancel_calendar_event",
     "send_approved_email", "read_exact_sent_email", "search_company_people",
+    "assign_entrusted_colleague_work", "advance_entrusted_colleague_work",
+}
+_LEGACY_INTENT_TOOLS = {
+    "create_custom_skill", "get_calendar_availability", "meeting_followup",
+    "prepare_internal_meeting", "restore_recent_entrusted_task",
 }
 
 ProgressSink = Callable[[str], Awaitable[None]]
@@ -116,11 +121,15 @@ class HarnessToolGate:
         self._trace_context: trace_context.Context | None = None
         self._pending: dict[str, tuple[str, str]] = {}
         self._seen: set[str] = set()
+        self._unverified: set[tuple[str, str]] = set()
         self.tools = [replace(tool, handler=self._guard(tool), skip_permission=False) for tool in tools]
 
     def begin(self) -> None:
+        from .semantic_intent import current_context
+        self._semantic_context = current_context()
         self._pending.clear()
         self._seen.clear()
+        self._unverified.clear()
         self.active = True
         self._trace_context = trace_context.get_current()
 
@@ -162,18 +171,76 @@ class HarnessToolGate:
                         "Do not switch to a direct API or repeat a write whose outcome is unknown."
                     ),
                 )
+            if approved in self._unverified:
+                logger.warning("Copilot tool repeat blocked after unverified outcome: %s", tool.name)
+                return ToolResult(
+                    result_type="failure", error="previous-outcome-unverified",
+                    text_result_for_llm="Do not repeat this operation until its previous outcome is verified.",
+                )
             token = trace_context.attach(self._trace_context)
             try:
                 logger.info("Copilot Harness tool authorized: %s call=%s",
                             tool.name, hashlib.sha256(call_id.encode("utf-8")).hexdigest())
-                result = handler(invocation)
-                if isawaitable(result):
-                    result = await result
-                return result
+                from .semantic_intent import intent_scope, operation_context
+                with intent_scope(self._semantic_context):
+                    try:
+                        context = (await operation_context() if tool.name in _LEGACY_INTENT_TOOLS
+                                   else self._semantic_context)
+                        with intent_scope(context):
+                            result = handler(invocation)
+                            return await result if isawaitable(result) else result
+                    except Exception as error:
+                        self._unverified.add(approved)
+                        logger.error("Copilot tool failed: tool=%s error_class=%s",
+                                     tool.name, type(error).__name__)
+                        return ToolResult(
+                            result_type="failure", error=f"tool-execution-{type(error).__name__}",
+                            text_result_for_llm=(
+                                f"{tool.name} failed with {type(error).__name__}. "
+                                "The operation's outcome is unverified, not an empty or successful result. "
+                                "Keep the original goal and completed steps. Use authorized read-only evidence "
+                                "to reconcile any possible side effects before retrying. Do not repeat an "
+                                "unverified write, bypass a denial, change identity, or replace a failed Work IQ "
+                                "operation with Graph. Continue independent authorized work, and persist blocked "
+                                "task progress using the task tools when available."
+                            ),
+                        )
             finally:
                 trace_context.detach(token)
 
         return execute
+
+
+def bound_operation_tool(name: str, operation: Callable[[], Awaitable[Any]], description: str) -> Tool:
+    """Expose a turn-bound operation without choosing or running it on the host."""
+    from copilot import define_tool
+    from pydantic import BaseModel, ConfigDict
+
+    class NoArguments(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+    invoked = False
+
+    async def execute(_args, _invocation):
+        nonlocal invoked
+        if invoked:
+            return ToolResult(
+                result_type="failure", error="already-attempted",
+                text_result_for_llm=(
+                    "This exact operation was already attempted this turn. Do not repeat it; "
+                    "inspect its recorded result and continue other authorized work."
+                ),
+            )
+        invoked = True
+        result = await operation()
+        if result is None:
+            return ToolResult(
+                result_type="failure", error="not-applicable",
+                text_result_for_llm="This operation did not apply to the current context. No completion is verified.",
+            )
+        return result if isinstance(result, (str, ToolResult)) else json.dumps(result, ensure_ascii=False)
+
+    return define_tool(name, handler=execute, params_type=NoArguments, description=description)
 
 
 def _classify_session_error(detail: Any) -> str:
@@ -421,12 +488,16 @@ class CopilotBrain:
         tool_revision: str = "",
         coordinated_meeting: bool = False,
         isolated: bool = False,
+        fresh_session: bool = False,
         isolated_model: str = "",
         isolated_provider: str = "",
     ) -> str:
         if (isolated_model or isolated_provider) and not isolated:
             raise ValueError("Model overrides require an isolated session")
+        ephemeral = isolated or fresh_session
         async with self._lock:
+            from .semantic_intent import current_context
+            self._semantic_context = current_context()
             self._fence = UntrustedContent()
             self._channel = channel
             self._calendar_work_iq_verified = False
@@ -441,13 +512,14 @@ class CopilotBrain:
                 tools=tools,
                 tool_revision=tool_revision,
                 isolated=isolated,
+                fresh_session=fresh_session,
                 isolated_model=isolated_model,
                 isolated_provider=isolated_provider,
             )
             self.last_tool_calls = []
             self.last_tool_success = []
             self.last_tool_events = []
-            self.last_session_id = session.session_id if isolated else _session_id(conversation_id)
+            self.last_session_id = session.session_id
             self.last_usage = {}
             prompt = self._fence.frame(message)
             # Text from outside (a mail body) goes after the request, inside this turn's fence.
@@ -468,22 +540,22 @@ class CopilotBrain:
                 return answer
             except asyncio.TimeoutError:
                 logger.warning("Copilot SDK turn timed out; dropping the session")
-                if not isolated:
+                if not ephemeral:
                     await self._drop(conversation_id)
                 raise
             except BrainError as exc:
-                if not isolated:
+                if not ephemeral:
                     await self._drop(conversation_id)
                 if exc.kind == "content_filter":
                     return CONTENT_FILTER_REPLY
                 raise
             except Exception:
-                if not isolated:
+                if not ephemeral:
                     await self._drop(conversation_id)
                 raise
             finally:
                 gate.end()
-                if isolated:
+                if ephemeral:
                     self._tool_gates.pop(session.session_id, None)
                     try:
                         if not completed:
@@ -505,6 +577,7 @@ class CopilotBrain:
         tools: Sequence[Any] = (),
         tool_revision: str = "",
         isolated: bool = False,
+        fresh_session: bool = False,
         isolated_model: str = "",
         isolated_provider: str = "",
     ):
@@ -515,12 +588,13 @@ class CopilotBrain:
 
         # Tools built per turn (they capture the conversation) come first; tools handed to the
         # constructor are the ones that need no turn context.
-        custom_tools = list(tools) if isolated else [*tools, *self._custom_tools]
+        ephemeral = isolated or fresh_session
+        custom_tools = list(tools) if ephemeral else [*tools, *self._custom_tools]
         available = build_tool_filters(
             [getattr(tool, "name", "") for tool in custom_tools]
         )
 
-        session_id = uuid.uuid4().hex if isolated else _session_id(conversation_id)
+        session_id = uuid.uuid4().hex if ephemeral else _session_id(conversation_id)
         gate = HarnessToolGate(session_id, custom_tools)
 
         async def pre_tool(data, invocation):
@@ -549,6 +623,8 @@ class CopilotBrain:
                 "on_post_tool_use_failure": self._post_tool_use_failure,
             },
             streaming=False,
+            enable_config_discovery=False,
+            skip_custom_instructions=True,
         )
         if custom_tools:
             options["tools"] = gate.tools
@@ -562,18 +638,16 @@ class CopilotBrain:
             options.update(
                 available_tools=[f"custom:{tool.name}" for tool in custom_tools] + (["mcp:*"] if mcp_servers else []),
                 mcp_servers=mcp_servers,
-                enable_config_discovery=False,
                 enable_skills=False,
-                enable_session_store=False,
-                skip_custom_instructions=True,
-                infinite_sessions={"enabled": False},
             )
+        elif self._skill_directories:
+            options["enable_skills"] = True
+            options["skill_directories"] = self._skill_directories
+        if ephemeral:
+            options.update(enable_session_store=False, infinite_sessions={"enabled": False})
             session = await self._client.create_session(session_id=session_id, **options)
             self._tool_gates[session_id] = gate
             return session
-        if self._skill_directories:
-            options["enable_skills"] = True
-            options["skill_directories"] = self._skill_directories
 
         fingerprint = _fingerprint(
             bearer_token,
@@ -634,7 +708,12 @@ class CopilotBrain:
             name.removeprefix("mcp_").removeprefix("mcp_").startswith(
                 ("calendartools_", "mailtools_", "teamsserver_", "graph_")
             )
-            or name in {"post_requester_notice", "share_stored_file"}
+            or name.removeprefix("custom:") in {
+                "post_requester_notice", "share_stored_file", "send_colleague_teams_message",
+            }
+            or (name.removeprefix("mcp_").startswith("workiq_") and name.endswith("create_entity")
+                and isinstance(data.get("toolArgs"), dict)
+                and str(data["toolArgs"].get("parentUrl", "")).casefold().startswith("/chats"))
         ):
             return {
                 "permissionDecision": "deny",
@@ -686,16 +765,39 @@ class CopilotBrain:
                     "Skill execution evidence: %s skill=%s",
                     marker, matches[0] if len(matches) == 1 else "unresolved",
                 )
-        if (tool_name.casefold() == "get_calendar_availability"
+        if (name.removeprefix("custom:") == "get_calendar_availability"
                 and self._calendar_work_iq_verified):
             logger.info("Duplicate calendar lookup denied because Work IQ already verified the read.")
             return {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": "Work IQ Ask already completed this calendar availability read.",
             }
-        reason = guard_work_iq_write(
-            tool_name, data.get("toolArgs"), message=self._user_message, channel=self._channel
-        ) or guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
+        from .semantic_intent import authorize_write, intent_scope, operation_context
+        from .untrusted_content import requires_write_authorization
+
+        with intent_scope(getattr(self, "_semantic_context", None)):
+            authorized = None
+            try:
+                if "teamsserver_" in name:
+                    semantic = await operation_context()
+                    if semantic and semantic.intent and semantic.intent.meeting:
+                        return {
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": "Use the verified proposal or scoped Teams tool for this request.",
+                        }
+                if (getattr(self, "_semantic_context", None) is not None
+                        and requires_write_authorization(tool_name, data.get("toolArgs"))):
+                    authorized = await authorize_write(tool_name, data.get("toolArgs") or {})
+            except (BrainError, OSError, RuntimeError, ValueError) as error:
+                logger.warning("Copilot authorization unavailable: tool=%s error_class=%s", tool_name, type(error).__name__)
+                return {
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "Authorization could not be verified. No operation was executed.",
+                }
+            reason = guard_work_iq_write(
+                tool_name, data.get("toolArgs"), message=self._user_message, channel=self._channel,
+                semantic_authorized=authorized,
+            ) or guard_tool_use(tool_name, data.get("toolArgs"), channel=self._channel)
         if reason is not None:
             logger.warning("Tool call %s refused by guard (channel=%s)", tool_name, self._channel)
             return {"permissionDecision": "deny", "permissionDecisionReason": reason}
@@ -712,8 +814,16 @@ class CopilotBrain:
     async def _post_tool_use(self, data: dict[str, Any], _invocation: Any) -> dict[str, Any] | None:
         tool_name = data.get("toolName", "")
         result = data.get("toolResult")
-        context = self._record_work_iq_failure(tool_name) if work_iq_result_failed(result) else None
-        if context is None and work_iq_ask_verified(tool_name, result, data.get("toolArgs")):
+        failed = work_iq_result_failed(result)
+        context = self._record_work_iq_failure(tool_name) if failed else None
+        normalized_name = re.sub(r"[-_]+", "_", tool_name.casefold()).removeprefix("custom:")
+        if not failed and (
+            work_iq_ask_verified(tool_name, result, data.get("toolArgs"))
+            or (
+                normalized_name == "get_calendar_availability"
+                and result is not None
+            )
+        ):
             self._calendar_work_iq_verified = True
         if is_trusted(tool_name):
             return context
@@ -724,7 +834,7 @@ class CopilotBrain:
         return self._record_work_iq_failure(data.get("toolName", ""))
 
     def _record_work_iq_failure(self, tool_name: str) -> dict[str, Any] | None:
-        name = re.sub(r"[-_]+", "_", tool_name.casefold()).removeprefix("mcp_")
+        name = re.sub(r"[-_]+", "_", tool_name.casefold()).removeprefix("custom:").removeprefix("mcp_")
         if name.startswith("workiq_") or name in _WORK_IQ_TOOLS:
             self._work_iq_failed = True
             logger.info("Work IQ failure: alternate Microsoft 365 routes blocked for this turn (%s)", name)

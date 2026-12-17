@@ -12,6 +12,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import build_autopilot_image as builder
 
+DIGEST = "sha256:" + "a" * 64
+
 
 def response(payload, status=200):
     result = Mock(status_code=status, content=b"{}")
@@ -51,7 +53,7 @@ class BuildTests(unittest.TestCase):
             response({"properties": {"runId": "run-id"}}),
         ]
         session.get.return_value = response({"properties": {"status": "Succeeded", "outputImages": [
-            {"repository": "agent", "tag": "test-tag", "digest": "sha256:placeholder"}]}})
+            {"repository": "agent", "tag": "test-tag", "digest": DIGEST}]}})
 
         def upload(*args, **kwargs):
             self.assertNotIn("Authorization", session.headers)
@@ -64,7 +66,7 @@ class BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "main.py").write_text("pass")
-            self.assertEqual(builder.build(session, root, env, "test-tag"), "run-id")
+            self.assertEqual(builder.build(session, root, env, "test-tag"), ("run-id", DIGEST))
         self.assertEqual(session.headers["Authorization"], "Bearer placeholder")
         self.assertIn("/resourceGroups/shared-rg/", session.post.call_args_list[0].args[0])
         self.assertEqual(session.post.call_args.kwargs["json"]["type"], "DockerBuildRequest")
@@ -99,9 +101,9 @@ class BuildTests(unittest.TestCase):
         session.get.side_effect = [
             response({"properties": {"runId": "build-id"}}),
             response({"properties": {"status": "Succeeded", "outputImages": [
-                {"repository": "agent", "tag": "tag", "digest": "sha256:placeholder"}]}})]
+                {"repository": "agent", "tag": "tag", "digest": DIGEST}]}})]
         with tempfile.TemporaryDirectory() as temporary, patch.object(builder.time, "sleep"):
-            self.assertEqual(builder.build(session, Path(temporary), env, "tag"), "build-id")
+            self.assertEqual(builder.build(session, Path(temporary), env, "tag"), ("build-id", DIGEST))
 
     def test_success_without_matching_digest_is_not_success(self):
         session = Mock()

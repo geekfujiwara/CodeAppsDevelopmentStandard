@@ -76,8 +76,8 @@ class PatchTurnHandlingTests(unittest.TestCase):
     def test_daily_report_body_does_not_reach_generated_host_logs(self):
         self.assertTrue(scaffold.patch_turn_handling(self.path))
         patched = self.path.read_text(encoding="utf-8")
-        self.assertIn('if not is_private_team_handoff(user_message):', patched)
-        self.assertIn('if is_private_team_handoff(context.activity.text or ""):', patched)
+        self.assertIn('if not is_private_team_handoff(user_message) and not is_private_team_activity(context.activity):', patched)
+        self.assertIn('if is_private_team_handoff(context.activity.text or "") or is_private_team_activity(context.activity):', patched)
 
     def test_group_mention_patch_is_required_and_idempotent(self):
         source = '''from .agent_interface import AgentInterface, check_agent_inheritance

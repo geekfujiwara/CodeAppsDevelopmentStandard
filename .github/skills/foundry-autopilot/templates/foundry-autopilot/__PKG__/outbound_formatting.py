@@ -95,7 +95,11 @@ def strip_inaccessible_teams_links(
     return _TEAMS_DEEP_LINK_RAW.sub(_replace_raw, cleaned)
 
 
-def teams_text_body(text: str) -> dict[str, str]:
+def teams_text_body(text: str, *, link: tuple[str, str] | None = None) -> dict[str, str]:
+    if link is not None:
+        label, url = link
+        paragraphs = "".join(f"<p>{escape(part)}</p>" for part in text.split("\n\n"))
+        return {"contentType": "html", "content": paragraphs + f'<p><a href="{escape(url)}">{escape(label)}</a></p>'}
     if "\n" not in text and "\r" not in text:
         return {"contentType": "text", "content": text}
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")

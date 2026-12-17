@@ -172,6 +172,20 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
         "content": expected_requirements,
         "mergeSafe": requirements_safe,
     }
+    dockerfile = package_dir / "foundry-infra" / "Dockerfile"
+    original_dockerfile = dockerfile.read_bytes() if dockerfile.is_file() else b""
+    docker_pair = {
+        "source": dockerfile, "destination": dockerfile,
+        "content": original_dockerfile, "mergeSafe": True,
+    }
+    try:
+        docker_text = original_dockerfile.decode("utf-8-sig").replace("\r\n", "\n")
+        patched_dockerfile = scaffold.reconcile_overlay_dockerfile(docker_text, package_dir.name)
+        if patched_dockerfile != docker_text:
+            docker_pair["content"] = patched_dockerfile.encode("utf-8")
+    except ValueError as error:
+        docker_pair["previewError"] = str(error)
+    pairs[dockerfile.relative_to(target).as_posix()] = docker_pair
     host_path = package_dir / "host_agent_server.py"
     host_pair = {
         "source": host_path,

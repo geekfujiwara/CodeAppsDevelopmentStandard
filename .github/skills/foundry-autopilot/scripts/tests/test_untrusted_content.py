@@ -1,20 +1,14 @@
 """Fence and guard used by the Foundry Autopilot teammate (verified on the live agent)."""
 
-import importlib.util
 import unittest
 from unittest.mock import patch
-from pathlib import Path
+from importlib import import_module
 
-MODULE = (
-    Path(__file__).resolve().parents[2]
-    / "templates"
-    / "foundry-autopilot"
-    / "__PKG__"
-    / "untrusted_content.py"
-)
-spec = importlib.util.spec_from_file_location("untrusted_content", MODULE)
-uc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(uc)
+from overlay_fixtures import semantic_scope
+from test_attachment_and_colleague_overlay import _load_overlay_package
+
+PKG = _load_overlay_package()
+uc = import_module(f"{PKG}.untrusted_content")
 
 
 class FenceTests(unittest.TestCase):
@@ -133,9 +127,11 @@ class GuardTests(unittest.TestCase):
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     tool, args, message="予定を確認して", channel="msteams"
                 ))
-                self.assertIsNone(uc.guard_work_iq_write(
-                    tool, args, message="内容を承認します。実行して", channel="msteams"
-                ))
+                message = "提示された内容で実行して"
+                with semantic_scope(PKG, message):
+                    self.assertIsNone(uc.guard_work_iq_write(
+                        tool, args, message=message, channel="msteams", semantic_authorized=True
+                    ))
 
     def test_work_iq_write_refuses_negation_and_permission_questions(self):
         args = {"parentUrl": "/chats/example/messages"}
@@ -151,17 +147,24 @@ class GuardTests(unittest.TestCase):
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     "workiq-create_entity", args, message=message, channel="msteams"
                 ))
-        self.assertIsNone(uc.guard_work_iq_write(
-            "workiq-create_entity", args, message="送信していいよ", channel="msteams"
-        ))
+        with semantic_scope(PKG, "送信していいよ"):
+            self.assertIsNone(uc.guard_work_iq_write(
+                "workiq-create_entity", args, message="送信していいよ", channel="msteams",
+                semantic_authorized=True,
+            ))
 
     def test_direct_tell_request_is_limited_to_teams_chat(self):
         message = "Alex に今日の日報を提出するように言って。"
         chat = {"parentUrl": "/chats/example/messages"}
         for tool, args in (("send_colleague_teams_message", {}), ("workiq-create_entity", chat)):
             with self.subTest(tool=tool):
-                self.assertIsNone(uc.guard_work_iq_write(tool, args, message=message, channel="msteams"))
-                self.assertIsNotNone(uc.guard_work_iq_write(tool, args, message=message, channel="agents:email"))
+                with semantic_scope(PKG, message):
+                    self.assertIsNone(uc.guard_work_iq_write(
+                        tool, args, message=message, channel="msteams", semantic_authorized=True,
+                    ))
+                    self.assertIsNotNone(uc.guard_work_iq_write(
+                        tool, args, message=message, channel="agents:email", semantic_authorized=True,
+                    ))
                 for refused in ("Alex に今日の日報を提出するように言っていいですか？",
                                 "Alex に今日の日報を提出するように言わないで。"):
                     self.assertIsNotNone(uc.guard_work_iq_write(tool, args, message=refused, channel="msteams"))
@@ -193,13 +196,11 @@ class GuardTests(unittest.TestCase):
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     tool, {}, message="予定を作成したい", channel="msteams"
                 ))
-                self.assertIsNone(uc.guard_work_iq_write(
-                    tool, {}, message="予定を作成してよいと承認します", channel="msteams"
-                ))
-                self.assertIsNone(uc.guard_work_iq_write(
-                    tool, {}, message="この内容と保存先を承認するので、実行してください",
-                    channel="msteams"
-                ))
+                message = "この内容と保存先で進めて"
+                with semantic_scope(PKG, message):
+                    self.assertIsNone(uc.guard_work_iq_write(
+                        tool, {}, message=message, channel="msteams", semantic_authorized=True
+                    ))
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     tool, {}, message="承認します", channel="agents:email"
                 ))
@@ -223,16 +224,18 @@ class GuardTests(unittest.TestCase):
             "内容と登録先は承認しています",
             "『ニュース要約に関西弁バージョンを追加』の登録を承認します",
         ):
-            with self.subTest(message=message):
+            with self.subTest(message=message), semantic_scope(PKG, message):
                 self.assertIsNone(uc.guard_work_iq_write(
                     "record_feedback", {},
                     message=message,
                     channel="msteams",
+                    semantic_authorized=True,
                 ))
                 self.assertIsNotNone(uc.guard_work_iq_write(
                     "record_feedback", {},
                     message=message,
                     channel="agents:email",
+                    semantic_authorized=True,
                 ))
         self.assertIsNotNone(uc.guard_work_iq_write(
             "create_calendar_event", {},

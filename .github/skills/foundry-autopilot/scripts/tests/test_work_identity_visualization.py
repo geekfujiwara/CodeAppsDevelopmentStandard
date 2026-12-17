@@ -1,4 +1,3 @@
-import importlib.util
 import io
 import json
 import re
@@ -20,6 +19,8 @@ from PIL import Image
 import sys
 import types
 
+from overlay_fixtures import semantic_scope
+
 PACKAGE = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 _package = types.ModuleType("_world_visualization_test_pkg")
 _package.__path__ = [str(PACKAGE)]
@@ -31,13 +32,8 @@ _email = types.ModuleType(_package.__name__ + ".email_channel_compat")
 _email.is_email_notification = lambda activity: False
 sys.modules[_email.__name__] = _email
 from _world_visualization_test_pkg import work_identity_visualization as visual
+from _world_visualization_test_pkg import semantic_intent as semantic, skill_activation as ACTIVATION
 from _world_visualization_test_pkg.work_identity_render import portrait, render
-SPEC = importlib.util.spec_from_file_location(
-    "skill_activation", PACKAGE / "skill_activation.py"
-)
-assert SPEC and SPEC.loader
-ACTIVATION = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(ACTIVATION)
 
 AGENT, USER, PERSON, TENANT, OTHER = [
     f"{i:08d}-0000-0000-0000-000000000000" for i in range(1, 6)
@@ -150,48 +146,42 @@ class WorkIdentityVisualizationTests(unittest.TestCase):
             "Create a persona sketch of your work.",
         ]
         for request in requests:
-            with self.subTest(request=request):
+            with self.subTest(request=request), semantic_scope(
+                _package.__name__, request, skills=["work-identity-visualization"],
+            ):
                 _, names = ACTIVATION.activate_requested(
                     request, [PACKAGE.parent / "agent-skills"]
                 )
                 self.assertIn("work-identity-visualization", names)
 
     def test_everyday_requests_select_only_one_image(self):
-        with patch.dict("os.environ", {"TEAMMATE_DISPLAY_NAME": "ミーナ", "AGENT_DISPLAY_NAME": "モル"}):
-            for request in (
-                "モルの普段の仕事を1枚の画像にしてほしい。",
-                "あなたの普段の仕事を画像にしてください",
-                "ミーナの日々の仕事を一枚の絵にしてくれる？",
-                "Make a picture of your day-to-day work.",
-            ):
-                with self.subTest(request=request):
-                    self.assertEqual(visual.requested_modes(request), ("persona",))
-            self.assertFalse(visual.requested_modes("田中さんの普段の仕事を1枚の画像にして"))
-            self.assertFalse(visual.is_concise_persona_request(
-                "モルの普段の仕事を1枚の画像にして、会議に添付して"
-            ))
-        with patch.dict("os.environ", {"TEAMMATE_DISPLAY_NAME": "", "AGENT_DISPLAY_NAME": "", "AGENT_NAME": ""}):
-            self.assertFalse(visual.requested_modes("モルの普段の仕事を1枚の画像にして"))
-            self.assertEqual(visual.requested_modes("あなたの普段の仕事を画像にして"), ("persona",))
+        request = "あなたの普段の仕事を画像にして"
+        with semantic_scope(_package.__name__, request, visualization_modes=["persona"], visualization_only=True):
+            self.assertEqual(visual.requested_modes(request), ("persona",))
+            self.assertTrue(visual.is_concise_persona_request(request))
+            self.assertFalse(visual.requested_modes("別の人の普段の仕事を画像にして"))
+        with semantic_scope(_package.__name__, request + "会議に添付して", visualization_modes=["persona"]):
+            self.assertFalse(visual.is_concise_persona_request(request + "会議に添付して"))
 
     def test_unrelated_image_request_does_not_activate_the_skill(self):
         _, names = ACTIVATION.activate_requested(
             "青い空の画像を作って", [PACKAGE.parent / "agent-skills"]
         )
         self.assertNotIn("work-identity-visualization", names)
-        self.assertEqual(visual.requested_modes(PROMPT), ("persona", "graph"))
-        for request in ("顧客データのナレッジグラフを作って", "Molのナレッジグラフの作成方法を教えて"):
+        with semantic_scope(_package.__name__, PROMPT, visualization_modes=["persona", "graph"]):
+            self.assertEqual(visual.requested_modes(PROMPT), ("persona", "graph"))
+        for request in ("顧客データのナレッジグラフを作って", "ナレッジグラフの作成方法を教えて"):
             self.assertFalse(visual.requested_modes(request))
 
     def test_team_graph_natural_request_is_distinct_from_persona(self):
         prompt = "チームのナレッジグラフを作成して。"
-        self.assertEqual(visual.requested_modes(prompt), ("team-graph",))
-        self.assertEqual(visual.requested_modes("ナレッジグラフを作成して"), ("team-graph",))
-        self.assertTrue(visual.is_concise_team_graph_request(prompt))
-        self.assertFalse(visual.is_concise_team_graph_request(prompt + "会議に添付して。"))
-        self.assertEqual(visual.requested_modes(
-            "あなたの仕事のインフォグラフィックとチームのナレッジグラフを作成して"
-        ), ("persona", "team-graph"))
+        with semantic_scope(_package.__name__, prompt, visualization_modes=["team-graph"], visualization_only=True):
+            self.assertEqual(visual.requested_modes(prompt), ("team-graph",))
+            self.assertTrue(visual.is_concise_team_graph_request(prompt))
+        combined = "あなたの仕事の画像とチームのナレッジグラフを作成して"
+        with semantic_scope(_package.__name__, combined, visualization_modes=["persona", "team-graph"]):
+            self.assertEqual(visual.requested_modes(combined), ("persona", "team-graph"))
+            self.assertFalse(visual.is_concise_team_graph_request(combined))
 
 class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_verified_document_delivery_keeps_other_results_without_the_model_denial(self):
@@ -259,11 +249,12 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertNotIn(f"/me/chats/{quote(PRIVATE, safe='')}/messages", "\n".join(service.work_calls))
 
-    async def test_short_request_delivers_without_model_repeating_the_work(self):
+    async def test_short_request_delivers_once_through_the_shared_sdk_tool(self):
+        from copilot.tools import ToolInvocation
         from _world_visualization_test_pkg.teammate_agent import TeammateAgent
         from _world_visualization_test_pkg.teams_notice import Requester
 
-        text = "モルの普段の仕事を1枚の画像にしてほしい。"
+        text = "あなたの普段の仕事を1枚の画像にしてほしい。"
         activity = SimpleNamespace(
             type="message", channel_id="msteams", id="request-1", timestamp=NOW, text=text,
             conversation=SimpleNamespace(id=DM, conversation_type="personal"),
@@ -272,34 +263,44 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
         context = SimpleNamespace(activity=activity, send_activity=AsyncMock())
         agent = object.__new__(TeammateAgent)
         agent._acquire_mcp_token = AsyncMock(return_value="delegated-token")
-        agent.meeting_coordinator = None
-        agent._brain = SimpleNamespace(ask=AsyncMock())
+        agent._instructions, agent._skill_dirs = "", []
+        agent._credential = SimpleNamespace(get_token=AsyncMock(return_value=SimpleNamespace(token="model")))
+        agent._build_mcp_tools = AsyncMock(return_value=[])
+        agent._build_custom_tools = Mock(return_value=[])
+        with semantic_scope(_package.__name__, text, visualization_modes=["persona"], visualization_only=True):
+            agent._run_bound_sdk_tool = AsyncMock(return_value=semantic.current_context())
 
-        async def dispatch(message, modes, auth, handler, context, conversation_id, **kwargs):
-            return await agent._work_identity_reply(message, modes, auth, handler, context, **kwargs)
+        async def ask(**kwargs):
+            tool, = [tool for tool in kwargs["tools"] if tool.name == "create_work_visualization"]
+            context.send_activity.assert_not_awaited()
+            await tool.handler(ToolInvocation(arguments={}))
+            await tool.handler(ToolInvocation(arguments={}))
+            return "画像を届けました。"
 
-        agent._run_work_visualization_tool = AsyncMock(side_effect=dispatch)
+        agent._brain = SimpleNamespace(ask=AsyncMock(side_effect=ask), last_usage={}, last_tool_calls=[],
+                                       last_tool_success=[], last_tool_events=[], last_session_id="session")
 
         async def create(**kwargs):
             self.assertEqual(kwargs["modes"], ("persona",))
             await kwargs["send"](b"image data", "persona.png", "根拠")
 
         with (
-            patch.dict("os.environ", {"TEAMMATE_OWNER_ID": USER, "TEAMMATE_DISPLAY_NAME": "モル"}),
+            patch.dict("os.environ", {"TEAMMATE_OWNER_ID": USER}),
             patch("_world_visualization_test_pkg.teams_notice.resolve_requester",
                   new=AsyncMock(return_value=Requester(USER, "Owner", "owner@example.com"))),
+            patch("_world_visualization_test_pkg.teams_notice.read_verified_history", new=AsyncMock(return_value=([], ""))),
+            patch("_world_visualization_test_pkg.presence.refresh", new=AsyncMock()),
             patch.object(visual, "create_visualizations", side_effect=create),
         ):
-            self.assertIsNone(await agent.acknowledge(text, context))
             response = await agent.process_user_message(text, object(), "agent", context)
-        self.assertEqual(response, "")
+        self.assertIn("画像を届けました", response)
         context.send_activity.assert_awaited_once()
         self.assertEqual(context.send_activity.await_args.args[0].attachments[0].name, "persona.png")
-        agent._run_work_visualization_tool.assert_awaited_once()
-        agent._brain.ask.assert_not_awaited()
+        agent._brain.ask.assert_awaited_once()
 
     async def test_recalled_context_keeps_raw_hub_query_and_verified_delivery_status(self):
         import asyncio
+        from copilot.tools import ToolInvocation
         from _world_visualization_test_pkg import teammate_agent as runtime
         from _world_visualization_test_pkg.confirmation_policy import ConfirmationPolicy
 
@@ -322,8 +323,17 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
             return []
 
         agent._build_custom_tools = Mock(side_effect=custom_tools)
+        with semantic_scope(_package.__name__, message, reference="recent"):
+            agent._run_bound_sdk_tool = AsyncMock(return_value=semantic.current_context())
+
+        async def ask(**kwargs):
+            tool, = [tool for tool in kwargs["tools"] if tool.name == "recall_conversation_assets"]
+            result = await tool.handler(ToolInvocation(arguments={}))
+            self.assertIn("前のレビューについての参照", result.text_result_for_llm)
+            return "ファイルを保存できませんでした。"
+
         agent._brain = SimpleNamespace(
-            ask=AsyncMock(return_value="ファイルを保存できませんでした。"),
+            ask=AsyncMock(side_effect=ask),
             last_usage={}, last_tool_calls=[], last_tool_success=[], last_tool_events=[],
             last_session_id="session",
         )
@@ -335,6 +345,7 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
             patch.dict("os.environ", {"TEAMMATE_OWNER_ID": USER}),
             patch("_world_visualization_test_pkg.teams_notice.resolve_requester",
                   new=AsyncMock(return_value=runtime.Requester(USER, "Owner", "owner@example.com"))),
+            patch("_world_visualization_test_pkg.teams_notice.read_verified_history", new=AsyncMock(return_value=([], ""))),
             patch("_world_visualization_test_pkg.presence.refresh", new=AsyncMock()),
             patch("_world_visualization_test_pkg.reactions.enabled", return_value=False),
             patch.object(runtime.IncomingFiles, "collect", new=AsyncMock(return_value=[])),
@@ -347,10 +358,9 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 message, object(), "agent", SimpleNamespace(activity=activity, send_activity=AsyncMock()),
             )
             await asyncio.sleep(0)
-        self.assertIn("前のレビューについての参照", agent._brain.ask.await_args.kwargs["message"])
         self.assertEqual(mirror.record.await_args.kwargs["query"], message)
         self.assertIn("report.html", mirror.record.await_args.kwargs["response"])
-        self.assertIn("依頼者向け", mirror.record.await_args.kwargs["response"])
+        self.assertIn("組織内の閲覧リンク", mirror.record.await_args.kwargs["response"])
         self.assertNotIn("保存できませんでした", mirror.record.await_args.kwargs["response"])
 
     async def test_progress_uses_latest_stage_until_turn_finishes(self):
@@ -459,7 +469,7 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await kwargs["send"](b"test image", name, "[根拠](https://teams.microsoft.com/)")
 
         with patch.object(visual, "create_visualizations", side_effect=create):
-            reply = await agent._work_identity_reply(PROMPT, visual.requested_modes(PROMPT), None, None, context)
+            reply = await agent._work_identity_reply(PROMPT, ("persona", "graph"), None, None, context)
         self.assertIn("2枚のうち1枚", reply)
         self.assertNotIn("teams.microsoft.com", reply)
         self.assertEqual(context.send_activity.await_count, 2)
@@ -606,7 +616,7 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             with self.assertRaisesRegex(visual.VisualizationError, "source-audience-unverified"):
                 await visual.create_visualizations(
-                    activity=activity, text=PROMPT, modes=visual.requested_modes(PROMPT),
+                    activity=activity, text=PROMPT, modes=("persona", "graph"),
                     graph_token=AsyncMock(return_value="delegated-token"),
                     agent=AGENT, tenant=TENANT, domains={"example.com"}, zone="Asia/Tokyo",
                     send=posted, send_document=AsyncMock(),
@@ -978,12 +988,14 @@ class WorldImageTests(unittest.IsolatedAsyncioTestCase):
 
     def test_world_request_defaults_to_image_and_dynamic_is_explicit(self):
         for request in ("あなたの見えている世界を教えて", "あなたが見ている世界を見せて。"):
-            self.assertEqual(visual.requested_modes(request), ("persona",))
-            self.assertTrue(visual.is_concise_persona_request(request))
+            with semantic_scope(_package.__name__, request, visualization_modes=["persona"], visualization_only=True):
+                self.assertEqual(visual.requested_modes(request), ("persona",))
+                self.assertTrue(visual.is_concise_persona_request(request))
         request = "あなたの見えている世界を動的な形式で見せて"
-        self.assertEqual(visual.requested_modes(request), ("graph",))
-        self.assertFalse(visual.is_concise_persona_request(request))
-        self.assertTrue(visual.is_concise_world_request(request))
+        with semantic_scope(_package.__name__, request, visualization_modes=["graph"], visualization_only=True):
+            self.assertEqual(visual.requested_modes(request), ("graph",))
+            self.assertFalse(visual.is_concise_persona_request(request))
+            self.assertTrue(visual.is_concise_world_request(request))
         self.assertFalse(visual.is_concise_world_request("あなたの見えている世界を教えて、会議も招集して"))
         self.assertFalse(visual.requested_modes("田中さんの見えている世界を教えて"))
 

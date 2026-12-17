@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 from .teams_notice import GRAPH_BASE, post_notice, resolve_requester
 
 logger = logging.getLogger(__name__)
-RECOVERY_INTENT = re.compile(r"(過去|直近)\s*24\s*時間[\s\S]{0,160}(依頼|タスク)[\s\S]{0,160}(登録|預か|復元|遡|回復)")
 
 
 class RestoreRequest(BaseModel):
@@ -81,8 +80,10 @@ async def verified_source(client, token: str, params: RestoreRequest, *, agent: 
 
 def build_recovery_tool(*, client, graph_token, activity, requester_id: str, operator_id: str,
                         agent: str, tenant: str, domains: set[str], zone: str):
+    from .semantic_intent import current_intent
+    intent = current_intent()
     if (not operator_id or requester_id != operator_id
-            or not RECOVERY_INTENT.search(activity.text or "")):
+            or intent is None or not intent.recovery):
         return None
 
     async def restore_verified(params: RestoreRequest):

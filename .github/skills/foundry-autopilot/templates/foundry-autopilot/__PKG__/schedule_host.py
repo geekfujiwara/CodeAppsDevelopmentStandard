@@ -28,6 +28,7 @@ from .schedules import (
     OP_TYPE, RUN_EVENT, StateStoreRows, TICK_TYPE, handle_op, post_run_event, run_due,
     scheduled_message, stop_own_session,
 )
+
 from .mail_invocations import (
     CAPABILITY_TYPE,
     MAIL_TYPES,
@@ -95,6 +96,17 @@ def _normalize_invocation_body(body: Any, supported_types: tuple[str, ...], dept
     return candidates[0] if len(candidates) == 1 else body
 
 
+async def _send_routine_reply(context, reference: dict, text: str):
+    activity = context.activity
+    sender = activity.from_property
+    # Keep the signed sender for SDK OAuth; use the stored user only to address the outgoing reply.
+    activity.from_property = ChannelAccount.model_validate(reference["user"])
+    try:
+        return await context.send_activity(Activity(type="message", text=text, text_format="markdown"))
+    finally:
+        activity.from_property = sender
+
+
 def register_schedule_routes(app: Application, host: Any) -> None:
     running: dict[str, asyncio.Task | None] = {"tick": None, "release": None}
 
@@ -154,10 +166,10 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             logger.warning("Rejected Foundry Invocations payload error=invalid_json")
             return json_response({"error": "invalid JSON invocation"}, status=400)
         received_body = body
-        supported_types = (
-            TICK_TYPE, OP_TYPE, MEETING_WAKE, durable_tasks.OP_TYPE,
-            owner_sharing.OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES,
-        )
+        from . import generated_documents
+
+        supported_types = (TICK_TYPE, OP_TYPE, MEETING_WAKE, durable_tasks.OP_TYPE,
+                           owner_sharing.OP_TYPE, generated_documents.OP_TYPE, CAPABILITY_TYPE, *MAIL_TYPES)
         body = _normalize_invocation_body(body, supported_types)
         kind = body.get("type") if isinstance(body, dict) else None
         if kind not in supported_types:
@@ -169,10 +181,12 @@ def register_schedule_routes(app: Application, host: Any) -> None:
         agent = host.agent_instance
         if agent is None:
             return json_response({"error": "agent is not initialized"}, status=409)
-        if kind == owner_sharing.OP_TYPE:
+        if kind in {owner_sharing.OP_TYPE, generated_documents.OP_TYPE}:
             if getattr(agent, "_credential", None) is None:
                 return json_response({"error": "agent is not initialized"}, status=409)
-            rows = StateStoreRows(agent._credential, name=owner_sharing.STORE, ttl=7 * 86400)
+            rows = (StateStoreRows(agent._credential, name=generated_documents.STORE)
+                    if kind == generated_documents.OP_TYPE else
+                    StateStoreRows(agent._credential, name=owner_sharing.STORE, ttl=7 * 86400))
             try:
                 result, status = await owner_sharing.handle_op(rows, body)
             finally:
@@ -242,9 +256,7 @@ def register_schedule_routes(app: Application, host: Any) -> None:
                     status=422,
                 )
             return json_response(result)
-        if kind == OP_TYPE and (
-            getattr(agent, "schedule_book", None) is None
-        ):
+        if kind == OP_TYPE and getattr(agent, "schedule_book", None) is None:
             return json_response({"error": "schedules are not enabled"}, status=409)
         if (
             kind == TICK_TYPE
@@ -282,16 +294,31 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             if task is None:
                 logger.warning("Durable task event could not be redeemed")
                 return
-            activity.from_property = ChannelAccount.model_validate(task["reference"]["user"])
             activity.local_timezone = task["timezone"]
-            message = "預かっている依頼の進捗と、次に必要な回答・進め方を元の依頼者へ伝えてください。"
+            message = "預かっている仕事を再開し、今回確認できた結果と次の一手を元の依頼者へ伝えてください。"
             activity.text = message
             reply = await agent.process_user_message(
                 message, host.agent_app.auth, host.auth_handler_name, context,
                 entrusted_task=task, redeemed_routine=True,
             )
-            await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
-            await client.call("delivered", owner_id=task["owner_id"], task_id=task["id"])
+            if task.get("outreach"):
+                state = await client.call("outreach_snapshot", owner_id=task["owner_id"], task_id=task["id"])
+                notified = bool(state["outreach"]["notice"] and state["status"] in durable_tasks.ACTIVE)
+                if notified:
+                    if not state["progress"].strip():
+                        raise RuntimeError("The verified delegated task status report was empty.")
+                    sent = await _send_routine_reply(context, task["reference"], state["progress"])
+                    if not getattr(sent, "id", None):
+                        raise RuntimeError("The delegated task status report was not confirmed.")
+                await client.call("delivered", owner_id=task["owner_id"], task_id=task["id"], notified=notified)
+                return
+            state = await client.call("outreach_snapshot", owner_id=task["owner_id"], task_id=task["id"])
+            changed = any(state.get(field) != task.get(field) for field in ("status", "progress", "waiting_for"))
+            notified = bool(reply.strip() and state["status"] in durable_tasks.ACTIVE
+                            and (changed or not task.get("last_delivered")))
+            if notified:
+                await _send_routine_reply(context, task["reference"], reply)
+            await client.call("delivered", owner_id=task["owner_id"], task_id=task["id"], notified=notified)
             return
         if getattr(activity, "name", "") == MEETING_EVENT:
             agent = host.agent_instance
@@ -312,14 +339,14 @@ def register_schedule_routes(app: Application, host: Any) -> None:
             logger.warning("Ignored a schedule_run event that did not redeem")
             return
         message = scheduled_message(schedule)
-        activity.from_property = ChannelAccount.model_validate(schedule["reference"].get("user") or {})
         activity.text = message
         activity.local_timezone = schedule["timezone"]
         logger.info("Running schedule %s", schedule["id"])
         reply = await agent.process_user_message(
             message, host.agent_app.auth, host.auth_handler_name, context, redeemed_routine=True,
+            routine_schedule=schedule,
         )
-        await context.send_activity(Activity(type="message", text=reply, text_format="markdown"))
+        await _send_routine_reply(context, schedule["reference"], reply)
 
     handler_config = {"auth_handlers": [host.auth_handler_name]} if host.auth_handler_name else {}
     host.agent_app.activity("event", **handler_config)(on_run_event)

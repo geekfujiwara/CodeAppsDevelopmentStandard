@@ -19,6 +19,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import AwareDatetime, BaseModel, Field
 
 from .calendar_writes import CalendarWriteBlocked
+from . import semantic_intent
 from .meeting_graph import INTERVAL, MeetingGraph, moment
 from .meeting_state import bucket_key
 from .teams_notice import AgentChatError
@@ -39,7 +40,7 @@ _CHECK = re.compile(r"返信確認\s+(m-[0-9a-f]{12})[。.]?", re.I)
 PROPOSAL_INSTRUCTIONS = (
     "\n\nこの会議調整には prepare_internal_meeting だけを使います。本人が書いた相手名をそのまま渡し、"
     "共通空き検索の期間・所要時間・件名・形式を渡してください。資料付きの会議は未対応と伝えてください。"
-    "候補が確定した場合はシステムが候補・相手・承認コマンドを本文に付けます。"
+    "候補が確定した場合はシステムが候補・相手・自然な承認方法を本文に付けます。"
     "同じ案内を言い換えて重複させず、他の依頼があればその結果を返してください。"
     "人物が不明なら、次のメッセージで相手名のみ返すよう案内してください。"
     "打診も予約もまだ行わず、他の作業は続けてください。"
@@ -51,45 +52,51 @@ def iso_now() -> datetime:
 
 
 def coordinates_meeting(text: str) -> bool:
-    text = text.casefold()
-    return (
-        any(term in text for term in ("会議", "打ち合わせ", "打合せ", "meeting"))
-        and any(term in text for term in ("調整", "候補", "coordinate"))
-    )
+    intent = semantic_intent.current_intent()
+    context = semantic_intent.current_context()
+    return bool(intent is not None and context is not None and intent.meeting
+                and semantic_intent.source_instruction_is_unquoted(context.message, intent.meeting_instruction))
 
 
 def requires_material(text: str) -> bool:
-    text = text.casefold()
-    return any(term in text for term in ("画像", "資料", "image", "material")) and any(
-        term in text for term in ("添付", "リンク", "attach", "include", "link")
-    )
+    intent = semantic_intent.current_intent()
+    context = semantic_intent.current_context()
+    return bool(intent is not None and context is not None and intent.meeting_materials
+                and semantic_intent.source_instruction_is_unquoted(context.message, intent.meeting_instruction))
 
 
 def is_approval_request(text: str) -> bool:
-    return bool(_COMMAND.fullmatch(text.strip()) or _CHECK.fullmatch(text.strip())
-                or re.match(r"^\s*直接.{1,80}さんに確認して", text))
+    intent = semantic_intent.current_intent()
+    return intent is not None and intent.meeting_decision in {"probe", "check"}
 
 
 def is_name_reply(text: str) -> bool:
-    return bool(re.fullmatch(r"[\w.@ -]{1,80}(?:です)?[。.]?", text.strip()))
+    intent = semantic_intent.current_intent()
+    return bool(intent is not None and intent.meeting_followup and intent.meeting_participant)
 
 
 def approval(text: str, row: dict) -> int | None:
     """0 is permission to ask only; a positive integer also permits timeout booking."""
-    normalized = text.strip()
-    command = _COMMAND.fullmatch(normalized)
-    if command:
-        return int(command[2] or 0) if command[1].casefold() == row["id"] else None
-    if "query" not in row:
+    intent = semantic_intent.current_intent()
+    if intent is None or intent.meeting_decision != "probe" or not matches_proposal(text, row):
         return None
-    natural = re.fullmatch(
-        rf"直接\s*{re.escape(row['query'])}\s*さんに確認して(?:ください)?[。.!！]?"
-        r"(?:\s*3分(?:経っても|以内に)返事がなかったら[、,]?\s*"
-        r"(?:候補\s*)?([1-3])\s*で確定して(?:おいて|ください)?[。.!！]?"
-        r"(?:\s*とりあえず[。.!！]?)?)?",
-        normalized, re.I,
-    )
-    return int(natural[1] or 0) if natural and row.get("natural_approval") is True else None
+    fallback = intent.meeting_fallback
+    return fallback if type(fallback) is int and 0 <= fallback <= 3 else None
+
+
+def matches_proposal(text: str, row: dict) -> bool:
+    """Bind semantic permission to this stored proposal, never a guessed ID or person."""
+    if any(value.casefold() != row["id"] for value in re.findall(r"m-[\w-]+", text, re.I)):
+        return False
+    intent = semantic_intent.current_intent()
+    if intent is None:
+        return False
+    person = intent.meeting_participant.strip()
+    if not person:
+        return True
+    known = {str(row.get(field) or "").casefold() for field in ("query", "name", "participant")}
+    known.update(str(address).casefold() for address in row.get("addresses", [])[1:])
+    return person.casefold() in text.casefold() and person.casefold() in known
 
 
 def audit(row: dict, stage: str, outcome: str = "verified") -> None:
@@ -111,16 +118,16 @@ def offer(row: dict) -> str:
         f"{i}. {moment(start).astimezone(zone):%Y-%m-%d %H:%M}–{moment(end).astimezone(zone):%H:%M}"
         for i, (start, end) in enumerate(row["slots"], 1)
     ]
-    materials = f"招待本文に参加者限定の資料リンク {len(row['materials'])} 件を入れます。" if row["materials"] else ""
+    materials = "図・画像や資料の添付・共有は未対応です。"
     timed = ("" if os.getenv("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower() == "true" else
-             f"打診のみは `打診 {row['id']}`。3分間無返信なら候補1で招待する場合は "
-             f"`打診 {row['id']} 3分無返信なら候補1`（候補番号は変更できます）。\n")
+             "打診だけなら「相手に確認して」とお返事ください。3分間無返信なら招待してよい場合は、"
+             "その条件と希望の候補をお知らせください。\n")
     return (
         f"**{row['subject']}**：{row['name']}（{row['addresses'][1]}）との共通空き（{row['zone']}）\n"
         + "\n".join(formatted)
         + f"\n{'Teams 会議' if row['online'] else 'オンライン会議リンクなし'}。{materials}\n"
         + timed
-        + f"タイマーを使わず相手の回答後に確認する場合は `打診 {row['id']} 手動確認`。"
+        + "タイマーを使わず相手の回答後に確認する場合は「手動で確認したい」とお返事ください。"
         + "まだ送信・予約していません。"
     )
 
@@ -227,6 +234,10 @@ class MeetingCoordinator:
 
     async def approve(self, graph: MeetingGraph, key: str, row: dict, etag: str,
                       text: str, activity_id: str) -> str | None:
+        if (row["agent"] != graph.agent or row["key"] != key
+                or key != bucket_key(row["owner_id"], row["reference"]["conversation"]["id"])
+                or not re.fullmatch(r"m-[0-9a-f]{12}", row["id"])):
+            raise ValueError("Meeting approval does not match the stored proposal identity.")
         fallback = approval(text, row)
         if fallback is None:
             return None
@@ -241,13 +252,15 @@ class MeetingCoordinator:
             return f"{row['id']} の指定候補は直前すぎるため、打診は送信していません。"
         if row["graph_assist"] != graph.graph_assist:
             return f"{row['id']} は実行設定が変わったため、打診は送信していません。候補を取り直してください。"
-        command = _COMMAND.fullmatch(text.strip())
-        manual = bool(command and command[3])
+        intent = semantic_intent.current_intent()
+        manual = intent.meeting_manual if intent is not None else False
+        if manual and fallback:
+            return "手動確認と無返信時の招待は同時に指定できません。送信していません。"
         manual_setting = os.getenv("MEETING_COORDINATION_MANUAL_ONLY", "").strip().lower()
         if manual_setting not in {"", "true", "false"}:
             raise ValueError("Invalid manual meeting mode.")
         if manual_setting == "true" and not manual:
-            return f"手動確認専用です。`打診 {row['id']} 手動確認` を使ってください。送信していません。"
+            return "手動確認専用です。タイマーを使わず相手に確認してよいかお知らせください。送信していません。"
         await graph.verify_chat(row["reference"]["conversation"]["id"], row["owner_id"])
         claimed = {**row, "stage": "sending", "approval_activity": activity_id}
         if not await self.state.save(key, claimed, etag):
@@ -260,10 +273,12 @@ class MeetingCoordinator:
         )
         try:
             chat, message_id, sent = await graph.ask(
-                row, f"「{row['subject']}」の候補です（{row['zone']}）。\n{slots}\n"
-                     f"都合のよい候補があれば、{'期限内に' if manual else '3分以内に'}「{row['id']} 1」の形式で返信してください。"
-                     + (f"候補の有効期限は {moment(row['expires']):%Y-%m-%d %H:%M} UTC です。" if manual else "")
-                     + "数字は候補番号です。難しい場合はその旨を返信してください。",
+                row, f"📅 「{row['subject']}」の日程、どれが合いそうですか？\n\n"
+                     f"候補（{row['zone']}）\n{slots}\n\n"
+                     f"合う枠があれば、{'期限内に' if manual else '3分以内に'}希望の候補や日時を自然な言葉で教えてください。\n"
+                     + (f"有効期限：{moment(row['expires']).astimezone(zone):%Y-%m-%d %H:%M}（{row['zone']}）\n"
+                        if manual else "")
+                     + "どれも難しければ、そのまま教えてもらえたら助かります！",
             )
             audit(row, "graph-probe-sent" if graph.graph_assist else "workiq-probe-sent")
             latest = await self.state.read(key)
@@ -282,7 +297,7 @@ class MeetingCoordinator:
         if manual:
             await self.record(row, "manual-probe-sent")
             return (f"{row['id']} の打診を送信しました。タイマー・無返信招待は使いません。"
-                    f"相手の回答後、有効期限内に `返信確認 {row['id']}` と送ってください。"
+                    "相手の回答後、有効期限内に「返信を確認して」とお知らせください。"
                     "確認できた相手の候補回答と最新の共通空きが一致した場合だけ招待します。")
         try:
             await self.deadline.register(registering)
@@ -311,11 +326,15 @@ class MeetingCoordinator:
             return ""
 
         row, etag = found
-        if row["agent"] != graph.agent:
-            raise ValueError("Meeting state belongs to another hired agent.")
-        check = _CHECK.fullmatch(text.strip())
+        if (row["agent"] != graph.agent or row["owner_id"] != requester.id
+                or row["key"] != key or row["reference"]["conversation"]["id"] != chat
+                or not re.fullmatch(r"m-[0-9a-f]{12}", row["id"])):
+            raise ValueError("Meeting state belongs to another requester, chat or hired agent.")
+        intent = semantic_intent.current_intent()
+        check = intent is not None and intent.meeting_decision == "check"
         if check:
-            if (check[1].casefold() != row["id"] or row["stage"] != "manual-waiting"
+            correct_id = matches_proposal(text, row)
+            if (not correct_id or row["stage"] != "manual-waiting"
                     or row.get("manual") is not True):
                 return "このチャットに手動確認待ちの会議依頼がありません。招待していません。"
             if iso_now() > moment(row["expires"]):
@@ -342,9 +361,13 @@ class MeetingCoordinator:
     async def resolve_pending(self, graph: MeetingGraph, activity, requester) -> str:
         key = bucket_key(requester.id, activity.conversation.id)
         found = await self.state.read(key)
-        query = (activity.text or "").strip().rstrip("。").removesuffix("です").strip()
+        intent = semantic_intent.current_intent()
+        query = intent.meeting_participant.strip() if intent is not None else ""
         if not (found and found[0]["stage"] == "needs-participant"
-                and found[0]["agent"] == graph.agent and iso_now() <= moment(found[0]["expires"])):
+                and found[0]["agent"] == graph.agent and iso_now() <= moment(found[0]["expires"])
+                and found[0]["owner_id"] == requester.id and found[0]["key"] == key
+                and found[0]["reference"]["conversation"]["id"] == activity.conversation.id
+                and query and query.casefold() in (activity.text or "").casefold()):
             return ""
         row, etag = found
         await graph.verify_chat(activity.conversation.id, requester.id)

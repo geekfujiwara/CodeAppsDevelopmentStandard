@@ -35,7 +35,7 @@ def archive(source: Path, destination: Path) -> None:
                 output.add(path, arcname=relative.as_posix(), recursive=False)
 
 
-def build(session, source: Path, env: dict[str, str], tag: str, timeout: int = 1800) -> str:
+def build(session, source: Path, env: dict[str, str], tag: str, timeout: int = 1800) -> tuple[str, str]:
     registry = env["ACR_LOGIN_SERVER"].split(".")[0]
     if not re.fullmatch(r"[a-zA-Z0-9]{5,50}", registry) or not re.fullmatch(r"[\w.-]{1,128}", tag):
         raise ValueError("Invalid registry name or image tag.")
@@ -93,11 +93,14 @@ def build(session, source: Path, env: dict[str, str], tag: str, timeout: int = 1
         properties = response.json()["properties"]
         status = properties.get("status")
         if status == "Succeeded":
-            images = properties.get("outputImages", [])
-            if not any(image.get("repository") == env["AGENT_IMAGE_NAME"] and image.get("tag") == tag
-                       and image.get("digest") for image in images):
-                raise RuntimeError("ACR run succeeded without the expected image digest.")
-            return run_id
+            matches = [
+                image.get("digest") for image in properties.get("outputImages", [])
+                if image.get("repository") == env["AGENT_IMAGE_NAME"] and image.get("tag") == tag
+            ]
+            digest = matches[0] if len(matches) == 1 else None
+            if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                raise RuntimeError("ACR run succeeded without one verified digest for the expected image.")
+            return run_id, digest
         if status in {"Failed", "Canceled", "Error", "Timeout"}:
             raise RuntimeError(f"ACR Tasks run {run_id}: {status}.")
         time.sleep(5)
@@ -125,8 +128,9 @@ def main() -> int:
         auth = importlib.import_module("auth_helper")
         if not (args.source / "foundry-infra" / "Dockerfile").is_file():
             raise ValueError("The quickstart Dockerfile is missing.")
-        run_id = build(auth.get_session(f"{ARM}/.default"), args.source, env, args.tag)
+        run_id, digest = build(auth.get_session(f"{ARM}/.default"), args.source, env, args.tag)
         print(f"ACR image verified: {env['AGENT_IMAGE_NAME']}:{args.tag} (run {run_id})")
+        print(f"ACR_IMAGE_DIGEST={digest}")
         return 0
     except (OSError, ValueError, KeyError, RuntimeError, RequestException) as exc:
         # Request exceptions can include a source-upload SAS in their URL.

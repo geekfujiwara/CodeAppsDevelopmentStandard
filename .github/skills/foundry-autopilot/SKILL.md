@@ -43,6 +43,11 @@ triggers:
   新機能は `CopilotBrain` のツールまたは限定子セッションとして実装する。Scaffold、回帰、ビルド、
   公開の Harness 検査を必ず通し、実 SDK の試験と自然な Teams 会話の同一トレースを照合する。
   開発手順・正規経路への修復は [copilot-sdk-runtime.md](references/copilot-sdk-runtime.md) に従う。
+- **既存 Autopilot の機能追加・変更・不具合修正は、実 Teams で再現 → 修正 → デプロイ → 同じ会話シナリオで再検証する。**
+  許可された実行は担当エージェントが進め、助言だけで止めない。依頼された結果を読み戻せるまでこのループを続ける。
+  ローカル合格、Foundry の active、Teams への返信だけでは完了にしない。
+  既存の採用・セッション・権限を維持し、必要な承認がない場合は未検証として残す。
+  [機能改善の実 Teams 受入手順](references/feature-improvement.md) を最初に読む。
 - **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼では本スキルを必ず読む。**
   明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を decisions JSON に明記し、
   [references/foundry-autopilot.md](references/foundry-autopilot.md) の手順と
@@ -356,6 +361,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
 | [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
 | [collect_agent_trace.py](scripts/collect_agent_trace.py) | Hosted agent の Trace ID に対応する requests・spans・logs・exceptions を、対象 project の Application Insights から読み取る。生データ保存は明示指定時のみ | 障害解析 |
+| [verify_feature_improvement_live.py](scripts/verify_feature_improvement_live.py) | 既存のオーナー Teams 投稿を指定し、digest 固定版・Hub・SDK trace・最終返信を読み取りだけで照合する。書き込みの再実行はしない | 機能改善 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
@@ -934,10 +940,10 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] 通常のFeedbackはE2E markerなしでも実行でき、決定論的row IDのread-back・再試行再利用・失敗rollbackを検証した
 - [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
 - [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
-- [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを managed code interpreter からdownloadし、実ファイルを組織内閲覧OneDriveリンクとして受け取れている。保存済み資料は `share_stored_file` の同一トレースと元ファイルの内容を照合し、再アップロードせずに共有できる
+- [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを作り、実ファイルを組織内閲覧OneDriveリンクとして受け取れている。Office 利用可否と実行経路を照合し、保存済み資料は元の依頼者の台帳または旧資料のオーナー確認に基づき、再アップロードせずに返せる
 - [ ] `internal-mail` E2E で、`send_approved_email` が Work IQ だけで送信し、同じバージョンの実行証跡・受信・送信済みの再取得を照合できている
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
-- [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
+- [ ] 自然語の会議困りごとには Harness がスキルカタログから `meeting-follow-up` を選び、前後の別依頼の照合や承認を流用しない
 - [ ] `record_feedback` はDataverseの全purpose/category choiceを受理し、`OK` / `はい` / `承認しています` の自然承認後に1件を作成・read-backし、受入E2Eが同じ行をcleanupした
 - [ ] Application Insights automationはrawログをartifactへ残さず、sanitized Issueを重複なく作成する。完全検証済みのallowlist内diffだけauto-mergeをqueueし、未知・失敗・許可外diffはdraft PRとrepository owner reviewへ送る
 - [ ] 採用済み agent user の権限で開発者の空き状況を読み、Teams の回答を別経路の Graph 結果・Hub・同じコンテナー版の Application Insights 証跡と照合した

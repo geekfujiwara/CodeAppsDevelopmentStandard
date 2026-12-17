@@ -33,14 +33,9 @@ class AvailabilityParams(BaseModel):
 
 
 def is_calendar_availability_request(message: str) -> bool:
-    text = (message or "").casefold()
-    calendar = any(term in text for term in (
-        "予定", "会議", "予定表", "calendar", "meeting", "schedule",
-    ))
-    availability = any(term in text for term in (
-        "空き", "候補", "空いて", "free/busy", "freebusy", "availability",
-    ))
-    return calendar and availability
+    from .semantic_intent import current_intent
+    intent = current_intent()
+    return intent is not None and intent.availability_only
 
 
 def resolve_availability_address(
@@ -191,6 +186,7 @@ def build_calendar_availability(
         return None
     marker = _MARKER.search(activity.text or "")
     domains = {value.strip().lower() for value in internal_domains.split(",") if value.strip()}
+    attempted = False
 
     def evidence(outcome: str) -> None:
         if marker and version.isdecimal():
@@ -200,6 +196,15 @@ def build_calendar_availability(
             )
 
     async def availability(params: AvailabilityParams, _invocation) -> str | ToolResult:
+        nonlocal attempted
+        if attempted:
+            return ToolResult(
+                text_result_for_llm="The Work IQ calendar lookup was already attempted this turn. "
+                                    "Do not repeat it; continue with the available result or report it unverified.",
+                result_type="failure",
+                error="calendar-lookup-already-attempted",
+            )
+        attempted = True
         try:
             params = resolve_availability_address(params, owner_address, agent_address)
             calendar_request(params, domains)

@@ -655,7 +655,11 @@ def build_version_body() -> dict:
     if image_deployment:
         env_vars["IMAGE_MODEL_DEPLOYMENT"] = image_deployment
 
-    image = f"{require('ACR_LOGIN_SERVER')}/{require('AGENT_IMAGE_NAME')}:{os.environ.get('AGENT_IMAGE_TAG', 'latest')}"
+    digest = os.getenv("AGENT_IMAGE_DIGEST", "").strip()
+    if digest and not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise PreflightError("AGENT_IMAGE_DIGEST must be the verified sha256 digest of the ACR build.")
+    image = f"{require('ACR_LOGIN_SERVER')}/{require('AGENT_IMAGE_NAME')}"
+    image += f"@{digest}" if digest else f":{os.environ.get('AGENT_IMAGE_TAG', 'latest')}"
     return {
         "definition": {
             "kind": "hosted",

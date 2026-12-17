@@ -13,7 +13,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from copilot import Tool, define_tool
@@ -30,6 +30,7 @@ UPLOAD_ROOT = "成果物"
 MAX_BYTES = 100 * 1024 * 1024
 
 TokenProvider = Callable[[str], Awaitable[Optional[str]]]
+DocumentPublisher = Callable[[str, bytes], Awaitable[str]]
 
 
 class DeliverFileParams(BaseModel):
@@ -78,16 +79,29 @@ async def save_file(client: httpx.AsyncClient, headers: dict[str, str], target: 
     return item
 
 
-async def create_read_link(client, headers: dict[str, str], item_id: str, scope: str) -> str:
+def verify_view_link(permission: dict, scope: str) -> str:
+    link = permission.get("link") if isinstance(permission, dict) else None
+    url = link.get("webUrl") if isinstance(link, dict) else None
+    if not isinstance(url, str) or not isinstance(link, dict):
+        raise ValueError(f"OneDrive did not confirm the requested '{scope}' view link.")
+    parsed = urlsplit(url)
+    if (link.get("scope") != scope or link.get("type") != "view"
+            or parsed.scheme != "https" or not parsed.hostname or parsed.username):
+        raise ValueError(f"OneDrive did not confirm the requested '{scope}' view link.")
+    return url
+
+
+async def create_view_permission(client, headers: dict[str, str], item_id: str, scope: str) -> dict:
     link_response = await client.post(
         f"{GRAPH_BASE}/me/drive/items/{quote(item_id, safe='')}/createLink",
         headers=headers, json={"type": "view", "scope": scope},
     )
     link_response.raise_for_status()
-    link = link_response.json().get("link") or {}
-    if link.get("scope") != scope or link.get("type") != "view" or not link.get("webUrl"):
-        raise ValueError(f"OneDrive did not confirm the requested '{scope}' sharing scope.")
-    return link["webUrl"]
+    return link_response.json()
+
+
+async def create_read_link(client, headers: dict[str, str], item_id: str, scope: str) -> str:
+    return verify_view_link(await create_view_permission(client, headers, item_id, scope), scope)
 
 
 async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], target: str,
@@ -102,11 +116,42 @@ async def save_and_link(client: httpx.AsyncClient, headers: dict[str, str], targ
     return item, url
 
 
-def build_stored_file_link_tool(*, graph_token: TokenProvider) -> Tool:
+async def find_own_file(client, headers: dict[str, str], *, drive_id: str,
+                        filename: str = "", item_id: str = "") -> dict:
+    if bool(item_id.strip()) == bool(filename.strip()):
+        raise ValueError("Specify either one verified item ID or one exact file name.")
+    if item_id:
+        if item_id.strip() in {".", ".."}:
+            raise ValueError("An exact OneDrive item ID is required.")
+        response = await client.get(
+            f"{GRAPH_BASE}/me/drive/items/{quote(item_id.strip(), safe='')}", headers=headers,
+        )
+        response.raise_for_status()
+        item = response.json()
+    else:
+        escaped = quote(filename.strip().replace("'", "''"), safe="")
+        response = await client.get(
+            f"{GRAPH_BASE}/me/drive/root/search(q='{escaped}')", headers=headers, params={"$top": 100},
+        )
+        response.raise_for_status()
+        result = response.json()
+        matches = [row for row in result.get("value", []) if row.get("name") == filename.strip()]
+        if result.get("@odata.nextLink") or len(matches) != 1:
+            raise ValueError("The exact file name did not resolve to one complete result; provide its verified item ID.")
+        item = matches[0]
+    if (not isinstance(item, dict) or not item.get("id") or (item_id and item["id"] != item_id.strip())
+            or not isinstance(item.get("file"), dict) or item.get("remoteItem")
+            or (item.get("parentReference") or {}).get("driveId") != drive_id):
+        raise ValueError("Only a file stored in the teammate's own OneDrive can be shared by this action.")
+    return item
+
+
+def build_stored_file_link_tool(
+    *, graph_token: TokenProvider,
+    guarded_link: Callable[[httpx.AsyncClient, dict[str, str], dict], Awaitable[str | None]] | None = None,
+) -> Tool:
     async def handler(params: StoredFileLinkParams, _invocation: Any) -> str | ToolResult:
         try:
-            if bool(params.item_id.strip()) == bool(params.filename.strip()):
-                raise ValueError("Specify either one verified item ID or one exact file name.")
             token = await graph_token(FILES_READ_WRITE)
             if not token:
                 raise ValueError("No delegated OneDrive token is available.")
@@ -115,30 +160,12 @@ def build_stored_file_link_tool(*, graph_token: TokenProvider) -> Tool:
                 drive_response = await client.get(f"{GRAPH_BASE}/me/drive", headers=headers)
                 drive_response.raise_for_status()
                 drive_id = drive_response.json()["id"]
-                if params.item_id:
-                    response = await client.get(
-                        f"{GRAPH_BASE}/me/drive/items/{quote(params.item_id.strip(), safe='')}",
-                        headers=headers,
-                    )
-                    response.raise_for_status()
-                    item = response.json()
-                else:
-                    name = params.filename.strip()
-                    escaped = quote(name.replace("'", "''"), safe="")
-                    response = await client.get(
-                        f"{GRAPH_BASE}/me/drive/root/search(q='{escaped}')",
-                        headers=headers, params={"$top": 100},
-                    )
-                    response.raise_for_status()
-                    result = response.json()
-                    matches = [row for row in result.get("value", []) if row.get("name") == name]
-                    if result.get("@odata.nextLink") or len(matches) != 1:
-                        raise ValueError("The exact file name did not resolve to one complete result; provide its verified item ID.")
-                    item = matches[0]
-                if (not item.get("id") or not item.get("file") or item.get("remoteItem")
-                        or (item.get("parentReference") or {}).get("driveId") != drive_id):
-                    raise ValueError("Only a file stored in the teammate's own OneDrive can be shared by this action.")
-                url = await create_read_link(client, headers, item["id"], "organization")
+                item = await find_own_file(
+                    client, headers, drive_id=drive_id, item_id=params.item_id, filename=params.filename,
+                )
+                url = await guarded_link(client, headers, item) if guarded_link else None
+                if url is None:
+                    url = await create_read_link(client, headers, item["id"], "organization")
             return (
                 f"Organization read-only link: [{item['name']}]({url})\n"
                 "Any signed-in member of this organization who obtains the link can open it. "
@@ -236,7 +263,8 @@ async def grant_users_read(client: httpx.AsyncClient, headers: dict[str, str], i
     return str(link.get("webUrl") or url)
 
 
-def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> Tool:
+def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "",
+                        publish_document: DocumentPublisher | None = None) -> Tool:
     async def handler(params: DeliverFileParams, _invocation: Any) -> str | ToolResult:
         if params.share_with:
             return ToolResult(
@@ -250,6 +278,14 @@ def build_delivery_tool(*, graph_token: TokenProvider, requester: str = "") -> T
         data = source.read_bytes()
         if len(data) > MAX_BYTES:
             return f"{source.name} is {len(data):,} bytes, over the {MAX_BYTES:,}-byte limit. Tell the user it is too large to hand over this way."
+        if publish_document is not None:
+            try:
+                return await publish_document(source.name, data)
+            except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
+                logger.warning("Generated file delivery was not confirmed (%s)", type(error).__name__)
+                detail = str(error) if isinstance(error, ValueError) else "OneDrive or Teams did not confirm delivery."
+                return ToolResult(text_result_for_llm=detail, result_type="failure",
+                                  error="document-delivery-unconfirmed")
         token = await graph_token(FILES_READ_WRITE)
         if not token:
             logger.warning("No Graph token for file delivery")

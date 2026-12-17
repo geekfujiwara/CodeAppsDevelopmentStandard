@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from overlay_fixtures import semantic_scope
+
 OVERLAY_PKG = (
     Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 )
@@ -78,8 +80,11 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
             "お願いします！",
             "いいよ、そのまま送って",
         ):
-            self.assertIsNone(self.uc.guard_work_iq_write("workiq-create_entity", chat_args, message=msg, channel="msteams"))
-            self.assertIsNone(self.uc.guard_work_iq_write("send_colleague_teams_message", {}, message=msg, channel="msteams"))
+            with semantic_scope(self.pkg, msg):
+                for tool, args in (("workiq-create_entity", chat_args), ("send_colleague_teams_message", {})):
+                    self.assertIsNone(self.uc.guard_work_iq_write(
+                        tool, args, message=msg, channel="msteams", semantic_authorized=True,
+                    ))
 
         for refused in ("送信しないでください", "返信していいですか？", "送らないで", "試してくれる？"):
             self.assertIsNotNone(self.uc.guard_work_iq_write("workiq-create_entity", chat_args, message=refused, channel="msteams"))
@@ -250,26 +255,21 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
             reloaded = await cp.load_confirmation_policy(None, [agent_skills_dir], home=tmp_path)
             self.assertEqual(reloaded.autonomy_mode, "autonomous")
 
-        for phrase in ("いいよ！その流れでお願い☺️", "いいよ！☺️", "OK、それで進めて！"):
-            self.assertIsNone(
-                self.uc.guard_work_iq_write("send_colleague_teams_message", {}, message=phrase, channel="msteams")
-            )
-
-        extracted = os_mod.extract_natural_share_request(
-            "お疲れさまです！この資料見たいんだけど共有してもらえるかな？ https://contoso-my.sharepoint.com/personal/u/Documents/a.md",
-            os_mod.expand_document_hosts("contoso.sharepoint.com"),
-        )
+        url = "https://contoso-my.sharepoint.com/personal/u/Documents/a.md"
+        request = f"この資料見たいんだけど共有してもらえるかな？ {url}"
+        with semantic_scope(self.pkg, request, share_kind="url", share_url=url, share_instruction=request):
+            extracted = os_mod.extract_natural_share_request(request, os_mod.expand_document_hosts("contoso.sharepoint.com"))
         self.assertEqual(
             extracted,
             ("url", "https://contoso-my.sharepoint.com/personal/u/Documents/a.md", ""),
         )
-        self.assertEqual(os_mod.parse_natural_share_decision("いいよ！☺️"), (True, ""))
-        self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで🙏"), (False, ""))
+        with semantic_scope(self.pkg, "いいよ！", share_decision="approve", share_instruction="いいよ！"):
+            self.assertEqual(os_mod.parse_natural_share_decision("いいよ！"), (True, ""))
+        with semantic_scope(self.pkg, "今回は見送りで", share_decision="deny", share_instruction="今回は見送りで"):
+            self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで"), (False, ""))
 
-    async def test_general_conversation_memory_isolation_web_search_and_preface_guard(self) -> None:
+    async def test_general_conversation_memory_isolation_and_web_search(self) -> None:
         gc = sys.modules[f"{self.pkg}.general_conversation"]
-        self.assertTrue(gc.should_skip_acknowledgement("おはよう☺️今日の天気は？"))
-        self.assertFalse(gc.should_skip_acknowledgement("品川の今日の天気は？"))
         self.assertTrue(gc.can_use_public_web_search("品川だよ", model_provider="azure"))
         self.assertFalse(
             gc.can_use_public_web_search("https://contoso.sharepoint.com/sites/a/b.docx", model_provider="azure")

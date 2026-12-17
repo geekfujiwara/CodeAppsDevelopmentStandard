@@ -14,6 +14,7 @@ HOST_DISPATCH = {
     "build_presentation": "presentation from chat history",
     "handle_sharing_command": "owner-approved document sharing",
     "handle_daily_report": "Teams daily report request and delivery",
+    "handle_natural_handoff": "natural Teams message handoff",
     "try_natural_owner_decision": "natural owner-approved document sharing",
     "followup": "meeting follow-up and approved outreach",
     "_complete_meeting_deadline": "meeting deadline and approved invitation",
@@ -23,6 +24,7 @@ BOUND_TOOL_NAMES = {
     "build_presentation": "create_presentation_from_conversation",
     "handle_sharing_command": "handle_sharing_command",
     "handle_daily_report": "process_daily_report",
+    "handle_natural_handoff": "interpret_natural_handoff",
     "try_natural_owner_decision": "try_natural_owner_decision",
     "followup": "meeting_followup",
     "_complete_meeting_deadline": "meeting_deadline",
@@ -118,6 +120,42 @@ def inspect_package(package: Path) -> list[tuple[str, str]]:
         scoped_bound_calls = set()
         scoped_meeting_completion = set()
         if relative.as_posix() == "teammate_agent.py":
+            registered_operations = {
+                "process_daily_report": {"handle_daily_report"},
+                "handle_sharing_command": {"handle_sharing_command", "try_natural_owner_decision"},
+                "create_work_visualization": {"_work_identity_reply"},
+                "create_presentation_from_verified_history": {"build_presentation"},
+                "meeting_followup": {"followup"},
+            }
+            for scope in (node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)):
+                for registration in ast.walk(scope):
+                    if not (isinstance(registration, ast.Call)
+                            and ast.unparse(registration.func) == "bound_operation_tool"
+                            and len(registration.args) == 3
+                            and isinstance(registration.args[0], ast.Constant)
+                            and isinstance(registration.args[0].value, str)):
+                        continue
+                    operation = registration.args[1]
+                    if isinstance(operation, ast.Lambda):
+                        candidates = ast.walk(operation.body)
+                    elif isinstance(operation, ast.Name):
+                        definitions = [
+                            node for node in scope.body
+                            if isinstance(node, ast.AsyncFunctionDef) and node.name == operation.id
+                        ]
+                        if not definitions:
+                            definitions = [
+                                node for node in ast.walk(scope)
+                                if isinstance(node, ast.AsyncFunctionDef) and node.name == operation.id
+                            ]
+                        candidates = ast.walk(definitions[0]) if len(definitions) == 1 else ()
+                    else:
+                        candidates = ()
+                    allowed = registered_operations.get(registration.args[0].value, set())
+                    scoped_bound_calls.update(
+                        candidate for candidate in candidates if isinstance(candidate, ast.Call)
+                        and ast.unparse(candidate.func).rsplit(".", 1)[-1] in allowed
+                    )
             bound_helpers = [
                 node for node in ast.walk(tree)
                 if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_bound_sdk_tool"

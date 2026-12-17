@@ -17,6 +17,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
+from overlay_fixtures import semantic_scope
+
 PACKAGE = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 overlay = ModuleType("native_tool_overlay")
 overlay.__path__ = [str(PACKAGE)]
@@ -40,6 +42,7 @@ from native_tool_overlay.copilot_brain import (  # noqa: E402
     CopilotBrain, mcp_servers_from_responses_tools, responses_mcp_tool, work_iq_ask_verified,
 )
 from native_tool_overlay import work_iq_tools as work_iq  # noqa: E402
+from native_tool_overlay.semantic_intent import current_context  # noqa: E402
 
 TEST_ID = str(UUID(int=1))
 
@@ -572,7 +575,7 @@ class NativeToolEvidenceTests(unittest.TestCase):
         with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("ppt/large.xml", b"0" * 2_000_000)
         with self.assertRaisesRegex(ValueError, "compression ratio"):
-            native.preflight_pptx_zip(output.getvalue())
+            native.preflight_office_zip(output.getvalue())
 
     def test_dataverse_create_returns_the_actual_row_identifier(self):
         response = Mock()
@@ -818,6 +821,8 @@ class NativeToolEvidenceTests(unittest.TestCase):
             brain._work_iq_failed = False
             brain._channel = "msteams"
             brain._user_message = "承認します"
+            with semantic_scope(overlay.__name__, brain._user_message, authorized=True):
+                brain._semantic_context = current_context()
             graph_tools = (
                 "mcp_CalendarTools-CreateEvent", "mcp_MailTools-sendMail",
                 "mcp_TeamsServer-postMessage", "mcp__mcp_TeamsServer__postMessage",
@@ -872,6 +877,8 @@ class NativeToolEvidenceTests(unittest.TestCase):
             brain._user_message = "この投稿を書式を確認したい"
             self.assertEqual((await brain._pre_tool_use(invocation, None))["permissionDecision"], "deny")
             brain._user_message = "この内容で投稿してください"
+            with semantic_scope(overlay.__name__, brain._user_message, authorized=True):
+                brain._semantic_context = current_context()
             result = await brain._pre_tool_use(invocation, None)
             self.assertEqual(result["modifiedArgs"]["parentUrl"], args["parentUrl"])
             self.assertEqual(json.loads(result["modifiedArgs"]["jsonBody"]), {
@@ -910,8 +917,11 @@ class NativeToolEvidenceTests(unittest.TestCase):
                 args = {"parentUrl": "/chats/chat/messages", "jsonBody": raw}
                 event = {"toolName": "mcp__workiq__create_entity", "toolArgs": args}
                 brain._user_message = "この投稿を書式を確認したい"
+                brain._semantic_context = None
                 self.assertEqual((await brain._pre_tool_use(event, None))["permissionDecision"], "deny")
                 brain._user_message = "この内容で投稿してください"
+                with semantic_scope(overlay.__name__, brain._user_message, authorized=True):
+                    brain._semantic_context = current_context()
                 updated = (await brain._pre_tool_use(event, None))["modifiedArgs"]
                 self.assertEqual(updated["parentUrl"], args["parentUrl"])
                 self.assertEqual(json.loads(updated["jsonBody"]), {"body": expected, "importance": "normal"})
@@ -935,7 +945,9 @@ class NativeToolEvidenceTests(unittest.TestCase):
             stored = assets.path.read_text(encoding="utf-8")
             self.assertIn(identifier, stored)
             self.assertNotIn(base64.b64encode(data).decode(), stored)
-            result = asyncio.run(assets.recall("先ほどの画像をPowerPointに使って", AsyncMock()))
+            text = "先ほどの画像をPowerPointに使って"
+            with semantic_scope(overlay.__name__, text, reference="image"):
+                result = asyncio.run(assets.recall(text, AsyncMock()))
             self.assertIsNotNone(result)
             blob = next(item for item in result.attachments if item["type"] == "blob")
             self.assertEqual(blob["mimeType"], "image/jpeg")
@@ -1102,15 +1114,10 @@ class NativeToolEvidenceTests(unittest.TestCase):
             calendar.resolve_availability_address(params, "", "teammate@example.com")
 
     def test_calendar_candidate_requests_are_routed_away_from_generic_work_iq_read(self):
-        self.assertTrue(calendar.is_calendar_availability_request(
-            "次の平日の空きから会議候補を2つ調べて"
-        ))
-        self.assertTrue(calendar.is_calendar_availability_request(
-            "Calendar availability for two meeting times"
-        ))
-        self.assertFalse(calendar.is_calendar_availability_request(
-            "この会議を明日10時に作成して"
-        ))
+        for text, read_only in (("次の平日の空きから会議候補を2つ調べて", True),
+                                ("この会議を明日10時に作成して", False)):
+            with semantic_scope(overlay.__name__, text, availability_only=read_only):
+                self.assertEqual(calendar.is_calendar_availability_request(text), read_only)
 
     def test_calendar_rejects_an_external_or_multi_address_query(self):
         for address in ("someone@example.org", "other@example.com,owner@example.com"):

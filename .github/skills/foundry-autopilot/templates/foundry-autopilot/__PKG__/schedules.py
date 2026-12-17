@@ -180,9 +180,23 @@ class StateStoreRows:
         if self._store is None:
             from azure.ai.agentserver.core.storage import FoundryStateStore
 
-            self._store = await FoundryStateStore.get_or_create(
-                self._name, self._credential, item_ttl_seconds=self._ttl,
-            )
+            transport = None
+            if os.getenv("FOUNDRY_HOSTING_ENVIRONMENT"):
+                from aiohttp import ClientSession, DummyCookieJar
+                from azure.core.pipeline.transport import AioHttpTransport
+
+                # The PDF dependencies enable Brotli; Azure Core's default transport cannot decode it.
+                transport = AioHttpTransport(session=ClientSession(
+                    auto_decompress=True, cookie_jar=DummyCookieJar(), trust_env=True,
+                ))
+            try:
+                options = {"transport": transport} if transport is not None else {}
+                self._store = await FoundryStateStore.get_or_create(
+                    self._name, self._credential, item_ttl_seconds=self._ttl, **options,
+                )
+            finally:
+                if transport is not None and self._store is None:
+                    await transport.close()
         return self._store
 
     async def create(self, key: str, value: dict[str, Any]) -> None:
@@ -500,6 +514,24 @@ def _token_object_id(token: str) -> str:
     return claims.get("oid", "")
 
 
+def routine_recipient(reference: dict) -> dict:
+    """Restore only the configured hired recipient; the timer remains the signed caller."""
+    recipient = dict(reference.get("bot") or reference.get("agent") or {})
+    configured = {
+        "agenticAppId": os.getenv("TEAMMATE_AGENT_INSTANCE_ID", ""),
+        "agenticUserId": os.getenv("AGENTIC_USER_ID", ""),
+        "tenantId": os.getenv("CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID", ""),
+    }
+    if not all(configured.values()):
+        return recipient
+    expected = {key: str(uuid.UUID(value)) for key, value in configured.items()}
+    if any(recipient.get(key) and str(recipient[key]).casefold() != value for key, value in expected.items()):
+        raise ScheduleError("The stored Routine recipient did not match the hired agent.")
+    if not recipient.get("id"):
+        raise ScheduleError("The stored Routine conversation has no agent recipient.")
+    return {**recipient, **expected, "role": "agenticUser"}
+
+
 async def post_run_event(
     schedule: dict[str, Any], token_provider: TokenProvider, *, event: str = RUN_EVENT,
 ) -> None:
@@ -515,7 +547,7 @@ async def post_run_event(
     agent = os.getenv("FOUNDRY_AGENT_NAME") or ""
     token = await token_provider(FOUNDRY_SCOPE)
     caller = _token_object_id(token)
-    recipient = dict(reference.get("bot") or reference.get("agent") or {})
+    recipient = routine_recipient(reference)
     blueprint = os.getenv("FOUNDRY_AGENT_BLUEPRINT_CLIENT_ID") or ""
     if blueprint:
         recipient.setdefault("agenticAppBlueprintId", blueprint)
@@ -562,7 +594,8 @@ def scheduled_message(schedule: dict[str, Any]) -> str:
         f"# 定期実行: {schedule['title']}\n"
         f"{schedule['owner_name'] or '依頼者'}さんが前もって登録した作業を、予定の時刻になったので実行します。"
         "依頼者はいま不在で、あなたの返答はそのままこの会話に届きます。"
-        "質問で終わらせず、できる範囲で完結させ、結果だけを簡潔に伝えてください。\n\n"
+        "今回使える資料とツールを調べ、進められる仕事を続けます。"
+        "確認済みの結果、今回できた作業、残る確認事項と次の一手を区別して返してください。\n\n"
         f"{schedule['instruction']}"
     )
 

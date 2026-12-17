@@ -25,18 +25,6 @@ TRIGGER_PREFIX = "CUSTOM_SKILL_TRIGGERS="
 BODY_MAX = 8_000
 SKILL_MAX = 50
 INDEX_TTL_SECONDS = 30
-CREATE_INTENT = re.compile(
-    r"スキル.{0,12}(?:作|保存|登録)|"
-    r"(?:作|保存|登録).{0,12}スキル|"
-    r"再利用.{0,20}(?:手順|定型)",
-    re.IGNORECASE,
-)
-
-
-def is_create_request(message: str) -> bool:
-    return CREATE_INTENT.search(message or "") is not None
-
-
 class CustomSkillParams(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,60}$")
     title: str = Field(min_length=1, max_length=120)
@@ -119,11 +107,9 @@ class CustomSkillStore:
     async def close(self) -> None:
         await self._dataverse.close()
 
-    async def activate_requested(
-        self, message: str
-    ) -> tuple[str, list[str]]:
+    async def _catalog_rows(self) -> list[dict[str, Any]]:
         if not self.enabled:
-            return "", []
+            return []
         entity_set = f"{self.prefix}_skills"
         key = f"{self.prefix}_"
         query = (
@@ -138,13 +124,28 @@ class CustomSkillStore:
         else:
             rows = (await self._dataverse.get(query)).get("value") or []
             self._index_cache = (now, rows)
+        return rows
+
+    async def catalog(self) -> dict[str, str]:
+        key = f"{self.prefix}_"
+        return {str(row[f"{key}name"]): str(row.get(f"{key}summary") or "")
+                for row in await self._catalog_rows() if row.get(f"{key}name")}
+
+    async def activate_requested(self, message: str) -> tuple[str, list[str]]:
+        from .semantic_intent import current_intent
+        intent = current_intent()
+        if intent is not None and not intent.custom_skills:
+            return "", []
+        rows = await self._catalog_rows()
+        key, entity_set = f"{self.prefix}_", f"{self.prefix}_skills"
         folded = message.casefold()
         matches = []
         for row in rows:
             triggers = indexed_triggers(
                 str(row.get(f"{key}summary") or "")
             )
-            if any(trigger.casefold() in folded for trigger in triggers):
+            if (str(row.get(f"{key}name") or "") in intent.custom_skills if intent is not None
+                    else any(trigger.casefold() in folded for trigger in triggers)):
                 matches.append(row)
         if not matches:
             return "", []

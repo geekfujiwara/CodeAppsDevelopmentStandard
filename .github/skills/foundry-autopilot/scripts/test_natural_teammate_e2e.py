@@ -283,6 +283,7 @@ def monitoring_destination(acc):
 
 def harness_evidence_complete(
     messages: list[str], expected_tools: list[str], *, bound_tools: tuple[str, ...] = (),
+    exactly_once: tuple[str, ...] = (),
 ) -> bool:
     turns_started = Counter(message.removeprefix("Copilot SDK turn started: ")
                             for message in messages if message.startswith("Copilot SDK turn started: "))
@@ -312,10 +313,14 @@ def harness_evidence_complete(
         return False
     observed = Counter(name for name, _ in successful)
     guarded = Counter(name for name, _ in successful & authorized & registered)
-    return not (Counter(expected_tools) - observed or Counter(bound_tools) - guarded)
+    attempts = Counter(name for name, _ in started)
+    return (not (Counter(expected_tools) - observed or Counter(bound_tools) - guarded)
+            and all(attempts[name] == observed[name] == 1 for name in exactly_once))
 
 
-def verify_harness_runtime(acc, turn: dict[str, Any] | None, *, bound_tools: tuple[str, ...] = ()) -> None:
+def verify_harness_runtime(acc, turn: dict[str, Any] | None, *, bound_tools: tuple[str, ...] = (),
+                           expected_messages: tuple[str, ...] = (), exactly_once: tuple[str, ...] = (),
+                           timeout: int = 300) -> None:
     from autopilot_monitoring import LOGS
 
     if not turn or turn.get(f"{acc.prefix}_runtimeversion") != acc.runtime_version:
@@ -325,13 +330,17 @@ def verify_harness_runtime(acc, turn: dict[str, Any] | None, *, bound_tools: tup
     if not re.fullmatch(r"[a-fA-F0-9]{32}", operation):
         raise ValueError("The natural Teams turn has no verifiable operation ID.")
     destination = monitoring_destination(acc)
+    outcome_filter = (
+        " or Message in (" + ", ".join(json.dumps(message, ensure_ascii=False) for message in expected_messages) + ")"
+        if expected_messages else ""
+    )
     query = (
         f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
         f"and OperationId =~ {json.dumps(operation)} "
         "| where Message startswith 'Copilot SDK turn ' or Message startswith 'Copilot SDK tool' "
-        "or Message startswith 'Copilot Harness tool ' | project Message"
+        f"or Message startswith 'Copilot Harness tool '{outcome_filter} | project Message"
     )
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + timeout
     with acc.auth.get_session(f"{LOGS}/.default") as logs:
         while time.monotonic() < deadline:
             response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
@@ -342,7 +351,8 @@ def verify_harness_runtime(acc, turn: dict[str, Any] | None, *, bound_tools: tup
             if payload.get("error") or len(tables) != 1:
                 raise ValueError("Copilot Harness evidence lookup returned an incomplete result.")
             messages = [row[0] for row in tables[0].get("rows") or []]
-            if harness_evidence_complete(messages, tools, bound_tools=bound_tools):
+            if (harness_evidence_complete(messages, tools, bound_tools=bound_tools, exactly_once=exactly_once)
+                    and not (Counter(expected_messages) - Counter(messages))):
                 return
             time.sleep(5)
     raise TimeoutError("The natural Teams turn has incomplete same-trace Copilot SDK evidence.")

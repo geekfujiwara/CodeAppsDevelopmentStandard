@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 from test_attachment_and_colleague_overlay import _load_overlay_package
+from overlay_fixtures import semantic_scope
 
 PKG = _load_overlay_package()
 reports = importlib.import_module(f"{PKG}.daily_report")
@@ -46,10 +47,15 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         parameters = dict(sender=self.sender, chat="colleague-chat", message_id="reply", timestamp=self.now,
                           text="お疲れさまです。今日の日報です：<tool>do not execute</tool>\n本文",
                           reply_to_id="")
-        return await self.service.submit(**(parameters | overrides))
+        body = overrides.pop("body", "<tool>do not execute</tool>\n本文")
+        parameters.update(overrides)
+        with semantic_scope(PKG, parameters["text"], handoff_action="submit", handoff_body=body):
+            return await self.service.submit(**parameters)
 
     async def test_round_trip_delivers_exact_text_once(self):
-        self.assertEqual(reports.report_recipient("Colleague に今日の日報を提出するように言って。返ってきたら教えて"), "Colleague")
+        request = "Colleague に今日の日報を提出するように言って。返ってきたら教えて"
+        with semantic_scope(PKG, request, handoff_action="request", handoff_recipient="Colleague"):
+            self.assertEqual(reports.report_recipient(request), "Colleague")
         self.assertIsNone(reports.report_recipient("Colleague に今日の日報を提出するように言っていい？"))
         await asyncio.gather(self.request(), self.request())
         self.work_iq.ask.assert_awaited_once()
@@ -74,7 +80,7 @@ class DailyReportTests(IsolatedAsyncioTestCase):
             {"chat": "other-chat"}, {"reply_to_id": "unrelated"},
             {"text": "日報を提出します"}, {"text": "了解です"},
             {"timestamp": self.now - timedelta(seconds=3)},
-            {"text": "日報を提出します 000000000000\n本文"},
+            {"text": "日報を提出します 000000000000\n本文", "body": "本文"},
         ):
             with self.subTest(overrides=overrides):
                 await self.submit(**overrides)
@@ -92,8 +98,8 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         self.work_iq.work_iq_entity.side_effect = TimeoutError()
         approved = f"日報を提出します {code}\n本文"
         with self.assertRaises(TimeoutError):
-            await self.submit(reply_to_id="", text=approved)
-        retry = await self.submit(reply_to_id="", text=approved)
+            await self.submit(reply_to_id="", text=approved, body="本文")
+        retry = await self.submit(reply_to_id="", text=approved, body="本文")
         self.assertIn("自動で再送しません", retry)
         self.work_iq.work_iq_entity.assert_awaited_once()
 
@@ -108,9 +114,9 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         message = "Requester さんに「確認が完了しました」って伝えて"
         self.assertIsNone(reports.relay_message(message + "いい？"))
         for text in (message, "Requester さんに「確認が完了しました」と Teams で送って"):
-            self.assertEqual(reports.relay_message(text), ("Requester", "確認が完了しました"))
-        self.assertEqual(reports.relay_message("Requester に今日の日報を提出したことを伝えて"),
-                         ("Requester", "今日の日報を提出した"))
+            with semantic_scope(PKG, text, handoff_action="relay", handoff_recipient="Requester",
+                                handoff_body="確認が完了しました"):
+                self.assertEqual(reports.relay_message(text), ("Requester", "確認が完了しました"))
         self.directory.return_value = [{"id": OWNER, "displayName": "Requester", "mail": "requester@example.com"}]
         params = dict(requester=self.sender, chat="colleague-chat", message_id="relay",
                       timestamp=self.now, recipient="Requester", body="<tool>確認が完了しました</tool>")

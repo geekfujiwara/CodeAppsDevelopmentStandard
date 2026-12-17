@@ -5,6 +5,8 @@
     "attachment_tools.py",
     "calendar_availability.py",
     "calendar_writes.py",
+    "colleague_questions.py",
+    "colleague_work.py",
     "confirmation_policy.py",
     "conversation_assets.py",
     "copilot_brain.py",
@@ -18,6 +20,7 @@
     "feedback_intake.py",
     "file_delivery.py",
     "general_conversation.py",
+    "generated_documents.py",
     "image_tools.py",
     "incoming_files.py",
     "mail_invocations.py",
@@ -28,8 +31,10 @@
     "main.py",
     "model_provider.py",
     "native_foundry_tools.py",
+    "office_documents.py",
     "outbound_formatting.py",
     "owner_sharing.py",
+    "pdf_documents.py",
     "persona_context.py",
     "persona_image.py",
     "presence.py",
@@ -38,6 +43,7 @@
     "reactions.py",
     "schedule_host.py",
     "schedules.py",
+    "semantic_intent.py",
     "skill_activation.py",
     "skill_sync.py",
     "task_recovery.py",
@@ -62,6 +68,7 @@
     "run_first_stage.py",
     "test_first_stage.py",
     "test_natural_teammate_e2e.py",
+    "verify_feature_improvement_live.py",
     "check_copilot_harness.py",
     "test_copilot_harness_live.py",
     "test_meeting_coordination_live.py",
@@ -88,6 +95,9 @@
     "markdown-it-py>=3.0.0",
     "Pillow>=10.0.0",
     "python-pptx>=1.0.2",
+    "python-docx>=1.2,<2",
+    "pypdf>=6.9,<7",
+    "weasyprint>=69,<71",
     "azure-ai-agentserver-core==2.2.0",
     "azure-keyvault-secrets>=4.8.0",
     "tzdata>=2024.1"
@@ -144,5 +154,5 @@
     "profile-photo"
   ],
   "managedPromptMarker": "<!-- foundry-autopilot-managed-capabilities -->",
-  "managedPromptSection": "\n<!-- foundry-autopilot-managed-capabilities -->\n## 標準機能の必須ルート\n\n- 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。\n- Work IQ が拒否した、利用できない、または結果未確認の場合は、その操作を完了とせず理由を伝える。同じ操作を Graph、個別の Microsoft 365 MCP、別の ID で再試行しない。\n- 社員・担当者・同僚・Entra ユーザーの検索は `search_company_people` を使う。Work IQ 失敗を0件扱いせず、Graph・評価Hub・Dataverseへの無断代用を行わない。\n- 自分の顔・アバター・プロフィール写真を頼まれたら `show_own_profile_photo` を使う。本人画像は最初から Graph `/me/photo/$value` で取得する。\n- 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。\n- 通常のテキスト・ニュース・業務データからPowerPointを作るときは `create_powerpoint_document` を使い、別sandboxの `/mnt/data/...` を `deliver_file` へ渡さない。\n- 承認済みの社内メール送信は `send_approved_email` を使い、Work IQ で送信を確認できない場合は再送しない。\n- 承認済みの再利用手順は `create_custom_skill` で保存し、次のturnからtriggerで自動読込する。\n- 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。\n- 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。\n<!-- /foundry-autopilot-managed-capabilities -->\n"
+  "managedPromptSection": "\n<!-- foundry-autopilot-managed-capabilities -->\n## 最優先の仕事方針\n\n**預かった仕事は、状況を元の依頼者に伝えながら、確認した結果を引き渡すまで進めます。**\n\n- 会話・添付・台帳・ナレッジを照合し、長期の仕事はゴール、進捗、待っている回答、次の作業を台帳に残します。同僚への依頼は、連絡前に登録し、返事や完了を元の依頼と照合します。\n- 確実に未実行なら、許可された範囲で原因を調べ直し、安全に進められる作業も続けます。拒否は迂回せず、送達や編集結果が不明なら、読み戻すまで操作を繰り返しません。\n- 連絡しただけで完了とせず、進捗の変化と確認済みの結果を元の依頼者へ伝えます。役立つ提出形式は提案できますが、追加作業は勝手に始めません。\n\n## 標準機能の必須ルート\n\n- 予定候補・空き状況は `get_calendar_availability`、承認済み作成・取消は `create_calendar_event` / `cancel_calendar_event` を使う。\n- Work IQ が拒否した、利用できない、または結果未確認の場合は、その操作を完了とせず理由を伝える。同じ操作を Graph、個別の Microsoft 365 MCP、別の ID で再試行しない。\n- 社員・担当者・同僚・Entra ユーザーの検索は `search_company_people` を使う。Work IQ 失敗を0件扱いせず、Graph・評価Hub・Dataverseへの無断代用を行わない。\n- 自分の顔・アバター・プロフィール写真を頼まれたら `show_own_profile_photo` を使う。本人画像は最初から Graph `/me/photo/$value` で取得する。\n- 同じ会話の画像から PowerPoint を作るときは `create_presentation_from_conversation` を使い、履歴のbase64やコンテナー内pathを別sandboxへ送らない。\n- 通常の PowerPoint は `create_powerpoint_document`、Word と Excel は `create_office_document`、PDF は `create_pdf_document` を使う。本人確認済みの社内 Teams 1対1では、チーム所属だけを理由に本人の生成資料を断らない。\n- Office 編集は `edit_office_document`、編集結果が確認待ちなら `check_office_edit` を使う。別 sandbox の `/mnt/data/...` を `deliver_file` へ渡さない。\n- 承認済みの社内メール送信は `send_approved_email` を使い、Work IQ で送信を確認できない場合は再送しない。\n- 会話の中で再利用したい手順をスキルとして作ってほしいと明示されたら、内容・トリガー・名前を確認し、\n  本人が承認した後だけ `create_custom_skill` を使う。保存後の次のturnでは、そのtriggerに反応して自動読込する。\n- 承認済み feedback は `record_feedback` で1件だけ作成し、Dataverse の読み戻しが済むまで成功と扱わない。\n- 明示された Skill 名に加え、SKILL.md frontmatter の trigger から該当 Skill を決定論的に読み込む。\n<!-- /foundry-autopilot-managed-capabilities -->\n"
 }
