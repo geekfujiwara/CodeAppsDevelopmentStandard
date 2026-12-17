@@ -3,9 +3,29 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 from .work_identity_visualization import Snapshot
+
+
+_LABEL_LIMIT = 22
+_URL = re.compile(r"https?://[^\s<>「」『』。，！？]+", re.I)
+_NON_LABELS = frozenset({
+    "お疲れさまです", "お疲れ様です", "こんにちは", "ありがとうございます", "承知しました",
+    "了解しました", "確認しました", "確認", "回答", "補足", "日報", "thanks", "thank you", "ok",
+})
+
+
+def _knowledge_label(excerpt: str, categories: tuple[str, ...]) -> str:
+    for fragment in re.split(r"[。！？!?：:;\r\n]|\.(?=\s|$)", _URL.sub("。", excerpt)):
+        text = re.sub(r"^(?:(?:\d+[.)、]|[#>*•-]+)\s*)+", "", fragment.strip())
+        text = re.sub(r"^[^\s、,]{1,24}さん[、,]\s*", "", text)
+        phrase = re.split(r"について|を|[、,]", text, maxsplit=1)[0].strip(" \t　「」『』\"`-*_#")
+        if phrase.casefold() in _NON_LABELS or not any(char.isalpha() for char in phrase):
+            continue
+        return phrase if len(phrase) <= _LABEL_LIMIT else phrase[:_LABEL_LIMIT - 1].rstrip() + "…"
+    return categories[0] if categories else "発言"
 
 
 def render_knowledge_html(snapshot: Snapshot, *, team: bool) -> bytes:
@@ -53,7 +73,8 @@ def render_knowledge_html(snapshot: Snapshot, *, team: bool) -> bytes:
             for item in displayed
         ],
         "references": [
-            {"number": index, "url": item.link, "excerpt": item.excerpt}
+            {"number": index, "url": item.link, "excerpt": item.excerpt,
+             "label": _knowledge_label(item.excerpt, item.topics + item.practices)}
             for index, item in enumerate(references, 1)
         ],
         "scope": f"{snapshot.start:%Y/%m/%d} – {snapshot.end:%Y/%m/%d} / {snapshot.reviewed_sources} チャット / {len(snapshot.observations)} 発言",
@@ -130,47 +151,61 @@ html[data-theme="dark"] {
   --cp-highlight: rgba(253, 142, 161, 0.12);
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--cp-bg); color: var(--cp-text); font-family: "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; }
-header { padding: 18px 24px 16px; background: var(--cp-surface); border-bottom: 1px solid var(--cp-border); }
-h1 { margin: 4px 0; font-size: clamp(22px, 2.2vw, 30px); }
-.eyebrow { color: var(--cp-accent); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+body {
+  --cp-graph-bg: color-mix(in srgb, var(--cp-bg-elevated) 90%, var(--cp-link));
+  --cp-graph-soft: color-mix(in srgb, var(--cp-surface) 93%, var(--cp-link));
+  --cp-graph-active: color-mix(in srgb, var(--cp-surface) 76%, var(--cp-link));
+  --cp-graph-border: color-mix(in srgb, var(--cp-border) 85%, var(--cp-link));
+  --cp-graph-line: color-mix(in srgb, var(--cp-border-strong) 66%, var(--cp-link));
+  --cp-graph-ink: color-mix(in srgb, var(--cp-text) 80%, var(--cp-link));
+  margin: 0; background: var(--cp-graph-bg); color: var(--cp-text);
+  font-family: "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+header { padding: 16px 24px 12px; background: var(--cp-surface); border-top: 3px solid var(--cp-link); border-bottom: 1px solid var(--cp-graph-border); }
+h1 { margin: 4px 0; font-size: clamp(22px, 2.2vw, 30px); color: var(--cp-graph-ink); }
+.eyebrow { color: var(--cp-link); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
 .muted { color: var(--cp-text-muted); line-height: 1.55; font-size: 13px; }
 .metrics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.metric { min-width: 110px; background: var(--cp-bg); border: 1px solid var(--cp-border); border-radius: .625rem; padding: 8px 12px; font-size: 12px; color: var(--cp-text-muted); }
-.metric strong { display: block; color: var(--cp-text); font-size: 20px; }
-.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr) 320px; min-height: 620px; height: calc(100vh - 160px); }
+.metric { min-width: 110px; background: var(--cp-graph-soft); border: 1px solid var(--cp-graph-border); border-radius: .625rem; padding: 8px 12px; font-size: 12px; color: var(--cp-text-muted); }
+.metric strong { display: block; color: var(--cp-link); font-size: 20px; }
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr) 330px; min-height: 620px; height: calc(100vh - 160px); }
 aside { background: var(--cp-surface); padding: 20px; overflow: auto; }
-.left { border-right: 1px solid var(--cp-border); }
-.right { border-left: 1px solid var(--cp-border); }
+.left { border-right: 1px solid var(--cp-graph-border); }
+.right { border-left: 1px solid var(--cp-graph-border); }
 h2 { font-size: 15px; margin: 20px 0 10px; }
-input[type=search], button { font: inherit; border: 1px solid var(--cp-border-strong); border-radius: .625rem; padding: 9px 10px; background: var(--cp-surface); color: var(--cp-text); }
+input[type=search], button { font: inherit; border: 1px solid var(--cp-graph-line); border-radius: .625rem; padding: 9px 10px; background: var(--cp-graph-soft); color: var(--cp-text); }
 input[type=search] { width: 100%; }
 button { cursor: pointer; }
-button:hover, button:focus-visible { border-color: var(--cp-accent); outline-color: var(--cp-accent); }
+button:hover { border-color: var(--cp-link); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--cp-link); outline-offset: 2px; }
 label.filter { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
-input[type=checkbox] { accent-color: var(--cp-accent); }
-.legend { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--cp-accent); border-radius: 50%; }
-.legend.topic { transform: rotate(45deg); border-radius: 2px; }
-.legend.statement { border-radius: 2px; border-color: var(--cp-border-strong); }
-.canvas { overflow: hidden; position: relative; background: var(--cp-bg-elevated); min-height: 500px; }
+input[type=checkbox] { accent-color: var(--cp-link); }
+.legend { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--cp-link); border-radius: 50%; background: var(--cp-link); }
+.legend.topic { transform: rotate(45deg); border-radius: 2px; background: var(--cp-graph-active); }
+.legend.statement { border-radius: 2px; border-color: var(--cp-graph-line); background: var(--cp-graph-soft); }
+.canvas { overflow: hidden; position: relative; background: var(--cp-graph-bg); min-height: 500px; }
 svg { width: 100%; height: 100%; display: block; touch-action: none; }
-svg line { stroke: var(--cp-border-strong); stroke-width: 1.5; }
-svg line.directory { stroke: var(--cp-accent); stroke-dasharray: 6 5; }
+svg line { stroke: var(--cp-graph-line); stroke-width: 1.5; }
+svg line.directory { stroke: var(--cp-link); stroke-dasharray: 6 5; }
 svg .node { cursor: grab; }
 svg .node:focus { outline: none; }
-svg .node:focus circle, svg .node:focus rect, svg .node:focus polygon { stroke-width: 4; }
-svg circle, svg polygon { fill: var(--cp-accent-soft); stroke: var(--cp-accent); stroke-width: 2; }
-svg rect { fill: var(--cp-surface); stroke: var(--cp-border-strong); stroke-width: 2; }
-svg text { fill: var(--cp-text); font-size: 15px; pointer-events: none; paint-order: stroke; stroke: var(--cp-bg-elevated); stroke-width: 4px; stroke-linejoin: round; }
-.card { background: var(--cp-bg); border: 1px solid var(--cp-border); border-radius: 16px; padding: 16px; overflow-wrap: anywhere; }
-.tag { color: var(--cp-accent); font-size: 12px; font-weight: 700; }
+svg .node:focus > :is(circle, rect, polygon),
+svg .node[aria-current=true] > :is(circle, rect, polygon) { stroke: var(--cp-graph-ink); stroke-width: 4; }
+svg circle { fill: var(--cp-link); stroke: var(--cp-link); stroke-width: 2; }
+svg polygon { fill: var(--cp-graph-active); stroke: var(--cp-link); stroke-width: 2; }
+svg rect { fill: var(--cp-graph-soft); stroke: var(--cp-graph-line); stroke-width: 2; }
+svg text { fill: var(--cp-graph-ink); font-size: 15px; pointer-events: none; paint-order: stroke; stroke: var(--cp-graph-bg); stroke-width: 4px; stroke-linejoin: round; }
+svg .person text { font-weight: 700; }
+.card { background: var(--cp-graph-soft); border: 1px solid var(--cp-graph-border); border-radius: 16px; padding: 16px; overflow-wrap: anywhere; }
+.tag { display: inline-block; padding: 4px 8px; border-radius: .625rem; background: var(--cp-graph-active); color: var(--cp-graph-ink); font-size: 12px; font-weight: 700; }
 .relation { border-top: 1px solid var(--cp-border); padding: 12px 0; }
 a { color: var(--cp-link); overflow-wrap: anywhere; }
 li { margin: 12px 0; }
+#evidence li + li { border-top: 1px dashed var(--cp-graph-border); padding-top: 8px; }
 .toolbar { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
 .questions { display: grid; gap: 6px; }
 .questions button { text-align: start; }
-.questions button[aria-pressed=true] { background: var(--cp-accent-soft); border-color: var(--cp-accent); }
+.questions button[aria-pressed=true] { background: var(--cp-graph-active); border-color: var(--cp-link); }
 .empty { position: absolute; inset: 20px auto auto 20px; }
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; height: auto; } .left, .right { border: 0; } .canvas { height: 620px; } }
 </style></head>
@@ -180,7 +215,7 @@ li { margin: 12px 0; }
 <input id="search" type="search" placeholder="キーワードを入力">
 <h2>表示するノード</h2><div id="filters"></div><button id="reset" type="button">全体表示に戻す</button>
 <h2>問いから探す</h2><div class="questions" id="questions"></div>
-<p class="muted">ノードを選ぶと関連する発言と根拠を表示します。ドラッグで移動、ホイールまたはボタンで拡大縮小できます。</p>
+<p class="muted">発言ノードは内容のキーワードで表示します。ノードを選ぶと関連する発言と元の根拠を確認できます。ドラッグで移動、ホイールまたはボタンで拡大縮小できます。</p>
 <h2>調査範囲</h2><p class="muted" id="limits"></p><p class="muted" id="omitted"></p></aside>
 <main class="canvas" aria-label="人物と話題のナレッジグラフ"><svg id="graph" role="group" aria-label="人物・話題・発言の関係"></svg>
 <p id="empty" class="muted empty" role="status" hidden>条件に合う根拠はありません。検索や表示条件を変更してください。</p>
@@ -220,8 +255,11 @@ li { margin: 12px 0; }
   const nodes = [
     ...data.people.map(person => ({id: "p:" + person.id, kind: "person", name: person.name, value: person})),
     ...data.topics.map(topic => ({id: "t:" + topic.name, kind: "topic", name: topic.name, value: topic})),
-    ...data.statements.map(statement => ({id: "s:" + statement.reference, kind: "statement",
-      name: (refs.get(statement.reference) || {}).excerpt || "発言", value: statement}))
+    ...data.statements.map(statement => {
+      const ref = refs.get(statement.reference);
+      return {id: "s:" + statement.reference, kind: "statement",
+        name: ref?.label || "発言", excerpt: ref?.excerpt || "", value: statement};
+    })
   ];
   const edges = [
     ...data.reports.map(person => ({from: "p:" + data.manager, to: "p:" + person, refs: [], directory: true})),
@@ -292,7 +330,7 @@ li { margin: 12px 0; }
       if (!ref) continue;
       const li = document.createElement("li"), a = document.createElement("a");
       a.href = ref.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-      a.textContent = "根拠 " + number;
+      a.textContent = ref.label;
       li.append(a, document.createTextNode(ref.excerpt ? " — " + ref.excerpt : ""));
       evidence.appendChild(li);
     }
@@ -301,7 +339,8 @@ li { margin: 12px 0; }
   function draw() {
     const query = search.value.trim().toLocaleLowerCase();
     const candidates = sources.get(question) ?? nodes;
-    const matched = new Set(candidates.filter(node => !query || node.name.toLocaleLowerCase().includes(query)).map(node => node.id));
+    const matched = new Set(candidates.filter(node => !query ||
+      node.name.toLocaleLowerCase().includes(query) || node.excerpt?.toLocaleLowerCase().includes(query)).map(node => node.id));
     for (const [id, button] of questionButtons) button.setAttribute("aria-pressed", String(id === question));
     const neighbors = new Set(selected ? [selected] : []);
     if (selected) for (const edge of edges) {
@@ -330,15 +369,18 @@ li { margin: 12px 0; }
     for (const node of visible) {
       const point = positions.get(node.id), group = element("g", {
         class: "node " + node.kind, tabindex: "0", role: "button", "aria-label": names[node.kind] + " " + node.name,
+        "aria-current": String(selected === node.id),
         transform: `translate(${point.x},${point.y})`, opacity: selected && !neighbors.has(node.id) ? .18 : 1
       }, layer);
       if (node.kind === "person") element("circle", {r: 17}, group);
       else if (node.kind === "topic") element("polygon", {points:"0,-16 16,0 0,16 -16,0"}, group);
       else element("rect", {x:-9, y:-9, width:18, height:18, rx:3}, group);
       element("title", {}, group).textContent = node.name;
-      const label = element("text", {x: 22, y: 5}, group);
-      label.textContent = node.kind === "statement" ? "#" + node.value.reference :
-        node.name.length > 22 ? node.name.slice(0, 21) + "…" : node.name;
+      const statement = node.kind === "statement";
+      const left = statement && (point.x > 1040 || (point.x >= 240 && point.x < 640));
+      const label = element("text", {x: left ? -14 : statement ? 14 : 22, y: 5, "text-anchor": left ? "end" : "start"}, group);
+      const limit = statement ? 15 : 22, characters = Array.from(node.name);
+      label.textContent = characters.length > limit ? characters.slice(0, limit - 1).join("") + "…" : node.name;
       group.addEventListener("click", () => select(node));
       group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(node); } });
       group.addEventListener("pointerdown", event => {
