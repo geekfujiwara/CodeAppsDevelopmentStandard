@@ -690,7 +690,8 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
         found = await service.collect()
         source = visual.Source(GROUP, None, frozenset({PERSON}))
         found.snapshot.observations = [
-            visual.Observation(source, str(i), PERSON, NOW, ("開発・設計",), (), f"設計について {i}")
+            visual.Observation(source, str(i), PERSON, NOW, ("開発・設計",), (),
+                               "https://example.test/reference" if i == 0 else f"設計について {i}")
             for i in range(45)
         ]
         html = render_knowledge_html(found.snapshot, team=False).decode("utf-8")
@@ -703,6 +704,8 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
         for item in data["statements"]:
             self.assertEqual(item["person"], PERSON)
             self.assertIn("/19%3Agroup%40thread.v2/", references[item["reference"]]["url"])
+        first = references[data["statements"][0]["reference"]]
+        self.assertEqual(first["label"], "開発・設計")
 
     async def test_html_graph_centers_verified_manager_without_inventing_conversation(self):
         from _world_visualization_test_pkg.work_knowledge_html import render_knowledge_html
@@ -783,13 +786,20 @@ class WorkIdentityRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 service.fetch, client, "graph", DM, TENANT, AGENT, USER, {"example.com"},
                 NOW - timedelta(days=30), NOW, team_members=team,
             )
+        statement = visual.Observation(
+            visual.Source(GROUP, None, frozenset({PERSON})), "500", PERSON, NOW,
+            ("試験・改善",), (), "お疲れさまです。日報転送の照合コードを確認しました。再送判定も更新しました。",
+        )
+        found.snapshot.observations.extend((statement, replace(
+            statement, message="501", excerpt="日報転送の照合コードについて手順をまとめました。",
+        )))
         html = render_knowledge_html(found.snapshot, team=True).decode()
         data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', html, re.S)
         code = re.findall(r"<script>(.*?)</script>", html, re.S)[-1]
         assert data
         harness = r"""
 class Element {
-  constructor() { this.children = []; this.events = {}; this.value = ""; this.textContent = ""; }
+  constructor(tag = "") { this.tag = tag; this.children = []; this.events = {}; this.value = ""; this.textContent = ""; }
   appendChild(x) { this.children.push(x); return x; }
   append(...xs) { this.children.push(...xs); }
   replaceChildren() { this.children = []; }
@@ -802,8 +812,8 @@ const window = {events: {}, addEventListener(k,v) { this.events[k] = v; },
   removeEventListener(k) { delete this.events[k]; }};
 const document = {
   getElementById(id) { return ids[id] ||= new Element(); },
-  createElement() { return new Element(); },
-  createElementNS() { return new Element(); },
+  createElement(tag) { return new Element(tag); },
+  createElementNS(_, tag) { return new Element(tag); },
   createTextNode(value) { return {textContent: value}; }
 };
 document.getElementById("graph-data").textContent = DATA;
@@ -814,6 +824,27 @@ const node = buttons()[0];
 if (!node) throw Error("No graph node");
 node.events.click();
 if (!ids.evidence.children.length) throw Error("No evidence after selection");
+const keyword = "日報転送の照合コード";
+const statementLabels = () => buttons().filter(x => x.class === "node statement")
+  .map(x => x.children.find(child => child.tag === "text").textContent);
+if (!statementLabels().includes(keyword) || statementLabels().some(text => /^#\d+$/.test(text)))
+  throw Error("Expected readable source labels instead of numeric graph references");
+const statements = buttons().filter(x => x["aria-label"] === "発言 " + keyword);
+if (statements.length !== 2) throw Error("Identical keywords merged different evidence");
+statements[0].events.keydown({key: "Enter", preventDefault() {}});
+const source = ids.evidence.children[0]?.children[0];
+if (ids["detail-title"].textContent !== keyword || source?.textContent !== keyword ||
+    buttons().find(x => x["aria-current"] === "true")?.["aria-label"] !== "発言 " + keyword ||
+    !new URL(source.href).pathname.endsWith("/500") ||
+    !ids.evidence.children[0].children[1].textContent.includes("再送判定も更新しました"))
+  throw Error("The keyword did not preserve the full evidence and exact Teams source");
+statements[1].events.click();
+if (!new URL(ids.evidence.children[0].children[0].href).pathname.endsWith("/501"))
+  throw Error("The repeated keyword opened the wrong source");
+ids.search.value = "再送判定";
+ids.search.events.input();
+if (!statementLabels().includes(keyword)) throw Error("Search lost the full evidence text");
+ids.reset.events.click();
 const fullCount = buttons().length;
 const recent = ids.questions.children.find(button => button.textContent.includes("最近"));
 recent.events.click();
