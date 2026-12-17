@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -99,15 +100,14 @@ def calendar_address(alias: str, requester: str, teammate: str, domains: set[str
     return address
 
 
-async def work_iq_payload(
-    token: str, agent: str, tool: str, arguments: dict[str, Any],
-) -> dict[str, Any]:
+@asynccontextmanager
+async def verified_work_iq_session(token: str, agent: str, *, timeout: float = 60.0):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
     async with httpx2.AsyncClient(
         headers={"Authorization": f"Bearer {token}"},
-        timeout=httpx2.Timeout(60.0),
+        timeout=httpx2.Timeout(timeout, connect=15.0),
         follow_redirects=False,
     ) as http_client:
         async with streamable_http_client(
@@ -123,9 +123,16 @@ async def work_iq_payload(
                     and isinstance(rows[0], dict) and rows[0].get("statusCode") == 200
                     and isinstance(rows[0].get("data"), dict) and rows[0]["data"].get("id") == agent
                 )
-                result = await session.call_tool(tool, arguments) if verified else None
-    if result is None:
-        raise CalendarWriteBlocked("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+                if not verified:
+                    raise CalendarWriteBlocked("workiq-agent-identity", "Work IQ did not verify the hired agent identity.")
+                yield session
+
+
+async def work_iq_payload(
+    token: str, agent: str, tool: str, arguments: dict[str, Any],
+) -> dict[str, Any]:
+    async with verified_work_iq_session(token, agent) as session:
+        result = await session.call_tool(tool, arguments)
     payload = result.structured_content
     status = payload.get("statusCode") if isinstance(payload, dict) else None
     if type(status) is int and status >= 400:
@@ -204,6 +211,14 @@ def build_calendar_write_tools(
     ):
         return []
     domains = {item.strip().lower() for item in internal_domains.split(",") if item.strip()}
+    attempted: set[tuple[str, str]] = set()
+
+    def claim(operation: str, target: str) -> None:
+        key = (operation, target)
+        if key in attempted:
+            raise CalendarWriteBlocked("calendar-write-already-attempted",
+                                       "The same Work IQ write was already attempted this turn.")
+        attempted.add(key)
 
     def evidence(operation: str, outcome: str) -> None:
         marker = (_CREATE_MARKER if operation == "create" else _CANCEL_MARKER).search(question)
@@ -238,8 +253,10 @@ def build_calendar_write_tools(
             token = await graph_token(WORK_IQ_SCOPE)
             if not token:
                 raise CalendarWriteBlocked("workiq-consent", "No delegated Work IQ token is available.")
+            payload = json.dumps(body, ensure_ascii=False)
+            claim("create", payload)
             result = await work_iq_payload(token, agent, "create_entity", {
-                "parentUrl": "/me/events", "jsonBody": json.dumps(body, ensure_ascii=False),
+                "parentUrl": "/me/events", "jsonBody": payload,
             })
             event = result.get("data")
             actual_start = event.get("start") if isinstance(event, dict) else None
@@ -262,6 +279,7 @@ def build_calendar_write_tools(
             if not token:
                 raise CalendarWriteBlocked("workiq-consent", "No delegated Work IQ token is available.")
             event_id = await work_iq_find_event(token, agent, params.subject)
+            claim("cancel", event_id)
             result = await work_iq_payload(
                 token, agent, "delete_entity", {"entityUrl": f"/me/events/{quote(event_id, safe='')}"}
             )

@@ -35,12 +35,13 @@ class Requester:
     email: str
 
 
-async def resolve_requester(client, token: str, activity, agent: str, tenant: str, domains: set[str]) -> Requester:
-    caller = getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
+async def resolve_requester(client, token: str, activity, agent: str, tenant: str, domains: set[str],
+                            *, redeemed_owner_id: str = "") -> Requester:
+    caller = redeemed_owner_id or getattr(getattr(activity, "from_property", None), "aad_object_id", "") or ""
     conversation = getattr(activity, "conversation", None)
     chat_id = getattr(conversation, "id", "") or ""
     kind = str(getattr(conversation, "conversation_type", "") or "").casefold()
-    if (getattr(activity, "type", None) != "message"
+    if (getattr(activity, "type", None) != ("event" if redeemed_owner_id else "message")
             or not str(getattr(activity, "channel_id", "") or "").startswith("msteams")
             or kind not in {"personal", "oneonone"}
             or not re.fullmatch(r"[0-9a-fA-F-]{36}", caller)
@@ -59,6 +60,65 @@ async def resolve_requester(client, token: str, activity, agent: str, tenant: st
             or email.rpartition("@")[2] not in domains):
         raise AgentChatError("requester-not-internal", "The requester is not a verified internal member.")
     return Requester(caller, str(profile.get("displayName") or email).strip(), email)
+
+
+def is_private_routine_origin(activity, record: dict) -> bool:
+    reference = record.get("reference") or {}
+    conversation = reference.get("conversation") or {}
+    origin = getattr(activity, "conversation", None)
+    owner = record.get("owner_id")
+    return bool(
+        getattr(activity, "type", None) == "event"
+        and str(getattr(activity, "channel_id", "") or "").startswith("msteams")
+        and owner and owner == (reference.get("user") or {}).get("aadObjectId")
+        and (reference.get("user") or {}).get("id")
+        and conversation.get("id") and conversation["id"] == getattr(origin, "id", None)
+        and str(conversation.get("conversationType") or "").casefold() in {"personal", "oneonone"}
+        and str(getattr(origin, "conversation_type", None) or "").casefold() in {"personal", "oneonone"}
+        and not getattr(origin, "is_group", False)
+    )
+
+
+async def read_verified_history(client, token: str, activity, requester: Requester, agent: str,
+                                *, source_id: str = "") -> tuple[list[dict[str, str]], str]:
+    import html
+    from datetime import datetime, timezone
+    from .meeting_graph import moment
+
+    url = f"{GRAPH_BASE}/chats/{quote(activity.conversation.id, safe='')}/messages"
+    headers = {"Authorization": f"Bearer {token}"}
+    cutoff = getattr(activity, "timestamp", None) or datetime.now(timezone.utc)
+    response = await client.get(url, headers=headers, params={"$top": 12, "$orderby": "createdDateTime desc"})
+    response.raise_for_status()
+    payload = response.json()
+    rows = payload.get("value") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("Teams did not return verifiable conversation context.")
+    if source_id and all(row.get("id") != source_id for row in rows):
+        original = await client.get(f"{url}/{quote(source_id, safe='')}", headers=headers)
+        if original.status_code != 404:
+            original.raise_for_status()
+            source = original.json()
+            if not isinstance(source, dict) or source.get("id") != source_id:
+                raise ValueError("Teams did not verify the original task message.")
+            if ((source.get("from") or {}).get("user") or {}).get("id") == requester.id:
+                rows = [*rows, source]
+    history = []
+    last_message = ""
+    for row in reversed(rows):
+        sender = ((row.get("from") or {}).get("user") or {}).get("id")
+        if (sender not in {requester.id, agent} or row.get("deletedDateTime") or row.get("id") == activity.id
+                or not row.get("createdDateTime") or moment(row["createdDateTime"]) >= cutoff):
+            continue
+        body = (row.get("body") or {}).get("content", "")
+        if isinstance(body, str):
+            item = {"role": "user" if sender == requester.id else "assistant",
+                    "content": html.unescape(re.sub(r"<[^>]*>", "", body))[:8000]}
+            if isinstance(row.get("id"), str) and not row.get("lastEditedDateTime") and not row.get("attachments"):
+                item.update(message_id=row["id"], sent_at=row["createdDateTime"])
+            history.append(item)
+            last_message = str(row.get("id") or "") if sender != requester.id else ""
+    return history, last_message
 
 
 def notice_text(message: str) -> str | None:

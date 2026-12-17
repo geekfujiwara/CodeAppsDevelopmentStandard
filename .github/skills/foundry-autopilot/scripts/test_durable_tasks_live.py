@@ -14,9 +14,16 @@ from pathlib import Path
 from requests import RequestException
 
 from run_first_stage import approval, skill_root
-from scaffold_ai_teammate import load_dotenv
 from test_first_stage import Acceptance, GRAPH, plain, require
-from test_natural_teammate_e2e import assert_natural_prompt, plain_text, tool_names_from_hub, wait_agent_reply, wait_hub_turn
+from test_natural_teammate_e2e import (
+    assert_natural_prompt,
+    plain_text,
+    tool_names_from_hub,
+    verify_harness_runtime,
+    assert_plan_once,
+    wait_agent_reply,
+    wait_hub_turn,
+)
 
 
 def main() -> int:
@@ -31,8 +38,10 @@ def main() -> int:
         print("Plan: natural Teams task intake ('こんな流れでいいですか？' -> 'いいよ！'), unrelated small talk, natural recall, and completion without test IDs.")
         return 0
     root = skill_root(args.target)
+    sys.path.insert(0, str(root / "scripts"))
     sys.path.insert(0, str(root.parent / "standard" / "scripts"))
     import auth_helper
+    from scaffold_ai_teammate import load_dotenv
 
     env = load_dotenv(args.env or args.target / ".env")
     os.environ.update(env)
@@ -56,8 +65,9 @@ def main() -> int:
         replies = wait_agent_reply(owner_token, test.chat, test.agent, message["createdDateTime"])
         reply_text = plain_text((replies[-1].get("body") or {}).get("content") or "")
         require(bool(plain(reply_text)), "No final Teams reply was delivered.")
-        record = wait_hub_turn(dv_url, dv_token, p, test.key, message["createdDateTime"], prompt)
+        record = wait_hub_turn(dv_url, dv_token, p, test.key, message["createdDateTime"], prompt, conversation_id=test.chat)
         require(record is not None, f"Hub turn was not recorded for step {step}.")
+        verify_harness_runtime(test, record)
         tools = tool_names_from_hub(record, p)
         if require_tool:
             require(require_tool in tools, f"The Teams turn did not verify {require_tool}; got {tools}.")
@@ -67,11 +77,11 @@ def main() -> int:
     goal_keyword = "水曜の定例アジェンダ"
     try:
         plan_reply, plan_tools, _ = natural_turn(
-            "task-plan-or-intake",
+            "task-plan",
             "来週の水曜の定例アジェンダ候補を整理して進めていきたいんだけど、忘れないように預かって進めてもらえる？",
         )
-        if "accept_entrusted_task" not in plan_tools:
-            natural_turn("task-casual-ok", "いいよ！その流れでお願い☺️", require_tool="accept_entrusted_task")
+        assert_plan_once(plan_reply, plan_tools)
+        natural_turn("task-casual-ok", "いいよ！その流れでお願い☺️", require_tool="accept_entrusted_task")
         natural_turn("task-topic", "あ、ちょっと雑談なんだけど、雨の日に気分が上がる飲み物って何がおすすめ？")
         recalled_reply, _, _ = natural_turn(
             "task-recall",

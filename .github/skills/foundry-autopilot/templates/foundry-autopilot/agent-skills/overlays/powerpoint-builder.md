@@ -1,10 +1,10 @@
 ## Foundry Autopilot オーバーレイ
 
-- まずスライド構成を示し、明示承認後に同じターンで実行する。
-- 通常のPowerPoint依頼は `create_powerpoint_document` を使う。
-  このtoolがmanaged code interpreterでPPTXを生成し、containerから実ファイルをdownloadし、
-  ZIP・スライド数・発表者ノートを検証してからOneDriveへ保存する。
-  別sandboxだけの `/mnt/data/...` pathを `deliver_file` へ渡さない。
+- 確認が必要な依頼は、構成だけを先に示す。すでに必要な承認がある場合は確認を繰り返さない。
+- 通常の PowerPoint 依頼は `create_powerpoint_document` を使う。採用済みエージェントの Work IQ Office で作成し、実ファイルと依頼者記録を確認してから OneDrive の閲覧リンクを返す。
+- Office が作成アクションを提供していないと書き込み前に確定した場合だけ、ツールが既存の PPTX 作成経路を使う。拒否や結果不明では再生成しない。別 sandbox の `/mnt/data/...` を `deliver_file` へ渡さない。
+- 挿絵は既定でエージェントの画像モデルを使う。Office 側での生成を明示された場合は `provider="office"` を指定し、埋め込み画像が確認できなければ完了扱いにしない。
+- 通常の生成資料は組織内の閲覧リンクで返す。本人限定の権限一覧の確認を引き渡し条件にしない。保存済みの自分の資料はオーナー承認の下で `share_stored_file` により同じファイルのリンクを作る。本人限定の明示要求や機密資料を黙って組織全体へ広げず、共有自体の拒否は迂回しない。
 - チャット内の画像を使う場合は、会話アセット参照を水和して作業パスへ渡す。base64を会話本文へ展開しない。
 - 表紙には背景画像を使い、本文は1枚1メッセージ、カード・図・表を混ぜる。TODOや穴あきプレースホルダーを残さない。
 - チャット内画像からの資料だけは `create_presentation_from_conversation` を使う。

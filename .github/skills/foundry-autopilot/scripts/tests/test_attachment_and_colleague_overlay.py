@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from overlay_fixtures import semantic_scope
+
 OVERLAY_PKG = (
     Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 )
@@ -78,8 +80,11 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
             "お願いします！",
             "いいよ、そのまま送って",
         ):
-            self.assertIsNone(self.uc.guard_work_iq_write("workiq-create_entity", chat_args, message=msg, channel="msteams"))
-            self.assertIsNone(self.uc.guard_work_iq_write("send_colleague_teams_message", {}, message=msg, channel="msteams"))
+            with semantic_scope(self.pkg, msg):
+                for tool, args in (("workiq-create_entity", chat_args), ("send_colleague_teams_message", {})):
+                    self.assertIsNone(self.uc.guard_work_iq_write(
+                        tool, args, message=msg, channel="msteams", semantic_authorized=True,
+                    ))
 
         for refused in ("送信しないでください", "返信していいですか？", "送らないで", "試してくれる？"):
             self.assertIsNotNone(self.uc.guard_work_iq_write("workiq-create_entity", chat_args, message=refused, channel="msteams"))
@@ -158,7 +163,7 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(201, json={"id": "up-1", "name": "gear_spec.md"})
                 if request.method == "POST" and path == "/v1.0/me/drive/items/up-1/createLink":
                     return httpx.Response(200, json={"link": {
-                        "scope": "users", "webUrl": "https://contoso-my.sharepoint.com/:u:/g/personal/agent/link1",
+                        "scope": "users", "type": "view", "webUrl": "https://contoso-my.sharepoint.com/:u:/g/personal/agent/link1",
                     }})
                 if request.method == "POST" and path.endswith("/permission/grant"):
                     return httpx.Response(200, json={"value": [{
@@ -221,6 +226,15 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("teams.microsoft.com/l/", r_send.text_result_for_llm)
                 self.assertEqual(len(posted), 1)
                 self.assertIn("gear_spec.md", posted[0])
+                with patch.object(
+                    self.att.MeetingGraph, "work_iq_entity",
+                    new=AsyncMock(side_effect=self.att.CalendarWriteBlocked("workiq-http-405", "unsupported")),
+                ):
+                    failed = await by_name["send_colleague_teams_message"].handler(SimpleNamespace(arguments={
+                        "recipient": "Jordan Taylor", "message": "日報をお願いします。",
+                    }))
+                self.assertEqual(failed.result_type, "failure")
+                self.assertEqual(len(posted), 1)
 
     async def test_confirmation_policy_skill_and_natural_owner_sharing_without_commands(self) -> None:
         cp = sys.modules[f"{self.pkg}.confirmation_policy"]
@@ -241,26 +255,21 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
             reloaded = await cp.load_confirmation_policy(None, [agent_skills_dir], home=tmp_path)
             self.assertEqual(reloaded.autonomy_mode, "autonomous")
 
-        for phrase in ("いいよ！その流れでお願い☺️", "いいよ！☺️", "OK、それで進めて！"):
-            self.assertIsNone(
-                self.uc.guard_work_iq_write("send_colleague_teams_message", {}, message=phrase, channel="msteams")
-            )
-
-        extracted = os_mod.extract_natural_share_request(
-            "お疲れさまです！この資料見たいんだけど共有してもらえるかな？ https://contoso-my.sharepoint.com/personal/u/Documents/a.md",
-            os_mod.expand_document_hosts("contoso.sharepoint.com"),
-        )
+        url = "https://contoso-my.sharepoint.com/personal/u/Documents/a.md"
+        request = f"この資料見たいんだけど共有してもらえるかな？ {url}"
+        with semantic_scope(self.pkg, request, share_kind="url", share_url=url, share_instruction=request):
+            extracted = os_mod.extract_natural_share_request(request, os_mod.expand_document_hosts("contoso.sharepoint.com"))
         self.assertEqual(
             extracted,
             ("url", "https://contoso-my.sharepoint.com/personal/u/Documents/a.md", ""),
         )
-        self.assertEqual(os_mod.parse_natural_share_decision("いいよ！☺️"), (True, ""))
-        self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで🙏"), (False, ""))
+        with semantic_scope(self.pkg, "いいよ！", share_decision="approve", share_instruction="いいよ！"):
+            self.assertEqual(os_mod.parse_natural_share_decision("いいよ！"), (True, ""))
+        with semantic_scope(self.pkg, "今回は見送りで", share_decision="deny", share_instruction="今回は見送りで"):
+            self.assertEqual(os_mod.parse_natural_share_decision("今回は見送りで"), (False, ""))
 
-    async def test_general_conversation_memory_isolation_web_search_and_preface_guard(self) -> None:
+    async def test_general_conversation_memory_isolation_and_web_search(self) -> None:
         gc = sys.modules[f"{self.pkg}.general_conversation"]
-        self.assertTrue(gc.should_skip_acknowledgement("おはよう☺️今日の天気は？"))
-        self.assertFalse(gc.should_skip_acknowledgement("品川の今日の天気は？"))
         self.assertTrue(gc.can_use_public_web_search("品川だよ", model_provider="azure"))
         self.assertFalse(
             gc.can_use_public_web_search("https://contoso.sharepoint.com/sites/a/b.docx", model_provider="azure")
@@ -268,33 +277,30 @@ class ColleagueMessagingAndAttachmentTests(unittest.IsolatedAsyncioTestCase):
 
         calls = []
 
-        class _FakeResp:
-            async def create(self, **kwargs):
-                calls.append(kwargs)
-                msg = (
-                    "おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！"
-                    if len(kwargs["input"]) == 1
-                    else "今日（12/13）の品川は曇りのち雨、最高13℃の予報だよ☁️☂️"
-                )
-                return SimpleNamespace(output_text=msg)
-
-        client = SimpleNamespace(responses=_FakeResp())
+        async def ask(instructions, message, history, use_web):
+            calls.append((instructions, message, history, use_web))
+            return (
+                "おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！"
+                if not history
+                else "今日（12/13）の品川は曇りのち雨、最高13℃の予報だよ☁️☂️"
+            )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             a1 = await gc.run_general_conversation(
-                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                ask=ask, model_provider="azure", display_name="Mol",
                 message="おはよう☺️今日の天気は？", reason="outside", zone_name="Asia/Tokyo",
                 current_time="2026-12-13 (Sun) 06:34", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
             )
             self.assertIn("どこの天気が知りたい", a1)
             a2 = await gc.run_general_conversation(
-                openai_client=client, model="gpt-test", model_provider="azure", display_name="Mol",
+                ask=ask, model_provider="azure", display_name="Mol",
                 message="品川だよ", reason="outside", zone_name="Asia/Tokyo",
                 current_time="2026-12-13 (Sun) 06:35", conversation_id="19:c1", caller_id=COLLEAGUE_ID, home=tmp_path,
             )
             self.assertIn("品川", a2)
-            self.assertEqual(len(calls[1]["input"]), 3)
-            self.assertEqual(calls[1].get("tools"), [{"type": "web_search"}])
+            self.assertEqual(len(calls[1][2]), 2)
+            self.assertEqual(calls[1][1], "品川だよ")
+            self.assertTrue(calls[1][3])
             self.assertEqual(gc.latest_general_assistant_reply("19:c1", REQUESTER_ID, home=tmp_path), "")
 
 

@@ -8,12 +8,14 @@ uses message timestamps and the natural prompt text itself.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,15 @@ def assert_natural_prompt(prompt: str) -> None:
     for term in FORBIDDEN_ARTIFICIAL_TERMS:
         if term.casefold() in prompt.casefold():
             raise ValueError(f"Prompt contains artificial test/tool hint {term!r}: {prompt}")
+
+
+def assert_plan_once(reply: str, tools: list[str]) -> None:
+    if "accept_entrusted_task" in tools:
+        raise ValueError("Plan-once mode registered the task before the user agreed.")
+    if re.search(r"承認します.{0,24}明示|明示.{0,24}承認します|識別子|承認コマンド", reply):
+        raise ValueError("The plan required an acknowledgement in a fixed format.")
+    if not re.search(r"(?:こんな流れ|この流れ|この進め方|この段取り|こんな感じ).{0,24}(?:[？?]|どうでしょう)", reply):
+        raise ValueError("Plan-once mode did not ask for an informal agreement to the proposed flow.")
 
 
 def plain_text(raw: str) -> str:
@@ -123,15 +134,25 @@ def wait_agent_reply(
     seen_ids: set[str] = set()
     last_new_at: float | None = None
     collected: list[dict[str, Any]] = []
+    read_failures = 0
 
     while time.monotonic() < deadline:
-        resp = requests.get(
-            f"{GRAPH}/chats/{chat_id}/messages",
-            headers={"Authorization": f"Bearer {token}"},
-            params={"$top": 12},
-            timeout=30,
-        )
+        try:
+            resp = requests.get(
+                f"{GRAPH}/chats/{chat_id}/messages",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"$top": 12},
+                timeout=30,
+            )
+        except (requests.ConnectionError, requests.Timeout) as error:
+            read_failures += 1
+            if read_failures >= 3:
+                raise
+            print(f"Teams reply read interrupted ({type(error).__name__}); retrying read only.", file=sys.stderr)
+            time.sleep(2)
+            continue
         resp.raise_for_status()
+        read_failures = 0
         items = resp.json().get("value") or []
         newer = []
         for m in reversed(items):
@@ -181,36 +202,43 @@ def wait_hub_turn(
     sent_iso: str,
     natural_prompt: str,
     *,
+    conversation_id: str,
     timeout_sec: int = 90,
 ) -> dict[str, Any] | None:
     sent_dt = datetime.fromisoformat(sent_iso.replace("Z", "+00:00")) - timedelta(seconds=5)
     floor_iso = sent_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    snippet = natural_prompt.strip().splitlines()[0][:28]
     deadline = time.monotonic() + timeout_sec
     headers = {"Authorization": f"Bearer {dv_token}", "Accept": "application/json"}
     entity = f"{prefix}_evalturns"
+    conversation_key = hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()[:40]
     while time.monotonic() < deadline:
         resp = requests.get(
             f"{dv_url.rstrip('/')}/api/data/v9.2/{entity}",
             headers=headers,
             params={
-                "$select": f"{prefix}_name,{prefix}_query,{prefix}_response,{prefix}_toolcalls,{prefix}_occurredon",
-                "$filter": f"{prefix}_agentkey eq '{agent_key}' and {prefix}_occurredon ge {floor_iso}",
+                "$select": (f"{prefix}_name,{prefix}_query,{prefix}_response,{prefix}_toolcalls,"
+                            f"{prefix}_occurredon,{prefix}_operationid,{prefix}_runtimeversion"),
+                "$filter": (f"{prefix}_agentkey eq '{agent_key}' and {prefix}_occurredon ge {floor_iso}"
+                            f" and {prefix}_conversationkey eq '{conversation_key}'"),
                 "$orderby": f"{prefix}_occurredon desc",
                 "$top": 10,
             },
             timeout=30,
         )
-        if resp.status_code == 200:
-            for row in resp.json().get("value") or []:
-                q = str(row.get(f"{prefix}_query") or "")
-                if snippet in q:
-                    return row
+        resp.raise_for_status()
+        matches = [
+            row for row in resp.json()["value"]
+            if str(row.get(f"{prefix}_query") or "").strip() == natural_prompt.strip()
+        ]
+        if len(matches) > 1:
+            raise ValueError("Multiple Evaluation Hub turns match the same Teams conversation and prompt.")
+        if matches:
+            return matches[0]
         time.sleep(3.0)
     return None
 
 
-def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str) -> list[str]:
+def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str, *, qualified: bool = False) -> list[str]:
     if not turn:
         return []
     raw = turn.get(f"{prefix}_toolcalls") or "[]"
@@ -218,7 +246,10 @@ def tool_names_from_hub(turn: dict[str, Any] | None, prefix: str) -> list[str]:
         items = json.loads(raw) if isinstance(raw, str) else raw
     except json.JSONDecodeError:
         return []
-    return [str(c.get("name") or "") for c in items if isinstance(c, dict) and c.get("success") is not False]
+    return [
+        (f"{c['server']}-" if qualified and c.get("server") else "") + str(c.get("name") or "")
+        for c in items if isinstance(c, dict) and c.get("success") is not False
+    ]
 
 
 def verify_work_identity_image(acc, *, team_graph: bool = False) -> None:
@@ -235,16 +266,104 @@ def verify_work_identity_image(acc, *, team_graph: bool = False) -> None:
         verify_work_identity_reply(acc, sent["createdDateTime"])
 
 
-def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) -> None:
-    """Attribute this unmarked Teams turn to one unambiguous executing container."""
+def monitoring_destination(acc):
     from autopilot_monitoring import ARM, LOGS, Destination, project_resource_id, select_connection
 
-    mode = "team-graph" if team_graph else "persona"
+    cached = getattr(acc, "_harness_monitor_destination", None)
+    if cached is not None:
+        return cached
     with acc.auth.get_session(f"{ARM}/.default") as arm:
         connection = select_connection(arm, project_resource_id(acc.env))
         if connection is None:
-            raise ValueError("No monitoring connection for visualization runtime verification.")
+            raise ValueError("No monitoring connection for Copilot Harness verification.")
         destination, _ = Destination.from_component(arm, connection["properties"]["target"])
+    acc._harness_monitor_destination = destination
+    return destination
+
+
+def harness_evidence_complete(
+    messages: list[str], expected_tools: list[str], *, bound_tools: tuple[str, ...] = (),
+    exactly_once: tuple[str, ...] = (),
+) -> bool:
+    turns_started = Counter(message.removeprefix("Copilot SDK turn started: ")
+                            for message in messages if message.startswith("Copilot SDK turn started: "))
+    turns_completed = Counter(message.removeprefix("Copilot SDK turn completed: ")
+                              for message in messages if message.startswith("Copilot SDK turn completed: "))
+    if not turns_started or turns_started != turns_completed or any(count != 1 for count in turns_started.values()):
+        return False
+    patterns = [
+        r"Copilot SDK tool: (\S+) call=([0-9a-f]{64})",
+        r"Copilot SDK tool completed: (\S+) success=(?:True|False) call=([0-9a-f]{64})",
+        r"Copilot Harness tool authorized: (\S+) call=([0-9a-f]{64})",
+        r"Copilot Harness tool registered: (\S+) call=([0-9a-f]{64})",
+    ]
+    counters = [Counter(match.groups() for message in messages
+                        if (match := re.fullmatch(pattern, message))) for pattern in patterns]
+    started, completed, authorized, registered = counters
+    if started != completed or any(count != 1 for count in started.values()):
+        return False
+    if any(count != 1 or started[key] != 1 for key, count in (authorized | registered).items()):
+        return False
+    successful = Counter(match.groups() for message in messages if (
+        match := re.fullmatch(r"Copilot SDK tool completed: (\S+) success=True call=([0-9a-f]{64})", message)
+    ))
+    if any(authorized[key] != 1 for key in registered & successful):
+        return False
+    if authorized - registered:
+        return False
+    observed = Counter(name for name, _ in successful)
+    guarded = Counter(name for name, _ in successful & authorized & registered)
+    attempts = Counter(name for name, _ in started)
+    return (not (Counter(expected_tools) - observed or Counter(bound_tools) - guarded)
+            and all(attempts[name] == observed[name] == 1 for name in exactly_once))
+
+
+def verify_harness_runtime(acc, turn: dict[str, Any] | None, *, bound_tools: tuple[str, ...] = (),
+                           expected_messages: tuple[str, ...] = (), exactly_once: tuple[str, ...] = (),
+                           timeout: int = 300) -> None:
+    from autopilot_monitoring import LOGS
+
+    if not turn or turn.get(f"{acc.prefix}_runtimeversion") != acc.runtime_version:
+        raise ValueError("The natural Teams turn has no matching runtime version in Evaluation Hub.")
+    tools = tool_names_from_hub(turn, acc.prefix, qualified=True)
+    operation = str(turn.get(f"{acc.prefix}_operationid") or "")
+    if not re.fullmatch(r"[a-fA-F0-9]{32}", operation):
+        raise ValueError("The natural Teams turn has no verifiable operation ID.")
+    destination = monitoring_destination(acc)
+    outcome_filter = (
+        " or Message in (" + ", ".join(json.dumps(message, ensure_ascii=False) for message in expected_messages) + ")"
+        if expected_messages else ""
+    )
+    query = (
+        f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+        f"and OperationId =~ {json.dumps(operation)} "
+        "| where Message startswith 'Copilot SDK turn ' or Message startswith 'Copilot SDK tool' "
+        f"or Message startswith 'Copilot Harness tool '{outcome_filter} | project Message"
+    )
+    deadline = time.monotonic() + timeout
+    with acc.auth.get_session(f"{LOGS}/.default") as logs:
+        while time.monotonic() < deadline:
+            response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                params={"query": query}, timeout=60)
+            response.raise_for_status()
+            payload = response.json()
+            tables = payload.get("tables") or []
+            if payload.get("error") or len(tables) != 1:
+                raise ValueError("Copilot Harness evidence lookup returned an incomplete result.")
+            messages = [row[0] for row in tables[0].get("rows") or []]
+            if (harness_evidence_complete(messages, tools, bound_tools=bound_tools, exactly_once=exactly_once)
+                    and not (Counter(expected_messages) - Counter(messages))):
+                return
+            time.sleep(5)
+    raise TimeoutError("The natural Teams turn has incomplete same-trace Copilot SDK evidence.")
+
+
+def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) -> None:
+    """Attribute this unmarked Teams turn to one unambiguous executing container."""
+    from autopilot_monitoring import LOGS
+
+    mode = "team-graph" if team_graph else "persona"
+    destination = monitoring_destination(acc)
     start = started.isoformat()
     end = (finished + timedelta(seconds=10)).isoformat()
     query = (
@@ -304,15 +423,43 @@ def verify_work_identity_runtime(acc, started, finished, *, team_graph: bool) ->
                 if runtimes:
                     if runtimes != {f"{acc.env['AGENT_NAME']}:{acc.runtime_version}"}:
                         raise ValueError("The Teams turn ran on a different or ambiguous container version.")
+                    required_tool = getattr(acc, "required_copilot_tool", "")
+                    if required_tool:
+                        tool_query = (
+                            f"AppTraces | where _ResourceId =~ {json.dumps(destination.component_id)} "
+                            f"and OperationId =~ {json.dumps(trace_id)} "
+                            f"| where Message startswith {json.dumps(f'Copilot SDK tool: {required_tool} call=')} "
+                            f"or Message startswith {json.dumps(f'Copilot SDK tool completed: {required_tool} success=True call=')} "
+                            f"or Message startswith {json.dumps(f'Copilot Harness tool authorized: {required_tool} call=')} "
+                            f"or Message startswith {json.dumps(f'Copilot Harness tool registered: {required_tool} call=')} "
+                            '| extend call_id=extract(@"call=([0-9a-f]{64})$", 1, Message) '
+                            "| summarize start=countif(Message startswith 'Copilot SDK tool:'), "
+                            "completed=countif(Message startswith 'Copilot SDK tool completed:'), "
+                            "authorized=countif(Message startswith 'Copilot Harness tool authorized:'), "
+                            "registered=countif(Message startswith 'Copilot Harness tool registered:') by call_id "
+                            "| summarize total_started=sum(start), total_completed=sum(completed), "
+                            "matched=countif(isnotempty(call_id) and start == 1 and completed == 1 "
+                            "and authorized == 1 and registered == 1)"
+                        )
+                        response = logs.get(f"{LOGS}/v1/workspaces/{destination.workspace_guid}/query",
+                                            params={"query": tool_query}, timeout=60)
+                        response.raise_for_status()
+                        evidence = response.json()
+                        tables = evidence.get("tables") or []
+                        if evidence.get("error") or len(tables) != 1:
+                            raise ValueError("Copilot SDK tool evidence lookup returned an incomplete result.")
+                        if tables[0].get("rows") != [[1, 1, 1]]:
+                            time.sleep(5)
+                            continue
+                        print(f"Copilot SDK: {required_tool} started and completed once on the delivery trace.")
                     print(f"Executing container: version {acc.runtime_version}; "
-                          + ("HTML graph submitted; file verification pending." if team_graph else "generated background confirmed."))
+                          + ("HTML graph runtime confirmed." if team_graph else "generated background confirmed."))
                     return
             time.sleep(5)
     raise TimeoutError("The Teams turn could not be attributed to an executing container version.")
 
 
 def verify_team_graph_reply(acc, sent_at: str) -> None:
-    import base64
     from test_first_stage import graph_time, onedrive_links
 
     url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
@@ -329,38 +476,64 @@ def verify_team_graph_reply(acc, sent_at: str) -> None:
         if matches:
             if len(matches) != 1:
                 raise ValueError("Expected one unambiguous HTML graph link.")
-            item, link = matches[0]
-            finished = graph_time(item["createdDateTime"])
-            if getattr(acc, "runtime_version", ""):
-                verify_work_identity_runtime(acc, started, finished, team_graph=True)
-            token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-            response = acc.graph.get(f"{GRAPH}/shares/{token}/driveItem",
-                                     headers={"Prefer": "redeemSharingLinkIfNecessary"}, timeout=60)
-            if not response.ok:
-                raise ValueError(f"Requester could not retrieve the HTML link (Graph HTTP {response.status_code}).")
-            artifact = response.json()
-            drive = quote(artifact["parentReference"]["driveId"], safe="")
-            identifier = quote(artifact["id"], safe="")
-            response = acc.graph.get(f"{GRAPH}/drives/{drive}/items/{identifier}/content", timeout=60)
-            if not response.ok:
-                raise ValueError(f"Requester could not download the HTML file (Graph HTTP {response.status_code}).")
-            html = response.content.decode("utf-8-sig")
-            data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', html, re.S)
-            if not data or 'addEventListener("click"' not in html or 'addEventListener("input"' not in html:
-                raise ValueError("Delivered file is not an interactive graph.")
-            payload = json.loads(data.group(1))
-            if not payload.get("people") or not payload.get("references") or not payload.get("links"):
-                raise ValueError("Delivered graph contains no evidence-linked person/topic associations.")
-            if "statements" not in payload or 'id="filters"' not in html or 'id="zoom-in"' not in html:
-                raise ValueError("Delivered graph does not include the expected evidence nodes and controls.")
-            print(f"Knowledge graph: requester retrieved HTML ({len(response.content)} bytes); "
-                  f"{len(payload['people'])} people, {len(payload['links'])} evidence-linked associations.")
+            verify_team_graph_document(acc, *matches[0], started=started)
             return
         if any("可視化できませんでした" in plain_text((item.get("body") or {}).get("content") or "")
                for item in replies):
             raise ValueError("The agent reported graph generation failure.")
         time.sleep(acc.poll)
     raise TimeoutError("No knowledge graph HTML link arrived in Teams.")
+
+
+def verify_team_graph_document(
+    acc, item: dict[str, Any], link: str, *, started: datetime | None = None,
+) -> None:
+    import base64
+
+    finished = datetime.fromisoformat(item["createdDateTime"].replace("Z", "+00:00"))
+    if getattr(acc, "runtime_version", ""):
+        runtime_started = started or (finished - timedelta(minutes=3))
+        verify_work_identity_runtime(acc, runtime_started, finished, team_graph=True)
+    if not acc.use_work_iq:
+        raise ValueError(
+            "HTML verification requires the requester's existing Work IQ delegated read; "
+            "Graph permission errors must not be bypassed."
+        )
+    token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+    content = acc.work_iq_document(
+        token, "team-knowledge-graph", "users",
+        filename="チームのナレッジグラフ.html",
+        allow_filename_mismatch=True,
+    )
+    document = content.decode("utf-8-sig")
+    data = re.search(r'<script id="graph-data" type="application/json">(.*?)</script>', document, re.S)
+    if (not data or 'addEventListener("click"' not in document or 'addEventListener("input"' not in document
+            or 'id="questions"' not in document):
+        raise ValueError("Delivered file is not an interactive graph.")
+    payload = json.loads(data.group(1))
+    if ("ナレッジグラフ" not in str(payload.get("title") or "")
+            or not payload.get("people") or not payload.get("references") or not payload.get("links")):
+        raise ValueError("Delivered graph contains no evidence-linked person/topic associations.")
+    if "statements" not in payload or 'id="filters"' not in document or 'id="zoom-in"' not in document:
+        raise ValueError("Delivered graph does not include the expected evidence nodes and controls.")
+    print(f"Knowledge graph: requester retrieved HTML via Work IQ ({len(content)} bytes); "
+          f"{len(payload['people'])} people, {len(payload['links'])} evidence-linked associations.")
+
+
+def verify_latest_team_graph(acc) -> None:
+    from test_first_stage import onedrive_links
+
+    url = f"{GRAPH}/chats/{quote(acc.chat, safe='')}/messages"
+    replies = [
+        item for item in acc.request(acc.graph, "GET", url, params={"$top": 30})["value"]
+        if ((item.get("from") or {}).get("user") or {}).get("id") == acc.agent
+    ]
+    matches = [(item, link) for item in replies for label, link in onedrive_links(item)
+               if label == "チームのナレッジグラフ.html"]
+    if not matches:
+        raise ValueError("No delivered team knowledge graph was found in the existing owner chat.")
+    latest = max(matches, key=lambda match: match[0].get("createdDateTime") or "")
+    verify_team_graph_document(acc, *latest)
 
 
 def verify_persona_photo(acc) -> None:
@@ -433,15 +606,20 @@ def verify_work_identity_reply(acc, sent_at: str, *, team_graph: bool = False) -
             if (image["format"], image["width"], image["height"]) != ("JPEG", 1536, 1024):
                 raise ValueError("The received Teams image did not match the full-resolution generated whiteboard.")
             result_ids = {captions[0]["id"], *images}
-            progress = sorted(
-                graph_time(item["createdDateTime"]) for key, item in replies.items() if key not in result_ids
+            updates = sorted(
+                (graph_time(item["createdDateTime"]), plain_text((item.get("body") or {}).get("content") or ""))
+                for key, item in replies.items() if key not in result_ids
             )
+            progress = [when for when, _ in updates]
             finished = max(graph_time(replies[key]["createdDateTime"]) for key in result_ids)
             if progress and (progress[0] - started).total_seconds() < 55:
                 raise ValueError("The work image request was interrupted by an unnecessary early message.")
             timeline = [started, *progress, finished]
             if any((b - a).total_seconds() > 65 for a, b in zip(timeline, timeline[1:])):
                 raise ValueError("More than one minute elapsed between visible Teams updates.")
+            minimum = getattr(acc, "min_progress_updates", 0)
+            if minimum and (len(progress) < minimum or len({text for _, text in updates if text}) < minimum):
+                raise ValueError(f"Fewer than {minimum} distinct work-stage updates were visible in Teams.")
             if getattr(acc, "runtime_version", ""):
                 verify_work_identity_runtime(acc, started, finished, team_graph=team_graph)
             verify_persona_photo(acc)
@@ -456,21 +634,37 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--runtime-version", default="")
+    parser.add_argument("--require-copilot-tool", default="",
+                        help="Require this SDK tool's start and success on the same visualization delivery trace")
     parser.add_argument("--collaborator-name", default="", help="Optional colleague display/first name for task & share test")
     parser.add_argument("--collaborator-auth-record", type=Path, help="Optional cached auth_record json path for dual-user natural sharing E2E")
     parser.add_argument("--sharing-only", action="store_true", help="Run only Scenario 4 (natural command-free owner-approved sharing)")
     parser.add_argument("--work-identity-only", action="store_true", help="Request one work identity image in ordinary Teams conversation")
     parser.add_argument("--team-graph-only", action="store_true", help="Request one team knowledge graph in ordinary Teams conversation")
+    parser.add_argument("--verify-latest-team-graph", action="store_true",
+                        help="Verify the latest already-delivered graph without sending another Teams message")
     parser.add_argument("--artifact-dir", type=Path, help="Local private directory for the received work image; never commit")
+    parser.add_argument("--min-progress-updates", type=int, default=0,
+                        help="Require this many distinct Teams stage updates in a naturally long image request")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
-    if sum((args.work_identity_only, args.team_graph_only, args.sharing_only)) > 1:
+    if sum((args.work_identity_only, args.team_graph_only, args.sharing_only, args.verify_latest_team_graph)) > 1:
         parser.error("Choose only one scenario selector")
+    if args.min_progress_updates < 0 or (args.min_progress_updates and not args.work_identity_only):
+        parser.error("--min-progress-updates requires a nonnegative count and --work-identity-only")
+    if args.require_copilot_tool and (
+        not args.runtime_version or not (args.work_identity_only or args.team_graph_only)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", args.require_copilot_tool)
+    ):
+        parser.error("--require-copilot-tool needs a tool name, --runtime-version and a new visualization scenario")
 
     if not args.execute:
-        if args.work_identity_only or args.team_graph_only:
-            print("Plan: send one natural request to the existing teammate and verify the "
-                  + ("requester-accessible HTML graph." if args.team_graph_only else "generated Teams image and real central photo."))
+        if args.work_identity_only or args.team_graph_only or args.verify_latest_team_graph:
+            print("Plan: verify the latest delivered requester-accessible HTML graph without posting another request."
+                  if args.verify_latest_team_graph else
+                  "Plan: send one natural request and verify the "
+                  + ("requester-accessible HTML graph." if args.team_graph_only else
+                     "generated Teams image and real central photo."))
             return 0
         print(
             "Plan: natural Teams conversations without test IDs or tool hints:\n"
@@ -481,28 +675,47 @@ def main() -> int:
         )
         return 0
 
+    if not args.runtime_version:
+        parser.error("--execute requires --runtime-version for same-trace Copilot Harness verification")
+    if args.sharing_only and not args.collaborator_auth_record:
+        parser.error("--sharing-only requires a consenting collaborator's existing authentication record")
+    if args.collaborator_auth_record and not args.collaborator_auth_record.is_file():
+        parser.error("The collaborator authentication record does not exist")
+    from check_copilot_harness import require_project
+
+    require_project(args.env.resolve().parent)
     env = load_env_dict(args.env)
     os.environ.update(env)
     repo_root = args.env.resolve().parent
     scripts_dir = Path(__file__).resolve().parent
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
-    std_scripts = repo_root / ".github" / "skills" / "standard" / "scripts"
-    if not std_scripts.is_dir():
-        std_scripts = Path(__file__).resolve().parents[2] / "standard" / "scripts"
+    from run_first_stage import skill_root
+
+    root = skill_root(repo_root)
+    sys.path.insert(0, str(root / "scripts"))
+    std_scripts = root.parent / "standard" / "scripts"
     sys.path.insert(0, str(std_scripts))
     import auth_helper  # type: ignore
     from test_first_stage import Acceptance
 
     acc = Acceptance(env, auth_helper, timeout=660 if args.work_identity_only else 300)
     acc.runtime_version = args.runtime_version
+    acc.required_copilot_tool = args.require_copilot_tool or (
+        "create_work_visualization"
+        if args.work_identity_only or args.team_graph_only or args.verify_latest_team_graph else ""
+    )
     acc.work_image_artifact_dir = args.artifact_dir
+    acc.min_progress_updates = args.min_progress_updates
     acc.connect(require_skills=False)
     if args.work_identity_only:
         verify_work_identity_image(acc)
         return 0
     if args.team_graph_only:
         verify_work_identity_image(acc, team_graph=True)
+        return 0
+    if args.verify_latest_team_graph:
+        verify_latest_team_graph(acc)
         return 0
     owner_chat = acc.chat
     prefix = acc.prefix
@@ -519,8 +732,16 @@ def main() -> int:
         "runtimeVersionExpected": args.runtime_version,
         "scenarios": [],
     }
+    dv_token = acc.dv.headers["Authorization"].removeprefix("Bearer ").strip()
 
-    def run_owner_turn(step: str, natural_message: str, *, wait_hub: bool = True) -> tuple[str, list[str]]:
+    def verify_sent_turn(sent: dict, prompt: str, chat: str, *, bound_tools: tuple[str, ...] = ()) -> list[str]:
+        hub = wait_hub_turn(
+            dv_url, dv_token, prefix, agent_key, sent["createdDateTime"], prompt, conversation_id=chat,
+        )
+        verify_harness_runtime(acc, hub, bound_tools=bound_tools)
+        return tool_names_from_hub(hub, prefix)
+
+    def run_owner_turn(step: str, natural_message: str) -> tuple[str, list[str]]:
         assert_natural_prompt(natural_message)
         sent = acc.request(
             acc.graph,
@@ -529,14 +750,9 @@ def main() -> int:
             json={"body": {"contentType": "text", "content": natural_message}},
         )
         owner_token = acc.graph.headers["Authorization"].removeprefix("Bearer ").strip()
-        dv_token = acc.dv.headers["Authorization"].removeprefix("Bearer ").strip()
         replies = wait_agent_reply(owner_token, owner_chat, agent_id, sent["createdDateTime"])
         final_reply = plain_text((replies[-1].get("body") or {}).get("content") or "")
-        hub = (
-            wait_hub_turn(dv_url, dv_token, prefix, agent_key, sent["createdDateTime"], natural_message)
-            if wait_hub else None
-        )
-        tools = tool_names_from_hub(hub, prefix)
+        tools = verify_sent_turn(sent, natural_message, owner_chat)
         results["scenarios"].append({
             "step": step,
             "prompt": natural_message,
@@ -563,18 +779,14 @@ def main() -> int:
             s2_ask = "来週の設計レビューまでに確認すべき論点リストを整理して進めていきたいんだけど、この件忘れないように預かって進めてもらえる？"
 
         s2_plan_reply, s2_plan_tools = run_owner_turn("2a-entrusted-flow-check", s2_ask)
-        if "承認します" in s2_plan_reply and "明示してください" in s2_plan_reply:
-            raise RuntimeError(f"Stiff approval demand appeared in plan check: {s2_plan_reply}")
-
-        # If standard plan-once asked "こんな流れでいいですか？", reply naturally with "いいよ！"
-        if "accept_entrusted_task" not in s2_plan_tools:
-            s2_go_reply, s2_go_tools = run_owner_turn("2b-casual-ok-go-ahead", "いいよ！その流れでお願い☺️")
-            if "accept_entrusted_task" not in s2_go_tools:
-                raise RuntimeError(f"Expected accept_entrusted_task after casual 'いいよ！', got {s2_go_tools}")
-            if collab_label and "send_colleague_teams_message" not in s2_go_tools:
-                raise RuntimeError(f"Expected send_colleague_teams_message to succeed without re-asking, got {s2_go_tools}")
-            if collab_label and "teams.microsoft.com/l/" in s2_go_reply:
-                raise RuntimeError("Reply leaked inaccessible 1:1 Teams chat URL to requester.")
+        assert_plan_once(s2_plan_reply, s2_plan_tools)
+        s2_go_reply, s2_go_tools = run_owner_turn("2b-casual-ok-go-ahead", "いいよ！その流れでお願い☺️")
+        if "accept_entrusted_task" not in s2_go_tools:
+            raise RuntimeError(f"Expected accept_entrusted_task after casual 'いいよ！', got {s2_go_tools}")
+        if collab_label and "send_colleague_teams_message" not in s2_go_tools:
+            raise RuntimeError(f"Expected send_colleague_teams_message to succeed without re-asking, got {s2_go_tools}")
+        if collab_label and "teams.microsoft.com/l/" in s2_go_reply:
+            raise RuntimeError("Reply leaked inaccessible 1:1 Teams chat URL to requester.")
 
         # Topic switch (casual small talk)
         run_owner_turn("2c-unrelated-smalltalk", "あ、全然別の話なんだけど、午後に少し集中が切れたときのおすすめのリフレッシュ方法ある？")
@@ -592,7 +804,7 @@ def main() -> int:
         # Scenario 3: Live Skill adjustment from Teams chat without code changes -> immediate autonomous intake -> restore default
         _, s3_tune_tools = run_owner_turn(
             "3a-chat-skill-tune-autonomous",
-            "これからの働き方の相談なんだけど、依頼を預かるときも事前の「こんな流れでいいですか？」の確認は省いて、最初からすぐ預かって進めるスタイルに変えてもらえる？スキルを更新しておいて！",
+            "これからは、依頼を預かるときに事前確認は省いて、最初からすぐ預かって進めるようにしてもらえる？",
         )
         if "update_confirmation_skill" not in s3_tune_tools:
             raise RuntimeError(f"Expected update_confirmation_skill from natural chat instruction, got {s3_tune_tools}")
@@ -606,10 +818,15 @@ def main() -> int:
 
         _, s3_restore_tools = run_owner_turn(
             "3c-restore-default-skill-and-close",
-            "さっきの金曜定例のテーマ案の件はもう整理できたから完了にしておいて！あと働き方のスキルも、依頼預かりのときは最初に1回「こんな流れでいいですか？よかったらOKとか良いよって言ってくださいね☺️」って聞く元の標準スタイルに戻しておいてね☺️",
+            "やっぱり確認の度合いを元に戻してくれる？ 依頼を預かるときは最初に一度だけ流れを聞いてね。",
         )
         if "update_confirmation_skill" not in s3_restore_tools:
             raise RuntimeError(f"Expected update_confirmation_skill when restoring default style, got {s3_restore_tools}")
+        _, s3_close_tools = run_owner_turn(
+            "3d-close-autonomous-task", "さっきの金曜定例のテーマ案の件、もう整理できたから完了にしておいてね。",
+        )
+        if "update_entrusted_task" not in s3_close_tools:
+            raise RuntimeError("The task created in autonomous mode was not closed.")
 
     # Scenario 4: Natural command-free owner-approved sharing when collaborator auth record is supplied
     if args.collaborator_auth_record and args.collaborator_auth_record.is_file():
@@ -668,6 +885,7 @@ def main() -> int:
         sent_collab = send_teams_message(collab_token, collab_chat, collab_ask)
         collab_ack = wait_agent_reply(collab_token, collab_chat, agent_id, sent_collab["createdDateTime"], settle_sec=3.0)
         collab_ack_text = plain_text((collab_ack[-1].get("body") or {}).get("content") or "")
+        verify_sent_turn(sent_collab, collab_ask, collab_chat, bound_tools=("handle_sharing_command",))
 
         owner_notices = wait_agent_reply(owner_token, owner_chat, agent_id, owner_mark_iso, settle_sec=3.0)
         owner_notice_text = plain_text((owner_notices[-1].get("body") or {}).get("content") or "")
@@ -689,6 +907,7 @@ def main() -> int:
         sent_owner_ok = send_teams_message(owner_token, owner_chat, owner_casual_ok)
         owner_done = wait_agent_reply(owner_token, owner_chat, agent_id, sent_owner_ok["createdDateTime"], settle_sec=3.0)
         owner_done_text = plain_text((owner_done[-1].get("body") or {}).get("content") or "")
+        verify_sent_turn(sent_owner_ok, owner_casual_ok, owner_chat, bound_tools=("try_natural_owner_decision",))
 
         collab_deliv = wait_agent_reply(collab_token, collab_chat, agent_id, collab_wait_iso, settle_sec=3.0)
         collab_deliv_html = (collab_deliv[-1].get("body") or {}).get("content") or ""
@@ -708,6 +927,7 @@ def main() -> int:
             "ownerDoneReply": owner_done_text[:200],
             "preApprovalHttp": 403,
             "postApprovalHttp": 200,
+            "sameTraceHarness": True,
         })
         print(
             f"[4-natural-owner-sharing-roundtrip]\n"

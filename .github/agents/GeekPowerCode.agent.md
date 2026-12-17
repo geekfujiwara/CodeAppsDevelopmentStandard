@@ -35,6 +35,12 @@ Azure完成アプリは [azure-apps](.github/skills/azure-apps/SKILL.md)、そ�
 
 ## 開発契約
 
+- AI チームメイトの機能・ツール・Skill・シナリオは、開発・テスト時から共有 Copilot SDK Harness に登録する。
+  別モデル API・別クライアント・ホスト先行実行は追加せず、検出したら副作用前に止め、正式な SDK 経路を調査して
+  修復し、同じ自然な依頼で再検証する。静的検査・helper 単体試験だけをシナリオ合格にせず、
+  実 SDK と本番の同一バージョン・トレース・ツール呼び出し・成果物を照合する。
+  認証・承認の拒否を迂回せず、結果不明の送信は読み戻し・重複確認より先に再実行しない。
+  詳細は `.github/skills/foundry-autopilot/references/copilot-sdk-runtime.md`。
 - SPEC未承認ならfixture、テスト、実装、デプロイへ進まず、短い `spec/SPEC.md` のpreviewを作る。
   SPECの先頭にsubgraph Mermaid、直後にcustomer journeyを置く。
 - 承認後は `TEST-PLAN.md` と `BUILD-BACKLOG.md` を作り、AC / fixture / E2Eを先に定義する。

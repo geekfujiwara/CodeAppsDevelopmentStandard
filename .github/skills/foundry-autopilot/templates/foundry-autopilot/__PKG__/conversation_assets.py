@@ -126,6 +126,21 @@ class ConversationAssets:
         target.write_bytes(data)
         return self.remember_file(target, actor="agent", name=target.name, content_type=mime)
 
+    def remember_private_draft(self, filename: str, data: bytes, content_type: str) -> str:
+        self.root.mkdir(parents=True, exist_ok=True)
+        name = Path(self._safe_name(filename))
+        digest = hashlib.sha256(data).hexdigest()
+        target = self.root / f"{name.stem}-{digest[:12]}{name.suffix}"
+        try:
+            with target.open("xb") as file:
+                file.write(data)
+        except FileExistsError:
+            if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                raise ValueError("The private draft could not be verified in the original conversation.")
+        if not any(row.get("path") == str(target.resolve()) for row in self.records):
+            self.remember_file(target, actor="agent", name=target.name, content_type=content_type)
+        return f"Validated private draft saved in the original conversation's workspace: {target.name}. Not shared or delivered."
+
     def remember_url(self, url: str, *, actor: str, name: str = "", message_id: str = "") -> None:
         if not (url.startswith("https://") and (
             "sharepoint.com" in url.lower() or "1drv.ms" in url.lower() or "onedrive" in url.lower()
@@ -217,11 +232,12 @@ class ConversationAssets:
         return updated
 
     async def recall(self, message: str, graph_token: TokenProvider) -> ConversationRecall | None:
-        if not _REFERENCE.search(message):
+        from .semantic_intent import current_intent
+        intent = current_intent()
+        if intent is None or intent.reference == "none":
             return None
         assets = [record for record in reversed(self.records) if record.get("kind") in {"image", "file"}]
-        want_image = bool(re.search(r"画像|image", message, re.I))
-        if want_image:
+        if intent.reference == "image":
             assets = [record for record in assets if record.get("kind") == "image"]
         selected: list[dict] = []
         for record in assets:

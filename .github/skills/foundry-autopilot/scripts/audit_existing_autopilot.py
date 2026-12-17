@@ -172,6 +172,20 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
         "content": expected_requirements,
         "mergeSafe": requirements_safe,
     }
+    dockerfile = package_dir / "foundry-infra" / "Dockerfile"
+    original_dockerfile = dockerfile.read_bytes() if dockerfile.is_file() else b""
+    docker_pair = {
+        "source": dockerfile, "destination": dockerfile,
+        "content": original_dockerfile, "mergeSafe": True,
+    }
+    try:
+        docker_text = original_dockerfile.decode("utf-8-sig").replace("\r\n", "\n")
+        patched_dockerfile = scaffold.reconcile_overlay_dockerfile(docker_text, package_dir.name)
+        if patched_dockerfile != docker_text:
+            docker_pair["content"] = patched_dockerfile.encode("utf-8")
+    except ValueError as error:
+        docker_pair["previewError"] = str(error)
+    pairs[dockerfile.relative_to(target).as_posix()] = docker_pair
     host_path = package_dir / "host_agent_server.py"
     host_pair = {
         "source": host_path,
@@ -184,6 +198,17 @@ def managed_pairs(target: Path, package_dir: Path, root: Path, variables: dict, 
         host_pair["content"] = host_path.read_bytes() if host_path.is_file() else b""
         host_pair["previewError"] = str(error)
     pairs[host_path.relative_to(target).as_posix()] = host_pair
+    trace_path = package_dir / "request_correlation.py"
+    trace_pair = {"source": trace_path, "destination": trace_path, "mergeSafe": False}
+    original_trace = trace_path.read_bytes() if trace_path.is_file() else b""
+    try:
+        trace_text = original_trace.decode("utf-8").replace("\r\n", "\n")
+        patched_trace = scaffold.guard_daily_report_trace(trace_text)
+        trace_pair["content"] = original_trace if patched_trace == trace_text else patched_trace.encode("utf-8")
+    except ValueError as error:
+        trace_pair["content"] = original_trace
+        trace_pair["previewError"] = str(error)
+    pairs[trace_path.relative_to(target).as_posix()] = trace_pair
     prompt_path = package_dir / "prompts" / "system.md"
     current_prompt = prompt_path.read_bytes() if prompt_path.is_file() else b""
     merged_prompt, prompt_merge_safe = merge_managed_prompt_status(

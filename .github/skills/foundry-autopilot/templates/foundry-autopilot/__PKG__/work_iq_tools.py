@@ -69,7 +69,10 @@ def people_search_path(query: str, limit: int) -> str:
         "$select": DIRECTORY_FIELDS,
         "$top": str(limit),
     }
-    if clean:
+    if "@" in clean:
+        escaped = clean.replace("'", "''")
+        parameters["$filter"] += f" and userPrincipalName eq '{escaped}'"
+    elif clean:
         parameters["$search"] = f'"displayName:{clean}"'
     return f"/users?{urlencode(parameters)}"
 
@@ -114,8 +117,6 @@ def directory_people(data: dict, *, strict: bool = False) -> list[dict[str, Any]
         if not isinstance(value, dict):
             continue
         name = str(value.get("displayName") or "").strip()
-        if strict and value["accountEnabled"] and value["userType"] == "Member" and not name:
-            raise WorkIQFailure("reports-fields", "An active member has no readable directory name.")
         if (
             not name
             or value.get("accountEnabled") is not True
@@ -151,7 +152,7 @@ def exact_manager(people: list[dict], query: str) -> dict:
                         for field in ("displayName", "userPrincipalName", "mail"))
     ]
     if len(matches) != 1:
-        raise WorkIQFailure("manager-unresolved", "Specify one manager by exact full name or work email.")
+            raise WorkIQFailure("manager-unresolved", "Specify the exact full name or work email of one manager.")
     UUID(matches[0]["id"])
     return matches[0]
 
@@ -213,11 +214,12 @@ async def search_internal_people(
                     path = f"/users/{manager['id']}/directReports?{urlencode({'$select': DIRECTORY_FIELDS})}"
                     result = await session.call_tool("fetch", {"entityUrls": [path]})
                     reports = (result.structured_content or {}).get("results") if not result.is_error else None
-                    if not isinstance(reports, list) or len(reports) != 1 or reports[0].get("statusCode") != 200:
-                        status = (reports or [{}])[0].get("statusCode")
-                        code = "reports-workiq-unsupported" if status in {405, 501} else "reports-workiq-failed"
+                    row = reports[0] if isinstance(reports, list) and len(reports) == 1 else None
+                    status = row.get("statusCode") if isinstance(row, dict) else None
+                    if status != 200:
+                        code = "reports-workiq-unsupported" if status in (405, 501) else "reports-workiq-failed"
                         raise WorkIQFailure(code, "Work IQ did not complete the directReports lookup.")
-                    data = reports[0].get("data") or {}
+                    data = row.get("data") or {}
                     if data.get("@odata.nextLink"):
                         raise WorkIQFailure("reports-workiq-incomplete", "Work IQ returned a partial directReports lookup.")
                     result = directory_people(data, strict=True)
@@ -225,8 +227,7 @@ async def search_internal_people(
                         result.insert(0, manager)
                     return result
                 if require_complete and rows and (rows[0].get("data") or {}).get("@odata.nextLink"):
-                    if len(people) <= 1:
-                        raise WorkIQFailure("people-search-ambiguous", "Search for a more specific name.")
+                    raise WorkIQFailure("people-search-ambiguous", "Search for a more specific name.")
                 return people
 
 

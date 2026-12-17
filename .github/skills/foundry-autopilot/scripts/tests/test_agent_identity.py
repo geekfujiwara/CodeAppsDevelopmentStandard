@@ -20,6 +20,8 @@ sys.modules[interface.__name__] = interface
 from identity_test_overlay.teammate_agent import ManagedIdentityCredential, TeammateAgent
 from identity_test_overlay.teams_notice import AgentChatError, Requester, resolve_requester
 from identity_test_overlay.untrusted_content import guard_work_iq_write
+from identity_test_overlay.semantic_intent import authorize_write
+from overlay_fixtures import semantic_scope
 
 AGENT = str(UUID(int=1))
 MEMBER = str(UUID(int=2))
@@ -30,7 +32,11 @@ CHAT = "19:test@thread.v2"
 class AgentIdentityTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_feedback_request_does_not_authorize_other_writes(self):
         message = "このフィードバックを登録してください。"
-        self.assertIsNone(guard_work_iq_write("record_feedback", {}, message=message, channel="msteams"))
+        with semantic_scope(overlay.__name__, message, authorized=True):
+            authorized = await authorize_write("record_feedback", {})
+            self.assertIsNone(guard_work_iq_write(
+                "record_feedback", {}, message=message, channel="msteams", semantic_authorized=authorized,
+            ))
         self.assertIsNotNone(guard_work_iq_write("create_calendar_event", {}, message=message, channel="msteams"))
         self.assertIsNotNone(guard_work_iq_write(
             "record_feedback", {}, message="フィードバックを登録してほしくない", channel="msteams",

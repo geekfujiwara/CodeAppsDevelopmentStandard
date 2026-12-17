@@ -454,7 +454,7 @@ def copy_teams_templates(skill_root: Path, target: Path) -> None:
             shutil.copy2(source, destination / name)
 
 
-def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
+def copy_alm_scaffold(skill_root: Path, target: Path, *, require_harness: bool = False) -> None:
     """Full implementation mode: bring in the shared ALM scaffold (pre-commit gate, CI workflow).
 
     Mirrors ``.github/skills/alm/references/repo-scaffold.md`` exactly: scripts land flat in
@@ -483,6 +483,9 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
     hooks_dir = target / ".githooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
     pre_commit_path = hooks_dir / "pre-commit"
+    if (require_harness and pre_commit_path.exists()
+            and "python scripts/check_copilot_harness.py --target ." not in pre_commit_path.read_text(encoding="utf-8")):
+        raise ValueError("Existing pre-commit hook is missing the Copilot Harness check; integrate it before scaffolding.")
     if not pre_commit_path.exists():
         pre_commit_path.write_text(
             "#!/bin/sh\n"
@@ -492,7 +495,8 @@ def copy_alm_scaffold(skill_root: Path, target: Path) -> None:
             "python scripts/sanitize.py --env .env --set-secrets --stage\n"
             "\n"
             "# 2. ステージ済み差分に実値が残っていないか検査（残っていればコミット中止）\n"
-            "python scripts/check_secrets.py --env .env\n",
+            "python scripts/check_secrets.py --env .env\n"
+            + ("python scripts/check_copilot_harness.py --target .\n" if require_harness else ""),
             encoding="utf-8", newline="\n",
         )
 
@@ -583,12 +587,15 @@ OVERLAY_REQUIREMENTS = f"""
 # GitHub Copilot SDK — the agentic loop (planning, tool iteration, context compaction).
 # Reaches this tenant's own Foundry deployment through its BYOK Azure provider, so no
 # extra model quota and no API key are involved.
-github-copilot-sdk>=1.0.13
+github-copilot-sdk>=1.0.35
 # Direct Work IQ MCP client for guarded fetch/action calls.
 mcp>=2.0.0
 markdown-it-py>=3.0.0
 Pillow>=10.0.0
 python-pptx>=1.0.2
+python-docx>=1.2,<2
+pypdf>=6.9,<7
+weasyprint>=69,<71
 # Foundry state store for schedules and meeting coordination.
 azure-ai-agentserver-core==2.2.0
 azure-keyvault-secrets>=4.8.0
@@ -607,6 +614,24 @@ ENV APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL=true \\
 ENV COPILOT_CLI_EXTRACT_DIR=/opt/copilot-runtime
 RUN python -m copilot download-runtime
 """
+
+
+def reconcile_overlay_dockerfile(content: str, package: str) -> str:
+    if not re.search(r"(?mi)^FROM[ \t]+\S+", content) or not re.fullmatch(r"[A-Za-z_]\w*", package, re.ASCII):
+        raise ValueError("A quickstart Dockerfile and a valid Python package are required for PDF support.")
+    if OVERLAY_MARKER not in content:
+        content = content.rstrip("\n") + "\n" + OVERLAY_DOCKERFILE
+    installs = re.findall(r"(?m)^RUN apt-get update && apt-get install -y --no-install-recommends ([^\n]+)", content)
+    libraries = ("fonts-noto-cjk", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0")
+    if not any(set(libraries) <= set(install.split()) for install in installs):
+        content = (content.rstrip("\n") + "\n\n"
+                   f"RUN apt-get update && apt-get install -y --no-install-recommends {' '.join(libraries)} \\\n"
+                   "    && rm -rf /var/lib/apt/lists/*\n")
+    smoke = (f'RUN python -c "from {package}.pdf_documents import render_pdf; '
+             "render_pdf('<html><body>PDF render check</body></html>', slides=1)\"")
+    if smoke not in content.splitlines():
+        content = content.rstrip("\n") + f"\n{smoke}\n"
+    return content
 
 
 def append_once(path: Path, addition: str) -> None:
@@ -628,6 +653,14 @@ def ensure_overlay_requirements(path: Path) -> None:
     if OVERLAY_MARKER not in content:
         append_once(path, OVERLAY_REQUIREMENTS)
         return
+    upgraded = re.sub(
+        r"(?m)^(github-copilot-sdk[ \t]*>=[ \t]*)1\.0\.13([ \t]*)$",
+        r"\g<1>1.0.35\g<2>",
+        content,
+    )
+    if upgraded != content:
+        content = upgraded
+        path.write_text(content, encoding="utf-8", newline="\n")
     package_pattern = re.compile(r"^([A-Za-z0-9_.-]+)(?=[<=>!~]|$)")
     existing = {
         (match.group(1) or "").casefold()
@@ -698,6 +731,8 @@ def validate_host_patches(path: Path) -> bool:
     required_calls = {
         "acknowledge",
         "has_files",
+        "is_private_team_handoff",
+        "is_private_team_activity",
         "register_schedule_routes",
         "help_handler",
         "should_handle_teams_message",
@@ -909,6 +944,86 @@ ERROR_TEXT_ANCHOR = re.compile(
 )
 
 VISUALIZATION_IMPORT = "from .work_identity_visualization import requested_modes\n"
+DAILY_REPORT_IMPORT = "from .daily_report import is_private_team_activity, is_private_team_handoff\n"
+PRIVATE_TRACE_GUARD = 'is_private_team_activity(context.activity) or is_private_team_handoff(input_text or "")'
+MESSAGE_BODY_LOG = re.compile(
+    r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$"
+)
+
+
+def guard_daily_report_host(content: str) -> str:
+    content = content.replace(
+        "from .daily_report import is_private_team_handoff\n", DAILY_REPORT_IMPORT,
+    )
+    content = content.replace(
+        "if not is_wpx_comment_activity(context.activity):",
+        "if not is_private_team_activity(context.activity) and not is_wpx_comment_activity(context.activity):",
+    )
+    if "Private Teams handoff processing stopped" in content:
+        return content.replace(
+            "if not is_private_team_handoff(user_message):",
+            "if not is_private_team_handoff(user_message) and not is_private_team_activity(context.activity):",
+        ).replace(
+            'if is_private_team_handoff(context.activity.text or ""):',
+            'if is_private_team_handoff(context.activity.text or "") or is_private_team_activity(context.activity):',
+        ).replace(
+            "if is_private_team_handoff(user_message):",
+            "if is_private_team_handoff(user_message) or is_private_team_activity(context.activity):",
+        ).replace(
+            "日報または伝言の処理結果を確認できませんでした。自動で再送しません。",
+            "処理の結果を確認できませんでした。重複を避けるため、自動で再送しません。",
+        )
+    if "Daily report processing stopped" in content:
+        content = content.replace(
+            "from .daily_report import is_report_submission, report_recipient\n", DAILY_REPORT_IMPORT,
+        ).replace("is_report_submission(report_text) or bool(report_recipient(report_text))",
+                  "is_private_team_handoff(report_text)")
+        return guard_daily_report_host(
+            content.replace("is_report_submission", "is_private_team_handoff")
+            .replace("Daily report processing stopped", "Private Teams handoff processing stopped")
+        )
+    content = content.replace(VISUALIZATION_IMPORT, VISUALIZATION_IMPORT + DAILY_REPORT_IMPORT, 1)
+    content = MESSAGE_BODY_LOG.sub(
+        r"\g<indent>if not is_private_team_handoff(user_message) and not is_private_team_activity(context.activity):\n\g<indent>    \g<log>",
+        content,
+    )
+    return re.sub(
+        r'(?m)^(?P<i>[ \t]+)(?P<guard>if private_sharing:|if requested_modes\(context\.activity\.text or ""\):)$',
+        r'\g<i>if is_private_team_handoff(context.activity.text or "") or is_private_team_activity(context.activity):'
+        r'\n\g<i>    logger.error("Private Teams handoff processing stopped")'
+        r'\n\g<i>    await context.send_activity("処理の結果を確認できませんでした。重複を避けるため、自動で再送しません。")'
+        r'\n\g<i>    return\n\g<i>\g<guard>',
+        content, count=1,
+    )
+
+
+def guard_daily_report_trace(content: str) -> str:
+    if 'and not private_report:' in content:
+        for old in ("is_report_submission", "is_private_team_handoff"):
+            content = content.replace(f"from .daily_report import {old}\n", DAILY_REPORT_IMPORT)
+            content = content.replace(f'private_report = {old}(input_text or "")',
+                                      f"private_report = {PRIVATE_TRACE_GUARD}")
+        if DAILY_REPORT_IMPORT in content and PRIVATE_TRACE_GUARD in " ".join(content.split()):
+            return content
+        raise ValueError("The private trace guard changed; verify that Teams private content is never recorded.")
+    import_anchor = "from opentelemetry.trace import Span, Status, StatusCode\n"
+    input_anchor = '                input_text = getattr(context.activity, "text", None)\n'
+    capture = '                    ).lower() == "true"'
+    errors = ('                    span.record_exception(ex)\n'
+              '                    span.set_status(Status(StatusCode.ERROR, str(ex)))\n')
+    if any(content.count(anchor) != 1 for anchor in (import_anchor, input_anchor, capture, errors)):
+        raise ValueError("The upstream trace changed; verify that daily report text is never recorded.")
+    content = content.replace(import_anchor, import_anchor + "\n" + DAILY_REPORT_IMPORT, 1)
+    content = content.replace(input_anchor, input_anchor + f"                private_report = {PRIVATE_TRACE_GUARD}\n", 1)
+    content = re.sub(r'(?m)^' + re.escape(capture) + r'([^\n]*):$',
+                     capture + r'\1 and not private_report:', content, count=1)
+    return content.replace(errors, (
+        '                    if private_report:\n'
+        '                        span.set_status(Status(StatusCode.ERROR, type(ex).__name__))\n'
+        '                    else:\n'
+        '                        span.record_exception(ex)\n'
+        '                        span.set_status(Status(StatusCode.ERROR, str(ex)))\n'
+    ), 1)
 
 
 def guard_work_visualization(content: str) -> str:
@@ -918,8 +1033,7 @@ def guard_work_visualization(content: str) -> str:
     if files_import not in content:
         raise ValueError("Cannot guard work visualization without the attachment host patch.")
     content = content.replace(files_import, files_import + VISUALIZATION_IMPORT, 1)
-    content = re.sub(
-        r"(?m)^(?P<indent>[ \t]+)(?P<log>logger\.info\([^\n]*\buser_message\b[^\n]*\))$",
+    content = MESSAGE_BODY_LOG.sub(
         r"\g<indent>if not requested_modes(user_message):\n\g<indent>    \g<log>",
         content,
     )
@@ -944,7 +1058,7 @@ def patch_turn_handling(path: Path) -> bool:
     content = path.read_text(encoding="utf-8")
     marker = HOST_PATCH_MARKERS["turn-handling"]
     if "has_files(" in content:
-        patched = guard_work_visualization(content)
+        patched = guard_daily_report_host(guard_work_visualization(content))
         if marker not in patched or patched != content:
             path.write_text(
                 with_host_marker(patched, marker),
@@ -989,7 +1103,8 @@ def patch_turn_handling(path: Path) -> bool:
         1,
     )
     path.write_text(
-        with_host_marker(guard_work_visualization(patched), marker), encoding="utf-8", newline="\n"
+        with_host_marker(guard_daily_report_host(guard_work_visualization(patched)), marker),
+        encoding="utf-8", newline="\n",
     )
     return True
 
@@ -1206,10 +1321,11 @@ DEPLOY_SCRIPT = r'''# Build the container with a unique tag and roll it out as a
 #   ./deploy.ps1            create and publish an Autopilot Agent template (bumps appVersion)
 #   ./deploy.ps1 -Publish   same as the default; retained for existing callers
 #   ./deploy.ps1 -ContainerOnly -ConfirmExistingTemplate   verified existing templates only
-param([switch]$Publish, [switch]$ContainerOnly, [switch]$ConfirmExistingTemplate, [switch]$UseAzureCli)
+param([switch]$Publish, [switch]$ContainerOnly, [switch]$ConfirmExistingTemplate, [switch]$RecycleSessions, [switch]$UseAzureCli)
 $ErrorActionPreference = "Stop"
 if ($ContainerOnly -and $Publish) {{ throw "-ContainerOnly and -Publish cannot be combined" }}
 if ($ContainerOnly -ne $ConfirmExistingTemplate) {{ throw "-ContainerOnly requires -ConfirmExistingTemplate after verifying the existing M365 Agent template" }}
+if ($RecycleSessions -and -not $ContainerOnly) {{ throw "-RecycleSessions requires -ContainerOnly" }}
 $envFile = Join-Path $PSScriptRoot ".env"
 $env:PYTHONIOENCODING = "utf-8"
 $skillRoot = $env:FOUNDRY_AUTOPILOT_SKILL_ROOT
@@ -1235,7 +1351,7 @@ if ($LASTEXITCODE -ne 0) {{ throw "preflight failed before image build" }}
 $settings = python -c "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from prepare_first_stage import read_env; values = read_env(Path(sys.argv[2])); print(json.dumps({{key: values.get(key, '') for key in ('ACR_LOGIN_SERVER', 'AGENT_IMAGE_NAME')}}))" $scriptsDir $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "Reading verified build settings failed" }}
 $values = $settings | ConvertFrom-Json
-$tag = Get-Date -Format "yyyyMMddHHmmss"
+$tag = "$(Get-Date -Format 'yyyyMMddHHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 $registry = $values.ACR_LOGIN_SERVER.Split(".")[0]
 $image = $values.AGENT_IMAGE_NAME
 $package = Join-Path $PSScriptRoot "src/{package}"
@@ -1244,25 +1360,36 @@ try {{
     if ($UseAzureCli) {{
         az acr build --registry $registry --image "${{image}}:$tag" --file foundry-infra/Dockerfile . | Out-Null
         if ($LASTEXITCODE -ne 0) {{ throw "az acr build failed" }}
+        $digest = az acr repository show --name $registry --image "${{image}}:$tag" --query digest --output tsv
+        if ($LASTEXITCODE -ne 0) {{ throw "ACR digest read-back failed" }}
     }} else {{
-        python $buildScript --env $envFile --source $package --tag $tag
+        $buildOutput = @(python $buildScript --env $envFile --source $package --tag $tag)
         if ($LASTEXITCODE -ne 0) {{ throw "ACR shared-auth build failed" }}
+        $buildOutput | Write-Output
+        $digestLines = @($buildOutput | Where-Object {{ $_ -match '^ACR_IMAGE_DIGEST=sha256:[a-f0-9]{{64}}$' }})
+        if ($digestLines.Count -ne 1) {{ throw "ACR build did not return one verified digest" }}
+        $digest = $digestLines[0].Substring('ACR_IMAGE_DIGEST='.Length)
     }}
 }} finally {{
     Pop-Location
 }}
+if ($digest -isnot [string] -or $digest -cnotmatch '^sha256:[a-f0-9]{{64}}$') {{ throw "Invalid ACR image digest" }}
 $env:AGENT_IMAGE_TAG = $tag
+$env:AGENT_IMAGE_DIGEST = $digest
 $env:PYTHONIOENCODING = "utf-8"
 python $publishScript --check --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "preflight failed" }}
 python $evaluationScript --check --env $envFile --image-tag $tag
 if ($LASTEXITCODE -ne 0) {{ throw "Evaluation Agent preflight failed" }}
-$mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template", "--recycle-sessions") }} else {{ @("--execute", "--bump-version") }}
+$mode = if ($ContainerOnly) {{ @("--execute", "--container-only", "--confirm-existing-template") }} else {{ @("--execute", "--bump-version") }}
+if ($RecycleSessions) {{ $mode += "--recycle-sessions" }}
 python $publishScript @mode --env $envFile
 if ($LASTEXITCODE -ne 0) {{ throw "publish failed" }}
 python $evaluationScript --execute --env $envFile --image-tag $tag
 if ($LASTEXITCODE -ne 0) {{ throw "Evaluation Agent deploy failed" }}
-Write-Output "Submitted tag $tag. Verify Type=Agent template in M365 and hiring in Teams before reporting completion."
+Write-Output "Submitted tag $tag with $digest."
+if (-not $ContainerOnly) {{ Write-Output "Verify Type=Agent template in M365 and hiring in Teams." }}
+Write-Output "Verify actual Teams execution before reporting completion."
 '''
 
 
@@ -1297,6 +1424,10 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "test_meeting_coordination_live.py",
         "test_durable_tasks_live.py",
         "test_natural_teammate_e2e.py",
+        "verify_feature_improvement_live.py",
+        "run_regression_tests.py",
+        "check_copilot_harness.py",
+        "test_copilot_harness_live.py",
         "recover_recent_tasks_live.py",
         "collect_agent_trace.py",
         "work_iq_readiness.py",
@@ -1306,6 +1437,10 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
         "setup_evaluation_hub_user_role.py",
     ):
         shutil.copy2(skill_root / "scripts" / name, destination / name)
+    if plan.hosting == "foundry-autopilot":
+        workflow = plan.target / ".github" / "workflows" / "copilot-harness.yml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(skill_root / "templates" / "regression" / "copilot-harness.yml", workflow)
     (plan.target / "first-stage.local.json").write_text(
         json.dumps({"skillRoot": str(skill_root.resolve())}, indent=2) + "\n", encoding="utf-8"
     )
@@ -1332,7 +1467,8 @@ def copy_first_stage(skill_root: Path, plan: ScaffoldPlan, decisions: dict[str, 
                "autopilot-publication.json", "autopilot-approval.json", "regression/first-stage-results.json",
                "regression/first-stage-cases/", "regression/existing-autopilot-audit.json",
                "regression/existing-autopilot-backups/", ".mcp/work-iq-readiness.json",
-               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json")
+               ".mcp/meeting-manual-e2e.json", "regression/durable-task-live-results.json",
+               "regression/natural-teammate-e2e-results.json")
     missing = [entry for entry in entries if entry not in content.splitlines()]
     if missing:
         ignore_file.write_text(content.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
@@ -1412,7 +1548,9 @@ def scaffold_foundry_autopilot(
     unresolved = render_tree(template_root / "__PKG__", package_dir, variables)
     unresolved |= render_tree(template_root / "prompts", package_dir / "prompts", variables)
     ensure_overlay_requirements(package_dir / "requirements.txt")
-    append_once(package_dir / "foundry-infra" / "Dockerfile", OVERLAY_DOCKERFILE)
+    dockerfile = package_dir / "foundry-infra" / "Dockerfile"
+    content = dockerfile.read_text(encoding="utf-8-sig")
+    dockerfile.write_text(reconcile_overlay_dockerfile(content, package_dir.name), encoding="utf-8", newline="\n")
     if not patch_acknowledgement(package_dir / "host_agent_server.py"):
         print(
             "  ! host_agent_server.py の定型あいさつを差し替えられませんでした。"
@@ -1445,6 +1583,9 @@ def scaffold_foundry_autopilot(
             "The generated quickstart host is not AST-verified after all managed "
             "patches; do not deploy it."
         )
+    correlation = package_dir / "request_correlation.py"
+    correlation.write_text(guard_daily_report_trace(correlation.read_text(encoding="utf-8")),
+                           encoding="utf-8", newline="\n")
     # The quickstart ships its own README; keep both rather than silently replacing theirs.
     write_deploy_script(
         plan.target, package_dir, reuse_existing_foundry=reuse_existing_foundry
@@ -1570,7 +1711,9 @@ def scaffold(
         copy_first_stage(skill_root, plan, decisions)
 
     if plan.implementation_mode == "full":
-        copy_alm_scaffold(skill_root, plan.target)
+        copy_alm_scaffold(
+            skill_root, plan.target, require_harness=plan.hosting == "foundry-autopilot",
+        )
 
     blocking = sorted(unresolved - DEFERRED_TOKENS)
     if blocking:
@@ -1582,6 +1725,9 @@ def scaffold(
         json.dumps(plan.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     if plan.hosting == "foundry-autopilot":
+        from check_copilot_harness import require_project
+
+        require_project(plan.target)
         write_managed_file_manifest(plan)
 
 
@@ -1604,6 +1750,7 @@ def managed_target_paths(plan: ScaffoldPlan) -> list[Path]:
     paths.extend(plan.target / "scripts" / str(name)
                  for name in manifest.get("managedTargetScripts", []))
     paths.append(package_dir / "requirements.txt")
+    paths.append(package_dir / "foundry-infra" / "Dockerfile")
     paths.append(package_dir / "prompts" / "system.md")
     paths.append(plan.target / "deploy.ps1")
     paths.append(plan.target / "regression" / "first-stage.json")

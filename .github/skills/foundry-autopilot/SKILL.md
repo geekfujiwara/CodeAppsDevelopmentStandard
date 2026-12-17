@@ -39,6 +39,15 @@ triggers:
 
 ## 必須ルーティング・完了契約
 
+- **現在・将来の機能、ツール、Skill、シナリオは、開発・受入試験から共有 Copilot SDK を使う。**
+  新機能は `CopilotBrain` のツールまたは限定子セッションとして実装する。Scaffold、回帰、ビルド、
+  公開の Harness 検査を必ず通し、実 SDK の試験と自然な Teams 会話の同一トレースを照合する。
+  開発手順・正規経路への修復は [copilot-sdk-runtime.md](references/copilot-sdk-runtime.md) に従う。
+- **既存 Autopilot の機能追加・変更・不具合修正は、実 Teams で再現 → 修正 → デプロイ → 同じ会話シナリオで再検証する。**
+  許可された実行は担当エージェントが進め、助言だけで止めない。依頼された結果を読み戻せるまでこのループを続ける。
+  ローカル合格、Foundry の active、Teams への返信だけでは完了にしない。
+  既存の採用・セッション・権限を維持し、必要な承認がない場合は未検証として残す。
+  [機能改善の実 Teams 受入手順](references/feature-improvement.md) を最初に読む。
 - **AI teammate / AIチームメイト / AI チームメイト / Agent Template / Foundry Autopilot の依頼では本スキルを必ず読む。**
   明示的な自己ホスト要件がなければ `hosting: "foundry-autopilot"` を decisions JSON に明記し、
   [references/foundry-autopilot.md](references/foundry-autopilot.md) の手順と
@@ -79,9 +88,16 @@ triggers:
 未対応として扱い、完了と報告しない。実環境での前提と受入は
 [meeting-coordination.md](references/meeting-coordination.md) に従う。
 
+会話の受信認可と社内情報へのアクセス制御は別の境界として扱う。チーム共有を有効にする場合は
+`TEAM_SHARING_MANAGER_QUERY` に一意に解決できる上司の完全名またはUPNを設定する。runtime は Teams 1対1の依頼者を先に確認し、
+Work IQ の直属メンバー照会が成功した場合だけ内部ツール・添付・会話資産・共有を許可する。
+Work IQ が明示的に未対応の場合のみ採用済み agent user の委任 Graph で再照会し、ポリシー拒否・通信障害・不完全結果では許可しない。
+未設定時はオーナー以外の内部アクセスを拒否するが、一般会話は履歴を分離して継続できる。
+このruntimeゲートはAutopilot endpointの受信許可を変更しない。既存の受信方式やRoutineを検証なしに変更・無効化しない。
+
 障害解析は、対象 Foundry project の Application Insights から Trace ID と時間範囲で
 `collect_agent_trace.py` を実行し、Hosted agent のスパンとログ・例外を相関する。
-実行版と利用者への結果を独立照合し、根拠のある修正 → プレデプロイ → 最新版配備 →
+入口の版、コンテナーの実行版、利用者への到達を区別して照合し、根拠のある修正 → プレデプロイ → 最新版配備 →
 同じシナリオの再検証まで行う。詳細と秘匿化は [troubleshooting.md](references/troubleshooting.md)。
 
 > 前提ツール: Python 3.10+、Azure CLI（`az`）、Agent 365 CLI（`a365`）、.NET 8 SDK、Git。
@@ -325,12 +341,13 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [setup_evaluation_dataverse.py](scripts/setup_evaluation_dataverse.py) | 評価Hub の13テーブル（既存9 + `evalconversation` / `evaltoolevent` / `evalinsight` / `evalkpi`）を冪等作成・列補完し、標準4評価ルールとチームメイト行を登録する。`--check`は作成せず不足を列挙する | 3・6 |
 | [setup_agent_dataverse_user.py](scripts/setup_agent_dataverse_user.py) | Mol / Evaluation Agent の各 **マネージド ID** にDataverse application userと13テーブルのGlobal権限だけを与える。`--client-id`で評価Agent identityを指定できる。旧評価workerはMolへ置かない | 3・6 |
 | [setup_evaluation_hub_user_role.py](scripts/setup_evaluation_hub_user_role.py) | 人向け`Evaluation Hub User` roleへ13テーブルのCRUD/App/Lookup privilegeだけを同期する。既存ロールのSystem/Admin権限は追加しない | 3・6 |
-| [deploy_evaluation_agent.py](scripts/deploy_evaluation_agent.py) | 同じcontainer tagから別Foundry hosted Evaluation Agentを`invocations`限定で発行し、軽量model・Dataverse role・session recycle・Managed Identity scheduleを構成する。Teams/Autopilot publishは行わない | 6・10・13 |
+| [deploy_evaluation_agent.py](scripts/deploy_evaluation_agent.py) | 同じcontainer tagから別Foundry hosted Evaluation Agentを`invocations`限定で発行し、軽量model・Dataverse role・Managed Identity scheduleを構成する。旧sessionは保持し、削除は処理中jobがないことを確認した明示指定時だけ。Teams/Autopilot publishは行わない | 6・10・13 |
 | [provision_selfhost.py](scripts/provision_selfhost.py) | UAMI + Azure Bot（Teams チャネル）+ App Service を冪等に作成し `.env` へ書き戻す。`--check` でプラン・Always On のドリフト検出 | 6 |
 | [deploy_agent_webapp.py](scripts/deploy_agent_webapp.py) | ブループリント作成/シークレット ローテーション（App Service 設定へのみ注入・ログ非出力）・`dotnet publish`・`az webapp deploy`/`restart`・`a365 setup blueprint --endpoint-only` を実行する | 4・6 |
 | [provision_code_sandbox.py](scripts/provision_code_sandbox.py) | コード実行サンドボックス（Container Apps 動的セッション プール）を冪等に作成しロールを付与。B12 のとき `deploy_ai_teammate.py --execute` が発行前に自動実行する | 6・8 |
 | [install_agent_skills.py](scripts/install_agent_skills.py) | 既定の Agent Skills を GitHub リリースから `skills/` へ展開する。`scaffold_ai_teammate.py` が自動実行し、`--check` でドリフト検出 | 3・6 |
 | [check_copilot_sdk_env.py](scripts/check_copilot_sdk_env.py) | Copilot SDK ランタイムの前提チェック（.NET SDK / 作業ディレクトリがリポジトリ外か / `BaseDirectory` 書込可否 / BYOK エンドポイント形式 / Entra トークン取得）。**ローカルとデプロイ先の両方で実行する** | 3・6 |
+| [test_copilot_harness_live.py](scripts/test_copilot_harness_live.py) | 合成データの普通の依頼を実モデル・共有SDK・実ツールで処理し、実行回数、結果、限定セッションの解放を確認する。`--execute` なしは計画だけ | 3・13 |
 | [provision_image_model.py](scripts/provision_image_model.py) | 対象アカウントで提供される画像モデル名・バージョンを確認してから冪等にデプロイする。`--check` は変更なし。**発行より前に実行する**（デプロイメントが無いまま発行すると `generate_image` が 401 で落ちる） | 6・8 |
 | [build_teams_package.py](scripts/build_teams_package.py) | Teams manifest + アイコン + `agenticUser.json` を ZIP 化 | 9 |
 | [plan_agent_template_upload.py](scripts/plan_agent_template_upload.py) | devPreview ZIP の内容・SHA-256・対象 tenant・固定 endpoint を検証し staging approval plan を生成 | 10 |
@@ -344,6 +361,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [configure_agent_presence.py](scripts/configure_agent_presence.py) | UAMI に Graph プレゼンス権限を冪等付与し設定値を確認 | 12 |
 | [query_agent_logs.py](scripts/query_agent_logs.py) | Application Insights の `AppTraces` を `az rest` で読む（`az monitor` 系は**ワークスペース ベースで失敗するか対話プロンプトで止まる**→ [troubleshooting.md](references/troubleshooting.md) #71） | 全般 |
 | [collect_agent_trace.py](scripts/collect_agent_trace.py) | Hosted agent の Trace ID に対応する requests・spans・logs・exceptions を、対象 project の Application Insights から読み取る。生データ保存は明示指定時のみ | 障害解析 |
+| [verify_feature_improvement_live.py](scripts/verify_feature_improvement_live.py) | 既存のオーナー Teams 投稿を指定し、digest 固定版・Hub・SDK trace・最終返信を読み取りだけで照合する。書き込みの再実行はしない | 機能改善 |
 | [run_regression_tests.py](scripts/run_regression_tests.py) | 回帰テスト。`--check` は不変条件だけ（無料・決定的）、`--execute` は評価ハブのキュー経由で実ターンを回す。JUnit XML / Markdown を出力し、`deploy_ai_teammate.py --execute` が最後に自動実行する | 13 |
 | [setup_foundry_evaluation.py](scripts/setup_foundry_evaluation.py) | Foundry 標準の Evaluations を設定する。Autopilot 発行時は `publish_foundry_autopilot.py` が `--mode scheduled` で自動実行し、このスクリプトは単独の確認・修復にも使える | 13 |
 | [fetch_autopilot_quickstart.py](scripts/fetch_autopilot_quickstart.py) | Microsoft 公式の Foundry Autopilot クイックスタートをフォークせずに取得する（`hosting: "foundry-autopilot"` のとき scaffold が自動実行） | 3 |
@@ -351,7 +369,7 @@ Autopilot は `publish_foundry_autopilot.py --check` → `--execute` と
 | [provision_routine_trigger.py](scripts/provision_routine_trigger.py) | 同じagentをagent identityのFoundry Routineで起こす。旧schedule workflowは定刻成功後に削除し、既存stateを保持する。[依頼台帳と移行](references/durable-requests.md) | 10 |
 | [provision_schedule_trigger.py](scripts/provision_schedule_trigger.py) | 旧CLI互換入口。新Routine実装に委譲し、Logic Appを作成しない | 10 |
 | [test_durable_tasks_live.py](scripts/test_durable_tasks_live.py) | テスト用IDやツール名を含まない自然な日常会話で、依頼預かり（流れ確認→「いいよ！」→自走）・話題変更後の回想・完了を確認し、Hubと照合する | 13 |
-| [test_natural_teammate_e2e.py](scripts/test_natural_teammate_e2e.py) | 人工識別子・内部ツール名を禁止アサートした本物の会話で、チーム照会・依頼預かりと自律連絡・チャットからのSkill確認度合い変更・自然な持ち主共有を一括検証する | 13 |
+| [test_natural_teammate_e2e.py](scripts/test_natural_teammate_e2e.py) | 人工識別子・内部ツール名を禁止アサートした本物の会話で、チーム照会・依頼預かりと自律連絡・チャットからのSkill確認度合い変更・自然な持ち主共有を一括検証する。`--verify-latest-team-graph --execute` は既存HTMLを再投稿せず、固定Work IQ runtime catalog経由で内容・根拠・共有範囲を検査する | 13 |
 | [recover_recent_tasks_live.py](scripts/recover_recent_tasks_live.py) | オーナーの明示依頼で過去24時間の未完了依頼を本人権限で照合・登録し、元の会話へ受付する | 13 |
 | [test_meeting_coordination_live.py](scripts/test_meeting_coordination_live.py) | 承認済みの社内テスト参加者で、会議打診、Foundry 単発ルーチン、Work IQ の招待を照合する | 13 |
 | [provision_mail_trigger.py](scripts/provision_mail_trigger.py) | Shared Mailbox → Outlook connector → Foundry `/invocations` を hash 承認つきで作る。Disabled準備・RBAC read-back・session clear・別承認のEnable・`$content` decode・callback no-retryを実施。SendAs と宛先Inbox read-backも受入に含める | 10 |
@@ -922,10 +940,10 @@ CI/CD・レビューゲート・リリース記録は **`alm` スキル**へ引�
 - [ ] 通常のFeedbackはE2E markerなしでも実行でき、決定論的row IDのread-back・再試行再利用・失敗rollbackを検証した
 - [ ] `--post-e2e` は `--apply` と一緒にだけ有効で、deployなしの適用後も実行される
 - [ ] `workiq-people` E2E で、社員名から `search_company_people` が Mol 自身の Work IQ `/me` を照合し、`list_agents`・評価Hub・Dataverse・Graph を社員検索に使っていない
-- [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを managed code interpreter からdownloadし、実ファイルを依頼者限定OneDriveリンクとして受け取れている
+- [ ] `presentation-brief` E2E で、4枚・全スライド発表者ノートのPPTXを作り、実ファイルを組織内閲覧OneDriveリンクとして受け取れている。Office 利用可否と実行経路を照合し、保存済み資料は元の依頼者の台帳または旧資料のオーナー確認に基づき、再アップロードせずに返せる
 - [ ] `internal-mail` E2E で、`send_approved_email` が Work IQ だけで送信し、同じバージョンの実行証跡・受信・送信済みの再取得を照合できている
 - [ ] `meeting-coordination` / `news-digest` / `interactive-report` / `image-generation` / `powerpoint-builder` / `feedback-intake` の Skill evidence と成果物を個別に照合した
-- [ ] 自然語の会議困りごとは `meeting-follow-up` の frontmatter trigger で決定論的に読み込み、前後の依頼を跨いだ識別子誤りを許さない
+- [ ] 自然語の会議困りごとには Harness がスキルカタログから `meeting-follow-up` を選び、前後の別依頼の照合や承認を流用しない
 - [ ] `record_feedback` はDataverseの全purpose/category choiceを受理し、`OK` / `はい` / `承認しています` の自然承認後に1件を作成・read-backし、受入E2Eが同じ行をcleanupした
 - [ ] Application Insights automationはrawログをartifactへ残さず、sanitized Issueを重複なく作成する。完全検証済みのallowlist内diffだけauto-mergeをqueueし、未知・失敗・許可外diffはdraft PRとrepository owner reviewへ送る
 - [ ] 採用済み agent user の権限で開発者の空き状況を読み、Teams の回答を別経路の Graph 結果・Hub・同じコンテナー版の Application Insights 証跡と照合した

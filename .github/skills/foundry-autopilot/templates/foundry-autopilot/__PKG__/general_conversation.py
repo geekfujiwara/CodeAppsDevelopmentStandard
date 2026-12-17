@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Awaitable, Callable
 
 from .outbound_formatting import normalize_teams_markdown
 
@@ -21,23 +20,6 @@ _PRIVATE_IDENTIFIER = re.compile(
     r"(?:\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|https?://\S+\.(?:sharepoint\.com|dynamics\.com|microsoft\.com/l/))",
     re.I,
 )
-_WEATHER_QUERY = re.compile(r"天気|気温|降水|雨降|傘いる|予報|weather|forecast", re.I)
-# Common location indicators (prefecture/city/ward/station suffixes or major Japanese/English place tokens).
-_LOCATION_HINT = re.compile(
-    r"(?:都|道|府|県|市|区|町|村|駅|周辺|地方|エリア"
-    r"|東京|横浜|川崎|名古屋|大阪|京都|神戸|札幌|仙台|さいたま|千葉|広島|福岡|那覇|沖縄|北海道"
-    r"|品川|新宿|渋谷|池袋|東京駅|丸の内|大手町|六本木|銀座|秋葉原|上野|大崎|五反田|目黒|恵比寿|新橋|浜松町|田町|横浜駅|梅田|難波|博多|栄"
-    r"|\b(?:in|at|for)\s+[A-Z][a-z]{2,})",
-)
-_PURE_GREETING_OR_OK = re.compile(
-    r"^\s*(?:おはよう(?:ございます)?|こんにちは|こんばんは|お疲れ(?:さま|様)(?:です)?|"
-    r"ありがとう(?:ございます)?|助かる|助かりました|サンキュー|"
-    r"OK|ＯＫ|いいよ|良いよ|はい|うん|了解(?:です)?|お願い(?:します)?|よろしく(?:お願いします)?)"
-    r"[!！。、\s☺️😊✨👍🙏☀️🌙]*$",
-    re.I,
-)
-
-
 def _history_path(conversation_id: str, caller_id: str, home: Path | None = None) -> Path | None:
     conv = (conversation_id or "").strip()
     caller = (caller_id or "").strip().casefold()
@@ -137,19 +119,6 @@ def latest_general_assistant_reply(
     return ""
 
 
-def should_skip_acknowledgement(message: str, prev_assistant: str = "") -> bool:
-    """Return True when sending a 'Checking...' preface would be redundant or misleading."""
-    stripped = (message or "").strip()
-    if not stripped or _PURE_GREETING_OR_OK.match(stripped):
-        return True
-    # Weather question without any location in the user's message:
-    # the agent will immediately ask 'Which area?' rather than searching a weather site first.
-    if _WEATHER_QUERY.search(stripped) and not _LOCATION_HINT.search(stripped):
-        return True
-    _ = prev_assistant
-    return False
-
-
 def can_use_public_web_search(
     message: str,
     *,
@@ -168,21 +137,24 @@ def can_use_public_web_search(
 
 async def run_general_conversation(
     *,
-    openai_client: Any,
-    model: str,
+    ask: Callable[[str, str, list[dict[str, str]], bool], Awaitable[str]],
     model_provider: str,
     display_name: str,
     message: str,
     reason: str,
     zone_name: str,
     current_time: str,
+    public_web_available: bool = True,
+    scoped_workflows_available: bool = False,
     conversation_id: str = "",
     caller_id: str = "",
     home: Path | None = None,
 ) -> str:
     """Run a caller-isolated multi-turn general conversation with optional public web search."""
     history = load_general_history(conversation_id, caller_id, home=home)
-    use_web = can_use_public_web_search(message, model_provider=model_provider, history=history)
+    use_web = public_web_available and can_use_public_web_search(
+        message, model_provider=model_provider, history=history,
+    )
 
     gen_instructions = (
         f"あなたは社内の親しみやすいAIチームメイト（{display_name}）です。"
@@ -190,58 +162,24 @@ async def run_general_conversation(
         f"利用者のタイムゾーンは {zone_name}、現在時刻は {current_time} です。\n"
         "- 直前の会話の流れ（自分が直前に質問したことへの相手の返答など）を必ず踏まえて自然に会話を続けてください。"
         "自分が「どの街の天気が知りたい？」と聞いた直後に地名（「品川だよ」など）が返ってきたら、その場所の天気を答えます。\n"
-        "- 天気予報、一般ニュース、公開されている技術情報・一般知識については公開Web検索を使って最新の事実を調べ、"
-        "出典リンクを添えてわかりやすく答えてください（「最新の予報を直接見られない」とは言わないでください）。\n"
-        "- 天気などを聞かれて場所（市区町村や駅名）がまだ分からないときは、調べたふりをせず"
+        + ("- 天気予報や一般ニュースなどの最新情報は公開Web検索を使い、出典リンクを添えてください。"
+           "検索に失敗した場合は、調べたふりをせずに伝えてください。\n" if use_web else
+           "- このターンは公開Web検索を利用できません。最新情報を調べたふりをしないでください。\n")
+        + "- 天気などを聞かれて場所（市区町村や駅名）がまだ分からないときは、調べたふりをせず"
         "「おはよう☺️ どこの天気が知りたい？駅名や市区町村名を教えてね！」のように短く自然に聞き返してください。\n"
-        "- この会話モードでは社内の非公開データ（予定表・社内メール・Dataverse・社内ファイル）や他メンバーへの送信ツールにはアクセスできません。"
-        "それらが必要な依頼のときだけ、硬いエラー用語を使わずに優しく説明し、実行したふりはしないでください。"
+        "- この会話モードでは社内の非公開データ（予定表・社内メール・Dataverse・社内ファイル）へ一般アクセスできません。"
+        + ("本人と宛先を照合する専用ツールがあれば、その用途の範囲に限って利用できます。\n"
+           if scoped_workflows_available else "他メンバーへの送信ツールも利用できません。\n")
+        + "必要な操作を実行できない場合だけ、硬いエラー用語を使わず説明し、実行したふりはしないでください。"
         "社内資料の共有を希望された場合は、リンクを貼るか「〇〇さんの『資料名』を共有してほしい」と送ってもらえれば持ち主に確認できると案内してください☺️\n"
         f"（背景メモ: {reason}）"
     )
 
-    input_messages: list[dict[str, str]] = [
-        *history,
-        {"role": "user", "content": message},
-    ]
-    base_kwargs: dict[str, Any] = {
-        "model": model,
-        "instructions": gen_instructions,
-        "input": input_messages,
-        "max_output_tokens": 2500,
-        "store": False,
-    }
-
-    response = None
-    if use_web:
-        try:
-            response = await asyncio.wait_for(
-                openai_client.responses.create(**base_kwargs, tools=[{"type": "web_search"}]),
-                timeout=60,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.info("Public web_search unavailable in general conversation (%s); retrying without tools", type(exc).__name__)
-            response = None
-
-    if response is None:
-        response = await asyncio.wait_for(
-            openai_client.responses.create(**base_kwargs),
-            timeout=45,
-        )
-
-    if not response.output_text:
-        try:
-            response = await asyncio.wait_for(
-                openai_client.responses.create(**base_kwargs, reasoning={"effort": "low"}),
-                timeout=45,
-            )
-        except Exception:  # noqa: BLE001
-            pass
-
-    if not response.output_text:
+    response = await ask(gen_instructions, message, history, use_web)
+    if not response.strip():
         logger.warning("General conversation model returned no text")
         return f"今回は返信を作成できませんでした。{reason}"
 
-    raw_answer = response.output_text.strip()
+    raw_answer = response.strip()
     append_general_turn(conversation_id, caller_id, message, raw_answer, home=home)
     return normalize_teams_markdown(raw_answer)

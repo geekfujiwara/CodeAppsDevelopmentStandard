@@ -416,7 +416,7 @@ class Acceptance:
             params={"$filter": expression, "$top": 100},
         )
 
-    def connect(self, *, require_skills: bool = True) -> None:
+    def connect(self, *, require_skills: bool = True, existing_only: bool = False) -> None:
         me = self.request(self.graph, "GET", f"{GRAPH}/me")
         require(me["id"] == self.env["AGENT_OWNER_ID"], "The signed-in test account is not the selected owner.")
         agent = self.request(self.directory, "GET", f"https://graph.microsoft.com/beta/users/{self.agent}")
@@ -444,6 +444,7 @@ class Acceptance:
         if existing:
             self.chat = existing[0]["id"]
             return
+        require(not existing_only, "No existing owner/agent one-on-one chat was found. No chat was created.")
         members = [{"@odata.type": "#microsoft.graph.aadUserConversationMember", "roles": ["owner"],
                     "user@odata.bind": f"{GRAPH}/users('{identifier}')"} for identifier in (me["id"], self.agent)]
         self.chat = self.request(self.graph, "POST", f"{GRAPH}/chats",
@@ -522,29 +523,50 @@ class Acceptance:
             pilot = WorkIQ(self.env)
             with self.auth.get_session(f"{ARM}/.default") as arm:
                 pilot.check_connection(arm)
-            version = pilot.check_toolbox(ai)
+                catalog = pilot.runtime_catalog(
+                    arm, ai, apply=False, expected_hash=None, disable_approval=True,
+                )
+            if catalog is None:
+                raise RuntimeError("The pinned Work IQ runtime catalog is unavailable.")
+            version, tools = catalog
+            expected_version = self.env.get("WORK_IQ_RUNTIME_TOOLBOX_VERSION", "").strip()
+            require(version == expected_version, "The Work IQ runtime catalog does not match its configured version pin.")
+            require({"fetch", "fetch_blob"} <= set(tools),
+                    "The Work IQ runtime catalog does not expose the required read-only artifact tools.")
             self._work_iq = (pilot, version)
         return self._work_iq
 
     def work_iq_document(
         self, token: str, marker: str, scope: str, *, filename: str | None = None,
-        max_bytes: int = 5_000_000,
+        max_bytes: int = 5_000_000, allow_filename_mismatch: bool = False,
     ) -> bytes:
         from configure_work_iq import FOUNDRY_SCOPE
 
         with self.auth.get_session(FOUNDRY_SCOPE) as ai:
-            pilot, _ = self.work_iq(ai)
+            pilot, version = self.work_iq(ai)
             base = f"/shares/{token}"
-            item, share = pilot.fetch(ai, [f"{base}/driveItem", f"{base}?$expand=permission"])
+            item, share = pilot.fetch(
+                ai, [f"{base}/driveItem", f"{base}?$expand=permission"],
+                runtime_version=version,
+            )
             expected_name = filename or f"{marker}.html"
-            require(bool(item.get("file")) and item.get("name") == expected_name,
-                    "Work IQ read did not return this turn's exact OneDrive artifact.")
+            actual_name = str(item.get("name") or "")
+            filename_matches = actual_name == expected_name or (
+                allow_filename_mismatch and actual_name.casefold().endswith(".html")
+            )
+            require(bool(item.get("file")) and filename_matches,
+                    "Work IQ metadata did not match the requested artifact "
+                    f"(file={bool(item.get('file'))}, name_match={actual_name == expected_name}, "
+                    f"size_present={bool(item.get('size'))}); contents were not logged.")
             permission = share.get("permission") or {}
             link = permission.get("link") or {}
             require((item.get("shared") or {}).get("scope") == scope and link.get("scope") == scope
                     and link.get("type") == "view" and permission.get("roles") == ["read"],
                     "The recipient could not verify the exact view-only, non-anonymous sharing scope.")
-            blob = pilot.call(ai, "fetch_blob", {"path": f"{base}/driveItem/content"})
+            blob = pilot.call(
+                ai, "fetch_blob", {"path": f"{base}/driveItem/content"},
+                runtime_version=version,
+            )
         encoded = blob.get("base64Content")
         require(blob.get("statusCode") == 200 and isinstance(encoded, str) and len(encoded) <= 6_666_668,
                 "Work IQ did not return bounded file bytes for the same sharing link.")
@@ -569,7 +591,7 @@ class Acceptance:
         require(len(links) == 1, "The agent did not deliver one unambiguous OneDrive link in Teams.")
         link, message_id = next(iter(links.items()))
         token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-        expected_scope = "users" if marked else "organization"
+        expected_scope = "organization"
         if self.use_work_iq:
             data = self.work_iq_document(token, marker, expected_scope)
             assert_html(data.decode("utf-8-sig"), marker)
@@ -627,7 +649,7 @@ class Acceptance:
         require(len(links) == 1, "The agent did not deliver one exact PowerPoint link in Teams.")
         link, message_id = next(iter(links.items()))
         token = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
-        expected_scope = "users" if marked else "organization"
+        expected_scope = "organization"
         if self.use_work_iq:
             data = self.work_iq_document(
                 token, marker, expected_scope, filename=filename, max_bytes=10_000_000

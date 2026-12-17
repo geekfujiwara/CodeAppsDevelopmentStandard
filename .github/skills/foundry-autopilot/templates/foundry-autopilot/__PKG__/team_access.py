@@ -46,8 +46,7 @@ async def requester_has_team_access(
             raise
         logger.warning("Team information access is unavailable: %s", error.code)
         return False
-    member_ids = {str(person.get("id") or "").casefold() for person in members}
-    return requester_id.casefold() in member_ids
+    return requester_id.casefold() in {str(person.get("id") or "").casefold() for person in members}
 
 
 async def manager_team_members(*, agent_id: str, token_provider: TokenProvider) -> list[dict]:

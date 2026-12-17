@@ -1,18 +1,15 @@
 """Named skills load deterministically without trusting host discovery."""
 
-import importlib.util
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 
-SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / "templates" / "foundry-autopilot" / "__PKG__" / "skill_activation.py"
-)
-SPEC = importlib.util.spec_from_file_location("skill_activation", SCRIPT)
-MODULE = importlib.util.module_from_spec(SPEC)
-assert SPEC.loader
-SPEC.loader.exec_module(MODULE)
+from overlay_fixtures import semantic_scope
+from test_attachment_and_colleague_overlay import _load_overlay_package
+
+PKG = _load_overlay_package()
+MODULE = import_module(f"{PKG}.skill_activation")
 
 
 class SkillActivationTests(unittest.TestCase):
@@ -22,9 +19,9 @@ class SkillActivationTests(unittest.TestCase):
             skill = root / "news-digest" / "SKILL.md"
             skill.parent.mkdir()
             skill.write_text("# Digest\n\nUse two sources.", encoding="utf-8")
-            instructions, names = MODULE.activate_requested(
-                "まず news-digest スキルを使い、news-digest の手順どおり進めて", [root]
-            )
+            text = "まず news-digest スキルを使い、news-digest の手順どおり進めて"
+            with semantic_scope(PKG, text, skills=["news-digest"]):
+                instructions, names = MODULE.activate_requested(text, [root, root])
         self.assertEqual(names, ["news-digest"])
         self.assertIn("Use two sources.", instructions)
         self.assertEqual(instructions.count("AGENT_SKILL"), 2)
@@ -33,15 +30,12 @@ class SkillActivationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.assertEqual(MODULE.activate_requested("unknown-skill を使って", [root]), ("", []))
-            for index in range(MODULE.MAX_SKILLS_PER_TURN + 1):
-                skill = root / f"skill-{index}" / "SKILL.md"
-                skill.parent.mkdir()
-                skill.write_text("# Skill\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "per turn"):
-                MODULE.activate_requested(
-                    " ".join(f"skill-{index}" for index in range(MODULE.MAX_SKILLS_PER_TURN + 1)),
-                    [root],
-                )
+            skill = root / "oversized" / "SKILL.md"
+            skill.parent.mkdir()
+            skill.write_text("x" * (MODULE.MAX_SKILL_BYTES + 1), encoding="utf-8")
+            with semantic_scope(PKG, "Use the supplied procedure", skills=["oversized"]):
+                with self.assertRaisesRegex(ValueError, "too large"):
+                    MODULE.activate_requested("Use the supplied procedure", [root])
 
     def test_natural_language_trigger_activates_skill_without_its_name(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -52,9 +46,9 @@ class SkillActivationTests(unittest.TestCase):
                 "---\nname: meeting-follow-up\ntriggers:\n  - 会議を終えた\n  - 話があちこち\n---\n# Follow up\n",
                 encoding="utf-8",
             )
-            instructions, names = MODULE.activate_requested(
-                "会議を終えたところですが、話があちこちに飛びました", [root]
-            )
+            text = "会議を終えたところですが、話があちこちに飛びました"
+            with semantic_scope(PKG, text, skills=["meeting-follow-up"]):
+                instructions, names = MODULE.activate_requested(text, [root])
         self.assertEqual(names, ["meeting-follow-up"])
         self.assertIn("Follow up", instructions)
 

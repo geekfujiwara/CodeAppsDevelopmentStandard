@@ -137,7 +137,8 @@ class TurnMirror:
         try:
             events = [dict(event) for event in tool_events]
             turn = self.row(tool_events=events, **kwargs)
-            await self._dataverse.post(f"{self._prefix}_evalturns", turn)
+            entity_set = f"{self._prefix}_evalturns"
+            await self._dataverse.post(entity_set, turn)
             for ordinal, event in enumerate(events):
                 await self._record_tool_event(turn[f"{self._prefix}_name"], ordinal, event)
         except Exception:  # noqa: BLE001
@@ -152,10 +153,14 @@ class TurnMirror:
         if success is True:
             status = 2
         elif success is False:
-            status = 5 if any(
-                marker in error_class.casefold()
-                for marker in ("deny", "blocked", "policy", "guard")
-            ) else 3
+            status = (
+                5
+                if any(
+                    marker in error_class.casefold()
+                    for marker in ("deny", "blocked", "policy", "guard")
+                )
+                else 3
+            )
         else:
             status = 1
         call_id = str(event.get("tool_call_id") or uuid4().hex)

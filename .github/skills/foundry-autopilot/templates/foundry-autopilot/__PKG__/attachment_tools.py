@@ -68,7 +68,11 @@ class SendColleagueMessageParams(BaseModel):
         min_length=1,
         max_length=120,
         pattern=r'^[^"\r\n\\]+$',
-        description="Full name or internal email address of the colleague to message.",
+        description=(
+            "The colleague's name, name fragment, or internal email as given in the user's request "
+            "or a uniquely approved prior proposal. Keep that lookup phrase even if an earlier "
+            "directory search found a longer display name. This tool verifies the recipient."
+        ),
     )
     message: str = Field(
         min_length=1,
@@ -385,7 +389,8 @@ def build_attachment_and_colleague_tools(
                 people: list[dict[str, Any]] = []
                 if w_token:
                     try:
-                        people = await search_internal_people(w_token, agent_id, params.recipient, 10)
+                        people = await search_internal_people(w_token, agent_id, params.recipient, 10,
+                                                              require_complete=True)
                     except WorkIQFailure as err:
                         if err.code not in {"people-workiq-unsupported", "reports-workiq-unsupported"}:
                             raise
@@ -396,10 +401,17 @@ def build_attachment_and_colleague_tools(
 
                 target_person, candidates = _pick_single_colleague(people, params.recipient)
                 if target_person is None:
-                    if not candidates:
-                        return f"No active internal colleague matched '{params.recipient}'. Ask the requester to confirm the name or email."
                     names = ", ".join(f"{c['displayName']} ({c.get('userPrincipalName') or c.get('mail')})" for c in candidates[:5])
-                    return f"Multiple colleagues matched '{params.recipient}': {names}. Ask the requester which person they mean."
+                    outcome = "recipient-ambiguous" if candidates else "recipient-not-found"
+                    logger.info("Colleague send blocked: %s", outcome)
+                    return ToolResult(
+                        text_result_for_llm=(
+                            f"Multiple colleagues matched '{params.recipient}': {names}. Ask which person they mean."
+                            if candidates else
+                            f"No active colleague matched '{params.recipient}'. Ask for their name or work email."
+                        ),
+                        result_type="failure", error=outcome,
+                    )
 
                 recipient_id = str(target_person["id"])
                 recipient_name = str(target_person.get("displayName") or params.recipient)
@@ -410,7 +422,7 @@ def build_attachment_and_colleague_tools(
                         error="invalid-recipient",
                     )
 
-                # 2. If attachments are included, upload to Mol's OneDrive and bind specific-people read access
+                # 2. If attachments are included, upload to the agent's OneDrive and bind specific-people read access
                 #    strictly to {requester.id, recipient_id}.
                 shared_links: list[tuple[str, str]] = []
                 if resolved_files:
@@ -432,25 +444,11 @@ def build_attachment_and_colleague_tools(
                         )
                         shared_links.append((fpath.name, bound_link))
 
-                # 3. Search existing Mol <-> recipient 1:1 Teams chat first; create only if absent
+                # 3. Search existing agent <-> recipient 1:1 Teams chat first; create only if absent
                 work_iq = MeetingGraph(client, agent_id, tenant_id, w_token)
 
                 async def _write_teams(path: str, payload: dict[str, Any]) -> dict[str, Any]:
-                    try:
-                        return await work_iq.work_iq_entity("create_entity", "parentUrl", path, payload, 201)
-                    except CalendarWriteBlocked as error:
-                        if error.code not in {"workiq-http-405", "workiq-http-501"}:
-                            raise
-                    resp = await client.post(
-                        f"{GRAPH_BASE}{path}",
-                        headers={"Authorization": f"Bearer {g_token}"},
-                        json=payload,
-                    )
-                    resp.raise_for_status()
-                    body = resp.json()
-                    if resp.status_code != 201 or not isinstance(body, dict):
-                        raise ValueError("Teams did not confirm the message write.")
-                    return body
+                    return await work_iq.work_iq_entity("create_entity", "parentUrl", path, payload, 201)
 
                 dm_id = ""
                 existing_chats = await client.get(
@@ -526,8 +524,10 @@ def build_attachment_and_colleague_tools(
         description=(
             "Find or create the agent's 1:1 Teams chat with an internal colleague and send a friendly, "
             "emoji-rich, well-spaced message (optionally handing over files attached in this "
-            "conversation as recipient-authorized OneDrive links). Use this by default whenever "
-            "messaging or replying to another colleague unless a group chat/channel was specified."
+            "conversation as recipient-authorized OneDrive links). Use for messages or replies to an "
+            "individual colleague, including one-way instructions to complete a task by a deadline. "
+            "Preserve the requested action and deadline without adding commitments or an unrequested reply. "
+            "Use the supplied lookup name, not a guessed recipient. Not for group chats or channels."
         ),
         handler=send_handler,
         params_type=SendColleagueMessageParams,

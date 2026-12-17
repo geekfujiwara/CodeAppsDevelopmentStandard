@@ -4,87 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
-import types
+from importlib import import_module
 import unittest
-from pathlib import Path
 
-SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / "templates"
-    / "foundry-autopilot"
-    / "__PKG__"
-    / "custom_skills.py"
-)
+from overlay_fixtures import semantic_scope
+from test_attachment_and_colleague_overlay import _load_overlay_package
 
-
-class BaseModel:
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-
-def field(**_kwargs):
-    return None
-
-
-copilot = types.ModuleType("copilot")
-copilot.Tool = object
-copilot.define_tool = lambda *args, **kwargs: (args, kwargs)
-copilot_tools = types.ModuleType("copilot.tools")
-
-
-class ToolResult:
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-
-copilot_tools.ToolResult = ToolResult
-sys.modules.setdefault("copilot", copilot)
-sys.modules.setdefault("copilot.tools", copilot_tools)
-
-pydantic = types.ModuleType("pydantic")
-pydantic.BaseModel = BaseModel
-pydantic.Field = field
-sys.modules.setdefault("pydantic", pydantic)
-
-
-class AzureError(Exception):
-    pass
-
-
-azure_core = types.ModuleType("azure.core")
-azure_core_exceptions = types.ModuleType("azure.core.exceptions")
-azure_core_exceptions.AzureError = AzureError
-sys.modules.setdefault("azure", types.ModuleType("azure"))
-sys.modules.setdefault("azure.core", azure_core)
-sys.modules.setdefault("azure.core.exceptions", azure_core_exceptions)
-
-httpx = types.ModuleType("httpx")
-
-
-class HttpError(Exception):
-    pass
-
-
-httpx.HTTPError = HttpError
-sys.modules.setdefault("httpx", httpx)
-
-package = types.ModuleType("custom_skill_tests")
-package.__path__ = []
-sys.modules["custom_skill_tests"] = package
-dataverse = types.ModuleType("custom_skill_tests.dataverse")
-dataverse.Dataverse = object
-dataverse.eval_agent_key = lambda: "agent-key"
-dataverse.odata_literal = lambda value: value.replace("'", "''")
-sys.modules[dataverse.__name__] = dataverse
-
-SPEC = importlib.util.spec_from_file_location(
-    "custom_skill_tests.custom_skills", SCRIPT
-)
-MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = MODULE
-assert SPEC.loader
-SPEC.loader.exec_module(MODULE)
+PKG = _load_overlay_package()
+MODULE = import_module(f"{PKG}.custom_skills")
 
 
 class FakeDataverse:
@@ -116,16 +43,6 @@ class FakeDataverse:
 
 
 class CustomSkillTests(unittest.IsolatedAsyncioTestCase):
-    def test_conversation_skill_creation_uses_the_persistent_route(self):
-        for message in (
-            "この内容でスキルを作って",
-            "再利用できる定型手順として保存して",
-            "新しいスキルを登録してください",
-        ):
-            with self.subTest(message=message):
-                self.assertTrue(MODULE.is_create_request(message))
-        self.assertFalse(MODULE.is_create_request("このスキルの意味を説明して"))
-
     def params(self, **overrides):
         values = {
             "name": "weekly-summary",
@@ -146,7 +63,9 @@ class CustomSkillTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(created["reused"])
         self.assertEqual(fake.created, 1)
 
-        text, names = await store.activate_requested("週次まとめを作る")
+        message = "週次のまとめをお願い"
+        with semantic_scope(PKG, message, custom_skills=["weekly-summary"]):
+            text, names = await store.activate_requested(message)
         self.assertEqual(names, ["weekly-summary"])
         self.assertIn("Reply with the supplied canary", text)
         self.assertEqual(

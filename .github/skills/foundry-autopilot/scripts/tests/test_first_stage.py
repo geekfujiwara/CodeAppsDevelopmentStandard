@@ -499,6 +499,14 @@ class DecisionTests(unittest.TestCase):
             self.assertIn("--expected-version", diagnostic.stdout)
             self.assertTrue((target / "scripts" / "test_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "test_durable_tasks_live.py").is_file())
+            for name in ("run_regression_tests.py", "test_durable_tasks_live.py"):
+                help_result = subprocess.run(
+                    [sys.executable, "-B", str(target / "scripts" / name), "--help"],
+                    cwd=target, capture_output=True,
+                )
+                self.assertEqual(help_result.returncode, 0, help_result.stderr.decode("utf-8", errors="replace"))
+            self.assertIn("regression/natural-teammate-e2e-results.json",
+                          (target / ".gitignore").read_text(encoding="utf-8").splitlines())
             self.assertTrue((target / "scripts" / "recover_recent_tasks_live.py").is_file())
             self.assertTrue((target / "scripts" / "run_first_stage.py").is_file())
             self.assertTrue((target / "scripts" / "audit_existing_autopilot.py").is_file())
@@ -566,6 +574,7 @@ class DecisionTests(unittest.TestCase):
             plan = scaffold.build_plan(decisions, target)
             with (patch.object(scaffold, "scaffold_foundry_autopilot", return_value=set()),
                   patch.object(scaffold, "place_profile_image"),
+                  patch("check_copilot_harness.require_project"),
                   patch.object(scaffold, "render_tree", return_value=set())):
                 scaffold.scaffold(plan, {}, False, decisions)
             values = scaffold.load_dotenv(target / ".env")
@@ -1277,6 +1286,103 @@ class AcceptanceTests(unittest.TestCase):
             pilot.runtime_toolbox + work_iq.API, timeout=60, json={"default_version": "3"},
         )
 
+    def test_work_iq_read_uses_the_pinned_runtime_toolbox(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        ai = Mock()
+        ai.post.return_value.status_code = 200
+        ai.post.return_value.json.return_value = {"result": {"structuredContent": {"results": []}}}
+
+        result = pilot.call(ai, "fetch", {"entityUrls": ["/shares/token/driveItem"]}, runtime_version="3")
+
+        self.assertEqual(result, {"results": []})
+        ai.post.assert_called_once_with(
+            pilot.runtime_toolbox + "/mcp" + work_iq.API,
+            timeout=60,
+            allow_redirects=False,
+            json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "workiq___fetch",
+                    "arguments": {"entityUrls": ["/shares/token/driveItem"]},
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid pinned"):
+            pilot.call(ai, "fetch", {}, runtime_version="../old")
+        self.assertEqual(ai.post.call_count, 1)
+
+    def test_work_iq_read_uses_the_pinned_runtime_toolbox(self):
+        pilot = work_iq.WorkIQ({
+            "FOUNDRY_PROJECT_ENDPOINT": "https://example.services.ai.azure.com/api/projects/example",
+            "AZURE_AI_ACCOUNT": "example", "AZURE_AI_PROJECT": "example", "AGENT_NAME": "sample",
+            "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000001", "AZURE_RESOURCE_GROUP": "test",
+        })
+        ai = Mock()
+        ai.post.return_value.status_code = 200
+        ai.post.return_value.json.return_value = {"result": {"structuredContent": {"results": []}}}
+
+        result = pilot.call(ai, "fetch", {"entityUrls": ["/shares/token/driveItem"]}, runtime_version="3")
+
+        self.assertEqual(result, {"results": []})
+        ai.post.assert_called_once_with(
+            pilot.runtime_toolbox + "/mcp" + work_iq.API,
+            timeout=60,
+            allow_redirects=False,
+            json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "workiq___fetch",
+                    "arguments": {"entityUrls": ["/shares/token/driveItem"]},
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid pinned"):
+            pilot.call(ai, "fetch", {}, runtime_version="../old")
+        self.assertEqual(ai.post.call_count, 1)
+
+    def test_team_graph_html_acceptance_uses_work_iq_and_checks_controls_and_evidence(self):
+        import test_natural_teammate_e2e as natural
+
+        payload = {
+            "title": "チームのナレッジグラフ",
+            "people": [{"id": "p1"}], "references": [{"id": "r1"}],
+            "links": [{"source": "p1", "target": "r1"}], "statements": [],
+        }
+        html = (
+            '<script id="graph-data" type="application/json">'
+            + json.dumps(payload, ensure_ascii=False)
+            + '</script><div id="filters"></div><div id="questions"></div><button id="zoom-in"></button>'
+            + '<script>addEventListener("click", f); addEventListener("input", f)</script>'
+        ).encode()
+        acc = SimpleNamespace(
+            use_work_iq=True,
+            work_iq_document=Mock(return_value=html),
+            runtime_version="",
+        )
+        item = {"createdDateTime": "2026-01-01T00:00:00Z"}
+
+        natural.verify_team_graph_document(acc, item, "https://example.test/graph")
+
+        acc.work_iq_document.assert_called_once_with(
+            "u!" + base64.urlsafe_b64encode(b"https://example.test/graph").decode().rstrip("="),
+            "team-knowledge-graph", "users",
+            filename="チームのナレッジグラフ.html",
+            allow_filename_mismatch=True,
+        )
+
+    def test_team_graph_html_acceptance_does_not_fall_back_to_graph_download(self):
+        import test_natural_teammate_e2e as natural
+
+        acc = SimpleNamespace(use_work_iq=False, work_iq_document=Mock(), runtime_version="")
+        item = {"createdDateTime": "2026-01-01T00:00:00Z"}
+        with self.assertRaisesRegex(ValueError, "Work IQ delegated read"):
+            natural.verify_team_graph_document(acc, item, "https://example.test/graph")
+        acc.work_iq_document.assert_not_called()
+
     def test_work_iq_document_requires_the_same_link_and_read_only_file_bytes(self):
         data = b"actual HTML"
         env = {"DATAVERSE_URL": "https://example.com", "PUBLISHER_PREFIX": "sample",
@@ -1295,6 +1401,40 @@ class AcceptanceTests(unittest.TestCase):
         test._work_iq = (pilot, "1")
         self.assertEqual(test.work_iq_document("opaque", "marker", "users"), data)
         self.assertEqual(pilot.call.call_args.args[2], {"path": "/shares/opaque/driveItem/content"})
+        self.assertEqual(pilot.fetch.call_args.kwargs["runtime_version"], "1")
+        self.assertEqual(pilot.call.call_args.kwargs["runtime_version"], "1")
+        item["name"] = "received-graph.html"
+        self.assertEqual(
+            test.work_iq_document(
+                "opaque", "marker", "users", filename="チームのナレッジグラフ.html",
+                allow_filename_mismatch=True,
+            ),
+            data,
+        )
+        item["name"] = "unrelated.txt"
+        with self.assertRaisesRegex(ValueError, "metadata did not match"):
+            test.work_iq_document(
+                "opaque", "marker", "users", filename="チームのナレッジグラフ.html",
+                allow_filename_mismatch=True,
+            )
+        item["name"] = "marker.html"
+        self.assertEqual(pilot.fetch.call_args.kwargs["runtime_version"], "1")
+        self.assertEqual(pilot.call.call_args.kwargs["runtime_version"], "1")
+        item["name"] = "received-graph.html"
+        self.assertEqual(
+            test.work_iq_document(
+                "opaque", "marker", "users", filename="チームのナレッジグラフ.html",
+                allow_filename_mismatch=True,
+            ),
+            data,
+        )
+        item["name"] = "unrelated.txt"
+        with self.assertRaisesRegex(ValueError, "metadata did not match"):
+            test.work_iq_document(
+                "opaque", "marker", "users", filename="チームのナレッジグラフ.html",
+                allow_filename_mismatch=True,
+            )
+        item["name"] = "marker.html"
         sharing["permission"]["link"]["scope"] = "anonymous"
         with self.assertRaisesRegex(ValueError, "view-only, non-anonymous"):
             test.work_iq_document("opaque", "marker", "users")
@@ -1378,7 +1518,7 @@ class AcceptanceTests(unittest.TestCase):
                  "body": {"contentType": "html", "content": '<p>Sent the requested file.</p>'}}
         test.collection = Mock(side_effect=[
             [earlier, other_user, delivery],
-            [{"link": {"scope": "users"}}],
+            [{"link": {"scope": "organization"}}],
         ])
         item = Mock(ok=True)
         item.json.return_value = {"id": "new-item", "parentReference": {"driveId": "drive"},
@@ -1392,7 +1532,7 @@ class AcceptanceTests(unittest.TestCase):
         url = f"{origin}/New_ID?x=A&y=B"
         token = "u!" + base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
         self.assertEqual(test.graph.get.call_args_list[0].args[0], f"{acceptance.GRAPH}/shares/{token}/driveItem")
-        self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "users"})
+        self.assertEqual(result, {"messageId": "delivery", "bytes": len(file.content), "scope": "organization"})
 
     def test_feedback_acceptance_verifies_and_removes_its_single_row(self):
         test = acceptance.Acceptance({

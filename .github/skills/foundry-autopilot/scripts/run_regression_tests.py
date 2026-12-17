@@ -55,12 +55,19 @@ def _resolve_auth_helper_dir() -> str:
     for candidate in candidates:
         if (candidate / "auth_helper.py").is_file():
             return str(candidate)
+    from run_first_stage import skill_root
+
+    candidate = skill_root(here.parents[1]).parent / "standard" / "scripts"
+    if (candidate / "auth_helper.py").is_file():
+        return str(candidate)
     raise ModuleNotFoundError("auth_helper.py not found (.github/skills/standard/scripts).")
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, _resolve_auth_helper_dir())
 import auth_helper  # noqa: E402
 from auth_helper import api_get, api_post, get_session  # noqa: E402
+from check_copilot_harness import check_project  # noqa: E402
 
 STATUS_WAITING, STATUS_RUNNING, STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED = 1, 2, 3, 4, 5
 TERMINAL_STATUSES = {STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED}
@@ -660,6 +667,16 @@ def main() -> int:
     check_skills(target, env, suite)
     check_settings_blocks(target, plan, suite)
     if hosting == "foundry-autopilot":
+        try:
+            findings = check_project(target)
+        except (OSError, ValueError, SyntaxError) as error:
+            suite.add("autopilot: Copilot SDK source audit", "invariant", False, str(error))
+        else:
+            if not findings:
+                suite.add("autopilot: Copilot SDK source audit", "invariant", True,
+                          "静的検査のみ。実ターンは別途検証")
+            for location, reason in findings:
+                suite.add(f"autopilot: Copilot SDK source audit: {location}", "invariant", False, reason)
         check_foundry_autopilot(env, suite)
         check_prompt_policies(target, suite)
     else:

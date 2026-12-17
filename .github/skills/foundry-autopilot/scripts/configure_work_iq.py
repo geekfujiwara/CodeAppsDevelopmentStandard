@@ -91,10 +91,15 @@ class WorkIQ:
             raise ValueError("The Work IQ toolbox does not match the exact read-only tools and connection.")
         return version
 
-    def call(self, ai, tool: str, arguments: dict) -> dict:
+    def call(self, ai, tool: str, arguments: dict, *, runtime_version: str | None = None) -> dict:
         if tool not in READ_TOOLS:
             raise ValueError("Work IQ acceptance only calls read tools.")
-        response = ai.post(f"{self.toolbox}/mcp{API}", timeout=60, allow_redirects=False, json={
+        toolbox = self.toolbox
+        if runtime_version is not None:
+            if not re.fullmatch(r"[1-9][0-9]*", runtime_version):
+                raise ValueError("Invalid pinned Work IQ runtime toolbox version.")
+            toolbox = self.runtime_toolbox
+        response = ai.post(f"{toolbox}/mcp{API}", timeout=60, allow_redirects=False, json={
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": f"workiq___{tool}", "arguments": arguments},
         })
@@ -118,8 +123,10 @@ class WorkIQ:
             raise ValueError(f"Work IQ {tool} reported a tool error (status {status}).")
         return payload
 
-    def fetch(self, ai, paths: list[str]) -> list[dict]:
-        results = self.call(ai, "fetch", {"entityUrls": paths}).get("results") or []
+    def fetch(self, ai, paths: list[str], *, runtime_version: str | None = None) -> list[dict]:
+        results = self.call(
+            ai, "fetch", {"entityUrls": paths}, runtime_version=runtime_version,
+        ).get("results") or []
         if len(results) != len(paths) or any(row.get("statusCode") != 200 for row in results):
             statuses = [row.get("statusCode") for row in results]
             raise ValueError(f"Work IQ did not complete every exact read. Path results: {statuses}.")

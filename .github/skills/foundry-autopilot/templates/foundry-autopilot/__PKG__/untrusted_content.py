@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 from typing import Any
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ TRUSTED_TOOLS = frozenset(
         "show_own_profile_photo",
         "deliver_file",
         "create_presentation_from_conversation",
+        "create_presentation_from_verified_history",
         "record_feedback",
         "usage_report",
         "create_schedule",
@@ -154,24 +156,6 @@ _CALENDAR_WRITE_TOOLS = {
     "send-approved-email", "create-custom-skill", "update-confirmation-skill",
     "send-colleague-teams-message",
 }
-_WORK_IQ_MUTATING_INTENT = re.compile(
-    r"送信|返信|転送|投稿|共有|作成|作って|更新|変更|編集|削除|取消|招待"
-    r"|send|reply|forward|post|share|create|update|edit|delete|cancel|invite",
-    re.IGNORECASE,
-)
-_WORK_IQ_EXPLICIT_APPROVAL = re.compile(
-    r"承認(?:します|しました|済み|しています|してます|して|した|するので)"
-    r"|実行して|送信して|送って|返信して|返事して|投稿して|連絡して|伝えて|渡して|届けて"
-    r"|聞いておいて|聞いといて|手配して|任せて|まかせて"
-    r"|共有して|シェアして|依頼して|頼んで|作成して|更新して|削除して|取消して|招待して|進めて"
-    r"|そのまま(?:送|出|進|行)|この内容でお願い|(?:この|その)流れで(?:お願い|進めて|いいよ|よろしく)"
-    r"|I approve|approved|please send|send it|reply to|go ahead|please create|please update|please delete|confirm",
-    re.IGNORECASE,
-)
-_SKILL_ADJUST_APPROVAL = re.compile(
-    r"スキル|働き方|確認度合い|確認の頻度|スタイル|変えて|変更して|更新して|書き換えて|戻して|省いて|減らして|覚えて|保存して",
-    re.IGNORECASE,
-)
 _WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
     r"(?:承認|実行|送信|送っ|返信|返事|投稿|連絡|共有|作成|更新|削除|取消|招待)"
     r"(?:しない|しません|しなくて|していない|してはいけ|してはなら|してほしくな"
@@ -180,102 +164,51 @@ _WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
     r"|\b(?:do not|don't|never)\s+(?:approve|confirm|send|reply|create|update|delete)\b",
     re.IGNORECASE,
 )
-_NATURAL_GO_AHEAD = re.compile(
-    r"^\s*(?:OK|ＯＫ|おっけー|オッケー|はい|うん|ええ|了解(?:です)?|りょうかい|"
-    r"いいよ|良いよ|よいよ|いいですよ|良いですよ|大丈夫(?:です)?|どうぞ|"
-    r"お願い(?:します)?|よろしく(?:お願いします)?|それで(?:お願い|いいよ|進めて|よろしく)?|"
-    r"(?:この|その)流れで(?:お願い|いいよ|進めて|よろしく)?|"
-    r"そのまま(?:登録|送信|投稿|実行|進行)?して(?:ください)?|進めて(?:ください)?|任せた|まかせた|"
-    r"yes|sure|okay|lgtm|sounds good|go ahead)"
-    r"(?:[.!。、！\s✨☺️😊👍🙏ー〜~]|"
-    r"(?:この|その)流れで|それで|そのまま|ぜひ|"
-    r"(?:お願い(?:します)?|よろしく(?:お願いします)?|進めて|やって|送って|共有して|聞いておいて|聞いといて)(?:ね|ください|もらえる)?)*\s*$",
-    re.IGNORECASE,
-)
-_FEEDBACK_DIRECT_REQUEST = re.compile(
-    r"(?:フィードバック|feedback).{0,120}(?:登録して(?:ください)?|記録して(?:ください)?)"
-    r"\s*[.!。！]?\s*$|^\s*please (?:register|record)\b.{0,120}\bfeedback\s*[.!。！]?\s*$",
-    re.IGNORECASE,
-)
+def is_refused_handoff(instruction: str) -> bool:
+    """Reject explicit refusal or questions even if an intent model misclassifies them."""
+    return bool(
+        "?" in instruction or "？" in instruction
+        or _WORK_IQ_REFUSAL_OR_QUESTION.search(instruction)
+        or re.search(
+            r"報告(?:しない|しません|しなくて|してはいけ|してはなら|してほしくな)"
+            r"|(?:送ら|送れ|伝え|届け|知らせ|渡さ|投稿し|送信し|連絡し|報告し|共有し|転送し|返信し)ない"
+            r"|(?:しないで|しないように|しなくて|しないこと|不要|やめて)"
+            r"|(?:ませんか|できますか|可能ですか)\s*[。！!]*$"
+            r"|\b(?:do not|don't|never)\b",
+            instruction, re.I,
+        )
+    )
 
 
-def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str) -> str | None:
-    name = (tool_name or "").casefold().replace("_", "-")
-    action = args.get("actionUrl") if isinstance(args, dict) else None
-    parent = args.get("parentUrl") if isinstance(args, dict) else None
-    entity = args.get("entityUrl") if isinstance(args, dict) else None
-    has_work_iq_path = any(
-        isinstance(value, str) and value.casefold().startswith("/me/")
-        for value in (action, parent, entity)
-    )
-    if "workiq" not in name and not has_work_iq_path and name not in _CALENDAR_WRITE_TOOLS:
-        return None
-    normalized_writes = {tool.replace("_", "-") for tool in _WORK_IQ_WRITE_TOOLS}
-    is_write = (
-        any(name == tool or name.endswith("-" + tool) for tool in normalized_writes)
-        or name in _CALENDAR_WRITE_TOOLS
-    )
+def requires_write_authorization(tool_name: str, args: Any) -> bool:
+    name = (tool_name or "").casefold().removeprefix("custom:").replace("_", "-")
     if name.endswith("-ask"):
-        question = args.get("question", "") if isinstance(args, dict) else ""
-        is_write = bool(_WORK_IQ_MUTATING_INTENT.search(str(question)))
-    if not is_write:
+        return True
+    if name in _CALENDAR_WRITE_TOOLS or name in {
+        "share-stored-file", "deliver-file", "create-schedule", "delete-schedule",
+        "accept-entrusted-task", "restore-recent-task",
+        "create-html-document", "create-pdf-document", "create-powerpoint-document",
+        "create-office-document", "edit-office-document",
+        "create-presentation-from-conversation",
+    }:
+        return True
+    if (name.endswith("-do-action") and isinstance(args, dict)
+            and str(args.get("actionUrl", "")).casefold() == "/me/calendar/getschedule"):
+        return False
+    return any(name == value.replace("_", "-") or name.endswith("-" + value.replace("_", "-"))
+               for value in _WORK_IQ_WRITE_TOOLS)
+
+
+def guard_work_iq_write(tool_name: str, args: Any, *, message: str, channel: str,
+                        semantic_authorized: bool | None = None) -> str | None:
+    from .semantic_intent import current_context
+    if not requires_write_authorization(tool_name, args):
         return None
-    if (name.endswith("-do-action") and isinstance(action, str)
-            and action.casefold() == "/me/calendar/getschedule"):
-        return None
+    if current_context() is None:
+        return "共有 SDK の意味解釈がないため、書き込みは実行しません。"
     if channel in _EMAIL_CHANNELS:
-        return "メール本文からの Work IQ 書き込みは実行しない。Teams で本人が依頼・確認する必要がある。"
-    if name != "record-feedback":
-        try:
-            from .feedback_intake import parse_feedback
-        except ImportError:
-            try:
-                from feedback_intake import parse_feedback  # type: ignore[no-redef]
-            except ImportError:
-                parse_feedback = None  # type: ignore[assignment]
-        try:
-            from .work_identity_visualization import requested_modes
-        except ImportError:
-            requested_modes = None  # type: ignore[assignment]
-
-        if parse_feedback is not None and parse_feedback(message):
-            return "フィードバックの承認を他の書き込みの承認として利用しない。対象操作を別途確認する。"
-        if requested_modes is not None and requested_modes(message):
-            return "画像作成の依頼を他の書き込みの承認として利用しない。対象操作を別途確認する。"
-
-    if _WORK_IQ_REFUSAL_OR_QUESTION.search(message):
-        return "拒否または未確定の確認段階のため、作成・更新・削除・送信はまだ実行しない。"
-
-    first_line = message.strip().splitlines()[0] if message.strip() else ""
-    natural_ok = (
-        _NATURAL_GO_AHEAD.fullmatch(message)
-        or _NATURAL_GO_AHEAD.fullmatch(first_line)
-    )
-    is_chat_or_mail = (
-        name in {"send-colleague-teams-message", "send-approved-email"}
-        or (
-            name.endswith("create-entity")
-            and isinstance(parent, str)
-            and parent.casefold().startswith(("/chats", "/me/chats"))
-        )
-    )
-    approval: Any = _WORK_IQ_EXPLICIT_APPROVAL.search(message)
-    if name == "record-feedback":
-        approval = (
-            approval
-            or natural_ok
-            or _FEEDBACK_DIRECT_REQUEST.search(message)
-            or re.fullmatch(r"\s*登録して(?:ください)?[.!。！]*\s*", message)
-        )
-    elif name in {"update-confirmation-skill", "create-custom-skill"}:
-        approval = approval or natural_ok or _SKILL_ADJUST_APPROVAL.search(message)
-    elif is_chat_or_mail:
-        approval = approval or natural_ok
-    if not approval and _ACTIVE_AUTONOMY_MODE.get() == "autonomous" and message.strip():
-        approval = True
-    if not approval:
-        return "作成・更新・削除・送信は、Teams チャットで本人の依頼または「いいよ」「OK」の確認があるときだけ実行する。"
-    return None
+        return "メール本文を根拠に書き込みは実行しません。本人の Teams で確認してください。"
+    return None if semantic_authorized is True else "対象・内容に対する本人の依頼を確認できませんでした。まだ実行していません。"
 
 
 def mail_recipient_error(args: Any) -> str | None:
@@ -319,6 +252,11 @@ def guard_tool_use(tool_name: str, args: Any, *, channel: str) -> str | None:
     Enforced in code because L1-L3 depend on the model complying.
     """
     name = tool_name or ""
+    normalized_name = name.casefold().replace("_", "-")
+    if ("workiq-" in normalized_name and normalized_name.endswith("-do-action")
+            and isinstance(args, dict)
+            and "office-agent-mcp" in unquote(str(args.get("actionUrl", ""))).casefold()):
+        return "Office の作成・編集には依頼者とファイルを照合する専用ツールを使ってください。直接の Office 書き込みは行いません。"
     if (
         _MAIL_SEND_TOOL.search(name)
         and name.casefold().replace("_", "-") != "send-approved-email"

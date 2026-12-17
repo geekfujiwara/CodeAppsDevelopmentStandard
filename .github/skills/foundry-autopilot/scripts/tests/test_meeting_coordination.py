@@ -15,6 +15,8 @@ from uuid import UUID
 
 import httpx
 
+from overlay_fixtures import semantic_scope
+
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "templates" / "foundry-autopilot" / "__PKG__"
 LOCAL = ROOT.parents[2] / "src" / "hello_world_a365_agent"
@@ -369,6 +371,16 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
     def handle(self, request):
         self.fail(f"unexpected Graph request {request.method}")
 
+    async def meeting_reply(self, text, message_id, *, decision, slot=None, **selection):
+        interpret = AsyncMock(return_value={"slot": slot})
+        with semantic_scope(PACKAGE.__name__, text, meeting_decision=decision, interpreter=interpret, **selection):
+            return await self.meeting.on_message(self.graph, activity(text, message_id), self.owner)
+
+    async def complete(self, row, *, slot=None):
+        interpret = AsyncMock(return_value={"slot": slot})
+        with semantic_scope(PACKAGE.__name__, "Resume the verified meeting task.", interpreter=interpret):
+            return await self.meeting.complete(self.graph, row)
+
     async def propose_and_probe(self, *, material=False, fallback=1, registered=True, manual=False):
         async def find(token, agent, query, _limit, **kwargs):
             self.assertEqual((token, agent), ("work-iq-agent-token", AGENT))
@@ -386,24 +398,27 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
                 [(b"synthetic-image", "image/png")] if material else [], "UTC", params,
             )
             self.assertIn("一意に確認できません", no_match)
-            proposal = await self.meeting.resolve_pending(
-                self.graph, activity("participant", "clarification"), self.owner,
-            )
+            with semantic_scope(PACKAGE.__name__, "participant", meeting_followup=True,
+                                meeting_participant="participant"):
+                proposal = await self.meeting.resolve_pending(
+                    self.graph, activity("participant", "clarification"), self.owner,
+                )
         row, _ = await self.state.read(self.key)
-        self.assertIn(row["id"], proposal)
+        self.assertIn("Test Participant", proposal)
+        self.assertNotIn(row["id"], proposal)
         self.assertEqual(len(row["slots"]), 3)
         self.assertEqual(self.posted, [])
         self.deadline.register.assert_not_awaited()
-        wrong = await self.meeting.on_message(
-            self.graph, activity("直接 wrong さんに確認して。", "wrong"), self.owner,
-        )
+        wrong = await self.meeting_reply("直接 wrong さんに確認して。", "wrong", decision="probe",
+                                         meeting_participant="wrong")
         self.assertIn("送信していません", wrong)
         approval = ("直接 participant さんに確認して。3分経っても返事がなかったら、1で確定しておいて。"
                     if fallback else f"打診 {row['id']}")
         if manual:
             approval = f"打診 {row['id']} 手動確認"
         await asyncio.gather(*[
-            self.meeting.on_message(self.graph, activity(approval, "approval"), self.owner) for _ in range(2)
+            self.meeting_reply(approval, "approval", decision="probe", meeting_manual=manual,
+                               meeting_fallback=0 if manual else fallback) for _ in range(2)
         ])
         self.assertEqual(len(self.posted), 1)
         waiting, _ = await self.state.read(self.key)
@@ -423,14 +438,13 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
     async def test_manual_reply_after_three_minutes_books_once_without_a_timer(self):
         row = await self.propose_and_probe(manual=True)
         command = f"返信確認 {row['id']}"
-        self.assertIn("まだ確認できません", await self.meeting.on_message(
-            self.graph, activity(command, "check-before-reply"), self.owner))
+        self.assertIn("まだ確認できません", await self.meeting_reply(command, "check-before-reply", decision="check"))
         self.assertEqual((await self.state.read(self.key))[0]["stage"], "manual-waiting")
         self.clock += timedelta(minutes=6)
         self.replies = [{"id": "manual-reply", "createdDateTime": self.clock.isoformat(),
                          "body": {"content": f"{row['id']} 2"}, "from": {"user": {"id": PARTICIPANT}}}]
         results = await asyncio.gather(*[
-            self.meeting.on_message(self.graph, activity(command, f"check-{index}"), self.owner)
+            self.meeting_reply(command, f"check-{index}", decision="check", slot=2)
             for index in range(2)
         ])
         self.assertTrue(any("候補2" in result for result in results))
@@ -443,26 +457,25 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_mode_does_not_invite_for_wrong_request_or_ambiguous_reply(self):
         row = await self.propose_and_probe(manual=True)
-        self.assertIn("ありません", await self.meeting.on_message(
-            self.graph, activity("返信確認 m-000000000000", "wrong"), self.owner))
+        self.assertIn("ありません", await self.meeting_reply("返信確認 m-000000000000", "wrong", decision="check"))
         self.replies = [{"id": "reply", "createdDateTime": (NOW + timedelta(seconds=20)).isoformat(),
                          "body": {"content": "not available"}, "from": {"user": {"id": PARTICIPANT}}}]
-        self.assertIn("確定できない", await self.meeting.on_message(
-            self.graph, activity(f"返信確認 {row['id']}", "check"), self.owner))
+        self.assertIn("確定できない", await self.meeting_reply(f"返信確認 {row['id']}", "check", decision="check"))
         self.assertEqual(self.events, [])
         self.assertEqual((await self.state.read(self.key))[0]["stage"], "reply-needs-review")
 
     async def test_manual_expiration_does_not_send_and_manual_only_rejects_timed_approval(self):
         row = await self.propose_and_probe(manual=True)
         self.clock += timedelta(minutes=16)
-        self.assertIn("有効期限", await self.meeting.on_message(
-            self.graph, activity(f"返信確認 {row['id']}", "expired"), self.owner))
+        self.assertIn("有効期限", await self.meeting_reply(f"返信確認 {row['id']}", "expired", decision="check"))
         self.assertEqual(self.events, [])
         self.clock = NOW
         proposed = {**row, "stage": "proposed"}
-        with patch.dict(os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "true"}):
+        request = f"打診 {row['id']} 3分無返信なら候補1"
+        with (patch.dict(os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "true"}),
+              semantic_scope(PACKAGE.__name__, request, meeting_decision="probe", meeting_fallback=1)):
             self.assertIn("手動確認専用", await self.meeting.approve(
-                self.graph, self.key, proposed, "unused", f"打診 {row['id']} 3分無返信なら候補1", "timer"))
+                self.graph, self.key, proposed, "unused", request, "timer"))
             self.assertIsNone(await self.meeting.pending_routine(self.key, row["id"]))
         self.assertEqual(len(self.posted), 1)
         self.deadline.register.assert_not_awaited()
@@ -480,7 +493,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.meeting.pending_deadline(self.key, row["run_token"]))[0], row)
         claimed = await asyncio.gather(self.claim(row), self.claim(row))
         self.assertEqual(sum(value is not None for value in claimed), 1)
-        stage, detail, event_id = await self.meeting.complete(self.graph, row)
+        stage, detail, event_id = await self.complete(row)
         await self.meeting.finish(row, stage, event_id)
         self.assertEqual((stage, event_id), ("invite-verified", "event"))
         self.assertIn("出欠は未回答", detail)
@@ -509,11 +522,11 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.clock = NOW + timedelta(minutes=3)
         self.replies = [{"id": "reply", "createdDateTime": (NOW + timedelta(seconds=20)).isoformat(),
                          "body": {"content": "not available"}, "from": {"user": {"id": PARTICIPANT}}}]
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "reply-needs-review")
+        self.assertEqual((await self.complete(row))[0], "reply-needs-review")
         self.replies, self.conflict = [], True
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "slot-no-longer-free")
+        self.assertEqual((await self.complete(row))[0], "slot-no-longer-free")
         self.clock = NOW + timedelta(minutes=6)
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "timer-late")
+        self.assertEqual((await self.complete(row))[0], "timer-late")
         self.assertEqual(self.events, [])
 
     async def test_missing_history_blocks_invite(self):
@@ -521,7 +534,7 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.clock = NOW + timedelta(minutes=3)
         self.lost_history = True
         with self.assertRaisesRegex(ValueError, "coverage"):
-            await self.meeting.complete(self.graph, row)
+            await self.complete(row)
         self.assertEqual(self.events, [])
 
     async def test_material_request_does_not_send_or_drop_material(self):
@@ -574,7 +587,8 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"MEETING_COORDINATION_MANUAL_ONLY": "true"}):
             proposal = meeting.offer(row)
         self.assertIn(f"（{MAILS[1]}）との共通空き（UTC）", proposal)
-        self.assertIn(f"打診 {row['id']} 手動確認", proposal)
+        self.assertIn("手動で確認したい", proposal)
+        self.assertNotIn(row["id"], proposal)
         self.assertNotIn("3分間無返信", proposal)
 
     async def test_opt_in_graph_writes_only_and_requires_hired_identity(self):
@@ -617,17 +631,17 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
         self.replies = [{"id": f"own-{index}", "createdDateTime": NOW.isoformat(), "from": {"user": {"id": AGENT}}}
                         for index in range(9)]
         with self.assertRaisesRegex(ValueError, "coverage"):
-            await self.meeting.complete(self.graph, row)
+            await self.complete(row)
         self.assertEqual(self.events, [])
         self.replies[-1]["createdDateTime"] = (NOW - timedelta(seconds=1)).isoformat()
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "invite-verified")
+        self.assertEqual((await self.complete(row))[0], "invite-verified")
 
     async def test_strict_work_iq_route_never_retries_an_unverified_create_on_graph(self):
         row = await self.propose_and_probe()
         self.clock = NOW + timedelta(minutes=3)
         self.invalid_invite = True
         with self.assertRaisesRegex(ValueError, "created calendar event ID"):
-            await self.meeting.complete(self.graph, row)
+            await self.complete(row)
         self.assertIn(("do_action", "/me/calendar/getSchedule"), self.work_iq_calls)
         self.assertEqual(self.work_iq_calls.count(("create_entity", "/me/events")), 1)
         self.assertEqual(len(self.events), 1)
@@ -636,10 +650,10 @@ class MeetingFlow(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_response_selects_slot_even_without_no_reply_permission(self):
         row = await self.propose_and_probe(fallback=0)
         self.clock = NOW + timedelta(minutes=3)
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "no-approved-slot")
+        self.assertEqual((await self.complete(row))[0], "no-approved-slot")
         self.replies = [{"id": "reply", "createdDateTime": (NOW + timedelta(seconds=30)).isoformat(),
                          "body": {"content": f"<p>{row['id']} 2</p>"}, "from": {"user": {"id": PARTICIPANT}}}]
-        self.assertEqual((await self.meeting.complete(self.graph, row))[0], "invite-verified")
+        self.assertEqual((await self.complete(row, slot=2))[0], "invite-verified")
         self.assertEqual(self.events[0]["start"]["dateTime"], row["slots"][1][0].removesuffix("+00:00"))
 
 

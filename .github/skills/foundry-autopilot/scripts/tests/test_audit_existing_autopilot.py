@@ -79,6 +79,9 @@ def setup_clean_target(root: Path) -> tuple[Path, dict, dict, Path]:
         "\n".join(scaffold.HOST_PATCH_MARKERS.values()) + "\n"
         + """
 from .teams_mention_gate import should_handle_teams_message
+from .incoming_files import has_files
+from .daily_report import is_report_submission
+from .work_identity_visualization import requested_modes
 TEAMMATE_WELCOME_MESSAGE = ""
 async def acknowledge(message, context):
     return "ack"
@@ -87,6 +90,8 @@ async def help_handler(context, state):
     return None
 
 async def process(user_message, context, req, self):
+    if is_report_submission(user_message):
+        logger.error("Daily report processing stopped")
     ack = await acknowledge(user_message, context) if acknowledge else None
     if not should_handle_teams_message(context.activity):
         return
@@ -101,6 +106,18 @@ async def process(user_message, context, req, self):
 """,
         encoding="utf-8",
     )
+    (package_dir / "request_correlation.py").write_text(
+        'from .daily_report import is_report_submission\n'
+        'def should_capture(context, input_text):\n'
+        '    private_report = is_report_submission(input_text or "")\n'
+        '    if input_text and not private_report:\n'
+        '        return True\n'
+        '    return False\n',
+        encoding="utf-8",
+    )
+    dockerfile = package_dir / "foundry-infra" / "Dockerfile"
+    dockerfile.parent.mkdir()
+    dockerfile.write_text("FROM python:3.12-slim\n", encoding="utf-8")
     (package_dir / "prompts").mkdir()
     variables = {
         **environment(),
@@ -153,6 +170,23 @@ async def process(user_message, context, req, self):
 
 
 class ExistingAuditTests(unittest.TestCase):
+    def test_existing_docker_overlay_adds_pdf_once_without_replacing_custom_steps(self):
+        original = "FROM python:3.12-slim\nRUN echo custom\n" + scaffold.OVERLAY_DOCKERFILE
+        with tempfile.TemporaryDirectory() as temporary:
+            target, _env, variables, package = setup_clean_target(Path(temporary))
+            dockerfile = package / "foundry-infra" / "Dockerfile"
+            dockerfile.write_text(original, encoding="utf-8")
+            with patch.object(audit, "preview_host_file", return_value=b"# verified host\n"):
+                pairs = audit.managed_pairs(target, package, SCRIPTS.parent, variables, scaffold)
+            planned = pairs[dockerfile.relative_to(target).as_posix()]
+            self.assertTrue(planned["mergeSafe"])
+            patched = planned["content"].decode()
+            self.assertIn(original, patched)
+            self.assertIn("libpangoft2-1.0-0", patched)
+            self.assertIn("from sample.pdf_documents import render_pdf", patched)
+            self.assertEqual(scaffold.reconcile_overlay_dockerfile(patched, "sample"), patched)
+            self.assertFalse("libpangoft2" in dockerfile.read_text(encoding="utf-8"))
+
     def test_removes_only_known_legacy_work_iq_context(self):
         legacy = (
             "# foundry-autopilot: work-iq-context-v1\n"

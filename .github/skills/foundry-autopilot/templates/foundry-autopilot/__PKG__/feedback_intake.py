@@ -82,6 +82,10 @@ def feedback_error_code(error: BaseException) -> str:
 
 
 def parse_feedback(message: str) -> FeedbackParams | None:
+    from .semantic_intent import current_intent
+    if current_intent() is not None:
+        # The regular SDK record_feedback tool collects fields and validates approval.
+        return None
     marker = re.search(r"\baccept-[0-9a-f]{32}-feedback-intake\b", message)
     if not re.search(
         r"承認(?:済み|します|しています|してます|しました)|approved",

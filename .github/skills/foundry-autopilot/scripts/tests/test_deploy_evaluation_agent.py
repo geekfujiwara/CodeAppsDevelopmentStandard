@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +31,23 @@ ENV = {
 
 
 class EvaluationAgentDeployTests(unittest.TestCase):
+    def test_deployment_preserves_sessions_unless_recycling_is_explicit(self) -> None:
+        module = load("deploy_evaluation_agent")
+        for recycle in (False, True):
+            with self.subTest(recycle=recycle), ExitStack() as stack:
+                for name in ("ensure_evaluation_model", "run_child", "grant_foundry_role", "write_env_value"):
+                    stack.enter_context(patch.object(module, name))
+                stack.enter_context(patch.object(module, "latest_version", return_value=None))
+                stack.enter_context(patch.object(module, "foundry_request", return_value={
+                    "version": "2", "status": "active",
+                    "instance_identity": {"principal_id": "principal", "client_id": "client"},
+                }))
+                recycling = stack.enter_context(patch.object(module, "recycle_evaluation_sessions"))
+                kwargs = {"recycle_sessions": True} if recycle else {}
+                module.deploy(Path("test.env"), ENV, "teammate-evaluation", "tag",
+                              provision_schedule=False, **kwargs)
+                self.assertEqual(recycling.call_count, int(recycle))
+
     def test_body_has_invocations_only_and_no_m365_publish_contract(self) -> None:
         module = load("deploy_evaluation_agent")
         body = module.body_for(ENV, "mol-evaluation", "20261208170000")
