@@ -205,6 +205,10 @@ python .github/skills/update-skills/scripts/manage_skill_pr.py --skill <skill-na
 
 ### Step 7: PR を作成 / 既存 PR を更新する
 
+この開発標準リポジトリへのスキル・scaffold の反映は PR と main で完結させる。
+GitHub Release や Release asset は作成せず、利用時も依存させない。
+別プロジェクトの配布手順はそのプロジェクトの明示的な方針に従う。
+
 > **前提（作業ディレクトリ ≠ PR 先リポジトリ）**: スキルを編集している場所が PR 先リポジトリの作業ツリー
 > とは限らない（git 管理外のワークスペースで編集していることがある）。その場合は **PR 先リポジトリ
 > （`SKILL_PR_REPO`）を一時 clone** し、そこへスキルをコピーして PR を作る。

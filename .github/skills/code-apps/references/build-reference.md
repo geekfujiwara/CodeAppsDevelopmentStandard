@@ -22,7 +22,8 @@ cp -n .github/skills/standard/references/gitignore-template .gitignore
 
 # ① テンプレート scaffold（vite.config.ts / plugins/plugin-power-apps.ts / styles/ / src/ 一式）
 #    取得元は templates/generic-base のみ。samples/geek-* は業務ページ実装の参照専用で scaffold 元にしない。
-npx degit geekfujiwara/CodeAppsDevelopmentStandard/.github/skills/code-apps/templates/generic-base .
+python .github/skills/update-skills/scripts/scaffold_from_template.py \
+  --template .github/skills/code-apps/templates/generic-base --target {TARGET_DIR}
 #    ↑ Microsoft 公式の素の Vite テンプレート（npx degit github:microsoft/PowerAppsCodeApps/templates/vite .）は
 #      共通コンポーネント・styles/ ・pre-deploy-check.mjs を含まないため、標準では使わない。
 
@@ -31,10 +32,9 @@ npx degit geekfujiwara/CodeAppsDevelopmentStandard/.github/skills/code-apps/temp
 # VS Code では本トラックを Code Apps サブエージェントとして並行起動。add-data-source は
 # connectionId / orgUrl が揃った時点で 1 回だけ実行し、add-flow は Power Automate Phase 5 完了後（★同期②）に実行する。
 #
-# npm install はローカルゴールデンキャッシュから node_modules を複製して高速化できる
-# （社内プロキシへの毎回のフル依存取得を回避。詳細: references/template-cache.md）。
-pwsh .github/skills/code-apps/scripts/scaffold_from_cache.ps1 -ProjectDir .
-# ↑ 使えない環境ではフォールバック: npm install --no-audit --no-fund
+# 生成先に移動して依存関係をインストールする。GitHub Release は使わない。
+cd {TARGET_DIR}
+npm install --no-audit --no-fund
 
 # ①.5 環境・DLP / ACP・Code Apps 許可の事前診断は行わず、init → 初回 push を優先する。
 #     明示的なチェック依頼時・障害時だけ admin/references/development-recovery.md に従う。
