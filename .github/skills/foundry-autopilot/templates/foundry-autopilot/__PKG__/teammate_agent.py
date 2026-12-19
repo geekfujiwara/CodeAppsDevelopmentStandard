@@ -2023,7 +2023,6 @@ class TeammateAgent(AgentInterface):
         if self.schedule_client is not None and not scheduled and verified_requester is not None:
             from .schedules import build_schedule_tools
 
-            caller = getattr(context.activity, "from_property", None)
             reference = None
             if str(getattr(context.activity, "channel_id", "") or "").startswith("msteams"):
                 reference = context.activity.get_conversation_reference().model_dump(
@@ -2031,8 +2030,8 @@ class TeammateAgent(AgentInterface):
                 )
             tools += build_schedule_tools(
                 book=self.schedule_client,
-                owner_id=getattr(caller, "aad_object_id", "") or "",
-                owner_name=getattr(caller, "name", "") or "",
+                owner_id=verified_requester.id,
+                owner_name=verified_requester.name,
                 zone_name=user_clock(context)[0],
                 reference=reference,
             )

@@ -423,10 +423,15 @@ class ScheduleBook:
         found = await self._rows.get(schedule["id"])
         if found is None:
             return
-        await self._rows.put(
-            schedule["id"],
-            {**found[0], "last_run": _utc(now or datetime.now(timezone.utc)), "last_result": result},
-        )
+        row, etag = found
+        try:
+            await self._rows.put(
+                schedule["id"],
+                {**row, "last_run": _utc(now or datetime.now(timezone.utc)), "last_result": result},
+                etag=etag,
+            )
+        except Conflict:
+            logger.info("Schedule %s changed before recording the run result", schedule["id"])
 
 
 CREATE_FIELDS = ("owner_id", "owner_name", "title", "instruction", "repeat", "at", "zone_name",
@@ -615,7 +620,11 @@ class CreateScheduleParams(BaseModel):
 
 
 class DeleteScheduleParams(BaseModel):
-    schedule_id: str = Field(description="The id shown by list_schedules.")
+    schedule_id: str = Field(default="", description="For one cancellation: the exact id from list_schedules.")
+    keep_schedule_ids: list[str] = Field(
+        default_factory=list,
+        description="For an explicit 'keep these, cancel the rest' request only: exact ids of all schedules to KEEP.",
+    )
 
 
 class ListSchedulesParams(BaseModel):
@@ -652,10 +661,56 @@ def build_schedule_tools(
             return "This person has no schedules."
         return "Schedules of this person:\n" + "\n".join(describe(s) for s in schedules)
 
-    async def delete(params: DeleteScheduleParams, _invocation: Any) -> str:
-        if await book.delete(owner_id, params.schedule_id):
-            return f"Deleted schedule {params.schedule_id}."
-        return f"No schedule {params.schedule_id} belongs to this person. Call list_schedules to see their ids."
+    async def delete(params: DeleteScheduleParams, _invocation: Any):
+        from copilot.tools import ToolResult
+
+        from .semantic_intent import authorize_write
+
+        def rejected(reason: str) -> ToolResult:
+            return ToolResult(result_type="failure", error="schedule-cancellation-unverified",
+                              text_result_for_llm=reason)
+
+        if not reference or not owner_id:
+            return rejected("Cancellation requires the verified requester's private Teams chat. Nothing was changed.")
+        single = params.schedule_id.strip()
+        keep = set(params.keep_schedule_ids)
+        if bool(single) == bool(keep):
+            return rejected("Specify exactly one cancellation ID or a nonempty list of IDs to keep. Nothing was changed.")
+
+        rows = {row["id"]: row for row in await book.list_for(owner_id)}
+        selected = {single} if single else keep
+        if not selected <= rows.keys():
+            return rejected("A selected schedule is not in the requester's current list. Nothing was changed. "
+                            "Refresh list_schedules; do not guess the target.")
+        targets = [row for sid, row in rows.items() if sid == single or (keep and sid not in keep)]
+        if not targets:
+            return "There are no other schedules to cancel. Nothing was changed."
+        kept = [rows[sid] for sid in rows if sid in keep]
+
+        def details(row: dict) -> dict:
+            return {key: row[key] for key in ("id", "title", "repeat", "time", "weekday", "timezone")}
+
+        if not await authorize_write("delete_schedule", {
+            "mode": "all_except" if keep else "single",
+            "cancel": [details(row) for row in targets],
+            "keep": [details(row) for row in kept],
+            "other_candidates": [details(row) for sid, row in rows.items() if single and sid != single],
+        }):
+            return rejected("The request did not authorize cancellation of these exact schedules. Nothing was changed.")
+        for row in targets:
+            await book.delete(owner_id, row["id"])
+        remaining = {row["id"] for row in await book.list_for(owner_id)}
+        cancelled = [row["title"] for row in targets if row["id"] not in remaining]
+        unconfirmed = [row["title"] for row in targets if row["id"] in remaining]
+        result = json.dumps({
+            "no_longer_registered": cancelled,
+            "still_registered": unconfirmed,
+            "verified_kept": [row["title"] for row in kept if row["id"] in remaining],
+            "expected_kept_not_found": [row["title"] for row in kept if row["id"] not in remaining],
+        }, ensure_ascii=False)
+        if unconfirmed or not keep <= remaining:
+            return rejected("Cancellation results were only partially verified. Report the read-back: " + result)
+        return result
 
     return [
         define_tool(
@@ -674,7 +729,12 @@ def build_schedule_tools(
         ),
         define_tool(
             "delete_schedule",
-            description="Delete one of the requester's own schedules by id.",
+            description=(
+                "Cancel the verified requester's own schedules. Call list_schedules first and use the exact IDs. "
+                "For 'keep X and cancel the rest', pass X's ID(s) as keep_schedule_ids in ONE call, not a series "
+                "of single deletions. If X is ambiguous or not found, ask and do not delete anything. "
+                "Report only the verified result by schedule name; do not expose IDs."
+            ),
             handler=delete, params_type=DeleteScheduleParams, skip_permission=True,
         ),
     ]

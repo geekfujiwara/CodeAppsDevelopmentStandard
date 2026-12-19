@@ -31,6 +31,13 @@ read-back、手動疎通、旧trigger停止、新Routine有効化、定刻のcom
 手動dispatchは `:dispatch_async` と `payload` 契約を使い、返却されたdispatch IDでrunを照合する。
 認可を削除して匿名利用に変えない。Routines成功は非開発者のTeams受信認可を証明しない。
 
+## 定期実行の取り消し
+
+定期実行の依頼者は、本人確認済みの Teams 1 対 1 で、予定名を指定して取り消せる。
+「週次レポートだけ残して、ほかは取り消して」のような依頼では、残す予定を本人の登録一覧で
+一意に照合できた場合だけ、それ以外を取り消す。内部 ID は利用者に求めない。
+対象が曖昧なら取り消す前に確認し、結果は台帳を読み戻してから伝える。
+
 ## 過去24時間の復元
 
 認証済みオーナーの明示依頼時のみ `restore_recent_entrusted_task` を公開する。
@@ -44,7 +51,9 @@ read-back、手動疎通、旧trigger停止、新Routine有効化、定刻のcom
 ## 検証
 
 `scripts/tests/test_durable_task_overlay.py` は実scaffoldで一時生成したモジュールを読み、
-永続回想・本人分離・営業時間・単発予約・複数ページのsource照合を検証する。
+永続回想・本人分離・営業時間・単発予約・複数ページのsource照合・定期実行の取り消しを検証する。
+`test_copilot_harness_live.py --scenario schedule-cancellation --execute` は合成データで
+指定の予定だけが残ることを実 Copilot SDK で確認する。Teams や実際の登録予定は変更しない。
 `test_durable_tasks_live.py --runtime-version <version> --execute` は実Teamsで
 受付・話題変更・回想・中止を照合する。`recover_recent_tasks_live.py` は
 オーナーの復元依頼を実行し、同じruntime・ツール結果・最終返信を確認する。
