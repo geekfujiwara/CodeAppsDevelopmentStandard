@@ -185,7 +185,8 @@ def requires_write_authorization(tool_name: str, args: Any) -> bool:
     if name.endswith("-ask"):
         return True
     if name in _CALENDAR_WRITE_TOOLS or name in {
-        "share-stored-file", "deliver-file", "create-schedule", "delete-schedule",
+        # delete_schedule authorizes against canonical schedule rows inside its handler.
+        "share-stored-file", "deliver-file", "create-schedule",
         "accept-entrusted-task", "restore-recent-task",
         "create-html-document", "create-pdf-document", "create-powerpoint-document",
         "create-office-document", "edit-office-document",

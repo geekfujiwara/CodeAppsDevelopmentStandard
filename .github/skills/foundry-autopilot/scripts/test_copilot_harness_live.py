@@ -23,7 +23,37 @@ class Product(BaseModel):
     b: int
 
 
-async def verify(root: Path, env: dict[str, str], bearer: str) -> None:
+async def verify_schedule_cancellation(package, brain, bearer: str) -> None:
+    schedules = importlib.import_module(f"{package.name}.schedules")
+    semantic = importlib.import_module(f"{package.name}.semantic_intent")
+    book = schedules.ScheduleBook(schedules.MemoryRows())
+    reference = {"conversation": {"id": "synthetic-schedule-chat"}}
+    owner = str(uuid.uuid4())
+    titles = ("週次レポート", "朝のニュース", "進捗共有案", "資料の棚卸し")
+    for title in titles:
+        await book.create(
+            owner_id=owner, owner_name="Requester", title=title, instruction="Synthetic schedule",
+            repeat="daily", at="10:00", zone_name="Asia/Tokyo", reference=reference,
+        )
+    tools = schedules.build_schedule_tools(
+        book=book, owner_id=owner, owner_name="Requester", zone_name="Asia/Tokyo", reference=reference,
+    )
+    message = "定期実行は週次レポートだけ残して、ほかは取り消して。"
+    with semantic.intent_scope(semantic.request_context(brain, bearer, message, [])):
+        reply = await brain.ask(
+            conversation_id=reference["conversation"]["id"], instructions="Help the requester in Japanese.",
+            message=message, bearer_token=bearer, mcp_servers={}, tools=tools, isolated=True, channel="msteams",
+        )
+    remaining = await book.list_for(owner)
+    if (not reply.strip() or [row["title"] for row in remaining] != [titles[0]]
+            or brain.last_tool_calls[:2] != ["list_schedules", "delete_schedule"]
+            or brain.last_tool_calls.count("delete_schedule") != 1
+            or brain.last_tool_success[:2] != [True, True] or brain._tool_gates):
+        raise RuntimeError("Schedule cancellation did not list and cancel exactly three schedules in one SDK call.")
+    print("PASS real SDK: three synthetic schedules cancelled; named schedule retained.")
+
+
+async def verify(root: Path, env: dict[str, str], bearer: str, schedule_cancellation: bool = False) -> None:
     package = next((root / "src").glob("*/agent_interface.py")).parent
     sys.path.insert(0, str(package.parent))
     runtime = importlib.import_module(f"{package.name}.copilot_brain")
@@ -62,6 +92,8 @@ async def verify(root: Path, env: dict[str, str], bearer: str) -> None:
         if brain._tool_gates:
             raise RuntimeError("The isolated SDK invocation gate was not released.")
         print("PASS real SDK: guarded tool executed once on the same trace, correct result, isolated session removed.")
+        if schedule_cancellation:
+            await verify_schedule_cancellation(package, brain, bearer)
     finally:
         context.detach(token)
         await brain.close()
@@ -71,11 +103,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--execute", action="store_true", help="Run a real model turn (usage is billed).")
+    parser.add_argument("--scenario", choices=("schedule-cancellation",),
+                        help="Also verify cancellation against a synthetic schedule book.")
     args = parser.parse_args()
     root = args.env.resolve().parent
     require_project(root)
     if not args.execute:
-        print("Plan: synthetic multiplication through the shared Copilot SDK; no business data or messages.")
+        scenario = " and schedule cancellation" if args.scenario else ""
+        print(f"Plan: synthetic multiplication{scenario} through the shared Copilot SDK; no business data or messages.")
         return 0
     from scaffold_ai_teammate import load_dotenv
 
@@ -86,7 +121,10 @@ def main() -> int:
     auth_dir = next(path for path in candidates if (path / "auth_helper.py").is_file())
     sys.path.insert(0, str(auth_dir))
     auth = importlib.import_module("auth_helper")
-    asyncio.run(verify(root, env, auth.get_token("https://ai.azure.com/.default")))
+    asyncio.run(verify(
+        root, env, auth.get_token("https://ai.azure.com/.default"),
+        schedule_cancellation=args.scenario == "schedule-cancellation",
+    ))
     return 0
 
 

@@ -1,4 +1,5 @@
 import importlib
+import json
 import sys
 import tempfile
 import types
@@ -14,6 +15,7 @@ import httpx
 OVERLAY = Path(__file__).resolve().parents[2] / "templates" / "foundry-autopilot" / "__PKG__"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scaffold_ai_teammate import render_tree
+from overlay_fixtures import semantic_scope
 
 OUTPUT = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(OUTPUT.cleanup)
@@ -35,6 +37,56 @@ NOW = datetime(2026, 12, 14, 0, tzinfo=timezone.utc)
 
 
 class DurableOverlayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_schedule_cancellation_matches_owner_titles_and_preserves_the_exception(self):
+        book = schedules.ScheduleBook(schedules.MemoryRows())
+        reference = {"conversation": {"id": "private-chat"}}
+
+        async def register(owner_id, title):
+            return await book.create(
+                owner_id=owner_id, owner_name="Requester", title=title, instruction="Synthetic work",
+                repeat="daily", at="10:00", zone_name="Asia/Tokyo", reference=reference, now=NOW,
+            )
+
+        kept = await register(OWNER, "Weekly report")
+        cancelled = await register(OWNER, "Morning news")
+        other = await register(OTHER, "Morning news")
+        tools = schedules.build_schedule_tools(
+            book=book, owner_id=OWNER, owner_name="Requester", zone_name="Asia/Tokyo", reference=reference,
+        )
+        delete = next(tool for tool in tools if tool.name == "delete_schedule")
+        request = "Keep the weekly report and cancel the other schedules."
+        interpret = AsyncMock(return_value={"authorized": True, "source_span": request})
+        with semantic_scope(PACKAGE.__name__, request, interpreter=interpret):
+            rejected = await delete.handler(SimpleNamespace(arguments={"keep_schedule_ids": [other["id"]]}))
+            self.assertEqual(rejected.result_type, "failure")
+            interpret.assert_not_awaited()
+            self.assertEqual({row["id"] for row in await book.list_for(OWNER)}, {kept["id"], cancelled["id"]})
+            result = await delete.handler(SimpleNamespace(arguments={"keep_schedule_ids": [kept["id"]]}))
+
+        self.assertEqual(result.result_type, "success")
+        arguments = interpret.await_args.args[1]["arguments"]
+        self.assertEqual([row["title"] for row in arguments["keep"]], [kept["title"]])
+        self.assertEqual([row["title"] for row in arguments["cancel"]], [cancelled["title"]])
+        self.assertEqual(json.loads(result.text_result_for_llm)["verified_kept"], [kept["title"]])
+        self.assertEqual(await book.list_for(OWNER), [kept])
+        self.assertEqual(await book.list_for(OTHER), [other])
+
+    async def test_running_tick_does_not_recreate_a_cancelled_schedule(self):
+        class DeleteBeforeFinish(schedules.MemoryRows):
+            async def put(self, key, value, etag=None):
+                if value.get("last_result"):
+                    await self.delete(key)
+                await super().put(key, value, etag=etag)
+
+        book = schedules.ScheduleBook(DeleteBeforeFinish())
+        row = await book.create(
+            owner_id=OWNER, owner_name="Requester", title="News", instruction="Summarize news",
+            repeat="daily", at="10:00", zone_name="Asia/Tokyo",
+            reference={"conversation": {"id": "chat"}}, now=NOW,
+        )
+        await book.finish(row, "handed_over")
+        self.assertEqual(await book.list_for(OWNER), [])
+
     async def test_generated_roster_uses_agent_graph_for_unsupported_not_denied_work_iq(self):
         agent = str(UUID(int=3))
         activity = SimpleNamespace(type="message", channel_id="msteams", id="msg", text="list direct reports",
