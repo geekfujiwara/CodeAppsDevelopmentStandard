@@ -5,8 +5,9 @@
 
 ## どこから来るか
 
-既定の配布元は [geekfujiwara/copilot-cowork-skills](https://github.com/geekfujiwara/copilot-cowork-skills)
-のリリース資産（`skills-manifest.json`）である。
+既定の共通 Skills は `references/bundled-skills/` に同梱する。
+由来・固定した上流コミット・ライセンスは同ディレクトリの `PROVENANCE.md` と `LICENSE` を参照する。
+scaffold および検証時に GitHub Release は参照しない。
 
 Foundry Autopilot はそのあと、
 `templates/foundry-autopilot/agent-skills/` のローカル canonical skill を追加する。
@@ -21,13 +22,13 @@ Foundry Autopilot はそのあと、
 python scripts/install_agent_skills.py --target .
 
 # 特定のスキルだけ
-python scripts/install_agent_skills.py --target . --only expense-report
+python scripts/install_agent_skills.py --target . --only daily-brief
 
-# 入っているものと配布元のドリフトを見る（書き込まない）
+# 入っているものと同梱された正本のドリフトを見る
 python scripts/install_agent_skills.py --target . --check
 ```
 
-別のリポジトリを使う場合は `--repo owner/name` を渡す。
+更新は上流のライセンスと差分を確認したうえで、同梱ファイルと由来情報を同じ PR で更新する。
 
 ## なぜエージェントに**同梱**するのか
 
@@ -71,7 +72,7 @@ options["skill_directories"] = [str(d) for d in skill_dirs]   # 明示したも�
 スキルの名前を変えた場合、古い行は**わざと残す**——そのチームメイトが以前どう振る舞っていたかの
 記録になるからである。
 
-`install_agent_skills.py --check` は remote skill、local skill hash、overlay hash の3種類を検査する。
+`install_agent_skills.py --check` は overlay 適用後の各 Skill 全体とライセンスを同梱正本と照合する。
 不足またはdriftは初回 scaffold を失敗させ、スキルなしコンテナーを公開しない。
 
 同期間隔は `SKILLS_SYNC_MINUTES`（既定 30 分）。`DATAVERSE_URL` / `PUBLISHER_PREFIX` /

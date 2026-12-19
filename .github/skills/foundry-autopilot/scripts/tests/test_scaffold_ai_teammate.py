@@ -121,6 +121,16 @@ class FoundryDeployScriptTests(unittest.TestCase):
 
 
 class SkillInstallationTests(unittest.TestCase):
+    def test_scaffold_installs_bundled_skills_and_overlays(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            scaffold_ai_teammate.install_skills(target, {}, target / ".env")
+            skills = target / "skills"
+            self.assertGreaterEqual(len(list(skills.glob("*/SKILL.md"))), 21)
+            self.assertTrue((skills / "powerpoint-builder" / "LICENSE").is_file())
+            text = (skills / "powerpoint-builder" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("<!-- foundry-autopilot-local-overlay -->", text)
+
     def test_skill_install_failure_stops_scaffold_publication(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(
             scaffold_ai_teammate.subprocess, "run",
