@@ -38,6 +38,7 @@ TRUSTED_TOOLS = frozenset(
         "cancel_calendar_event",
         "send_approved_email",
         "create_custom_skill",
+        "update_custom_skill",
         "list_schedules",
         "delete_schedule",
         "react_to_message",
@@ -153,7 +154,7 @@ _MAIL_SEND_TOOL = re.compile(
 _WORK_IQ_WRITE_TOOLS = {"create_entity", "update_entity", "delete_entity", "do_action"}
 _CALENDAR_WRITE_TOOLS = {
     "create-calendar-event", "cancel-calendar-event", "record-feedback",
-    "send-approved-email", "create-custom-skill", "update-confirmation-skill",
+    "send-approved-email", "create-custom-skill", "update-custom-skill", "update-confirmation-skill",
     "send-colleague-teams-message",
 }
 _WORK_IQ_REFUSAL_OR_QUESTION = re.compile(
