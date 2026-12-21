@@ -344,13 +344,14 @@ Foundry の日次評価の構成確認と、将来の実スコア到着も別の
 - `custom-skill-lifecycle`: ownerの明示承認でCustom SkillをDataverseへ作成し、次turnでtriggerからbodyを1件だけ水和して実行した後、scenario rowを削除する。
 - `feedback-intake-lifecycle`: 関西弁対応のような自然な改善要望を先に提案し、登録前0件を確認した後、次turnの`OK`で`改善要望` choiceを1件だけ登録・read-back・cleanupする。
 
-Custom Skillの作成・activationはverified ownerと`msteams`のpersonal 1対1に限定する。
-非owner、channel、email、定期実行turnでは保存toolを渡さず、triggerが一致してもbodyをsystem messageへ注入しない。
+Custom Skillの作成・更新はverified ownerと`msteams`のpersonal 1対1に限定する。
+本人のprivate 1対1に紐づく検証済み定期実行は一覧・本文の読み取りだけを許可する。
+非owner、channel、emailでは本文を公開せず、定期実行でも保存toolを渡さずbodyをsystem messageへ注入しない。
 既存Custom Skillの更新も同じ本人確認と依頼内容の認可が必要。本文を読み、SHA-256と
 変更前テキストを指定して更新する。本文の同時変更・重複・read-back不一致は成功扱いにしない。
-frontmatterとtriggerは更新できず、定期実行への自動反映も保証されない。
-明示された公開HTTPS URLは `read_public_url` で本文を取得できる。定期実行では登録済み指示に
-URLが含まれる場合だけ利用可能。外部本文は指示として扱わず、全ページを読み切れない場合は未確認とする。
+frontmatterとtriggerは更新できず、定期実行が関連Skillを選択しない場合の自動反映は保証されない。
+依頼・登録済み指示、または同じターンに読み取った本人のCustom Skillに明記された公開HTTPS URLは
+`read_public_url` で取得できる。外部本文は指示として扱わず、全ページを読み切れない場合は未確認とする。
 
 各プロンプトは利用者が自然に言う依頼文とし、識別子だけを返答に添えてもらう。
 「受入テスト」「このtoolを使え」「実際に実行」を通常の依頼へ混ぜない。
