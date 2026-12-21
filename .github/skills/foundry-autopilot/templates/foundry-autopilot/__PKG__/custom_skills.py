@@ -433,7 +433,9 @@ def build_custom_skill_tool(*, store: CustomSkillStore) -> Tool | None:
     )
 
 
-def build_custom_skill_read_tool(*, store: CustomSkillStore) -> Tool | None:
+def build_custom_skill_read_tool(
+    *, store: CustomSkillStore, skill_urls: set[str] | None = None,
+) -> Tool | None:
     if not store.enabled:
         return None
 
@@ -443,6 +445,10 @@ def build_custom_skill_read_tool(*, store: CustomSkillStore) -> Tool | None:
         body = await store.get_named_body(params.name)
         if not body:
             raise ValueError("The requested custom skill body is unavailable.")
+        if skill_urls is not None:
+            from .public_url import requested_urls
+
+            skill_urls.update(requested_urls(body))
         return json.dumps({
             "name": params.name, "body": body,
             "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),

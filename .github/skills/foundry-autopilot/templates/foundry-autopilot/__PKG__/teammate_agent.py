@@ -170,6 +170,18 @@ def is_owner_private_teams(activity: Activity) -> bool:
     )
 
 
+def can_read_owner_skills(activity, requester, *, scheduled: bool, routine: dict | None) -> bool:
+    owner = os.getenv("TEAMMATE_OWNER_ID", "")
+    if not owner or requester is None or requester.id.casefold() != owner.casefold():
+        return False
+    if not scheduled:
+        return is_owner_private_teams(activity)
+    from .teams_notice import is_private_routine_origin
+
+    return bool(routine and str(routine.get("owner_id") or "").casefold() == owner.casefold()
+                and is_private_routine_origin(activity, routine))
+
+
 def recipient_agent_user_id(activity: Activity) -> str:
     recipient = getattr(activity, "recipient", None)
     candidates = [
@@ -1043,6 +1055,13 @@ class TeammateAgent(AgentInterface):
                 "Create the requested presentation from the verified conversation image and deliver its link. "
                 "The source image, output filename and recipient are bound to this turn.",
             ))
+        skill_requester = routine_requester if scheduled else requester
+        store = getattr(self, "_custom_skills", None)
+        skill_urls = (
+            set() if store is not None and store.enabled
+            and can_read_owner_skills(activity, skill_requester, scheduled=scheduled, routine=routine)
+            and not (entrusted_task or {}).get("outreach") else None
+        )
         if requester is not None or (scheduled and routine is not None):
             from .public_url import build_public_url_tool
 
@@ -1050,16 +1069,18 @@ class TeammateAgent(AgentInterface):
                 raw_message,
                 str((routine or {}).get("instruction") or ""),
                 str((entrusted_task or {}).get("goal") or ""),
+                skill_urls=skill_urls,
             )
             if public_url_tool is not None:
                 workflow_tools.append(public_url_tool)
         # A scheduled run arrives as an event; nobody is watching it happen.
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
-            document_deliveries=document_deliveries, verified_requester=requester,
+            document_deliveries=document_deliveries, verified_requester=skill_requester,
             entrusted_task=entrusted_task,
             current_files=[f.path for f in files],
             routine=routine,
+            skill_urls=skill_urls,
             publish_document=publish_document,
             guarded_link=documents.guarded_link if documents is not None else None,
             office_presentation=office_presentation,
@@ -1858,6 +1879,7 @@ class TeammateAgent(AgentInterface):
         entrusted_task: dict[str, Any] | None = None,
         current_files: list[Path] | None = None,
         routine: dict[str, Any] | None = None,
+        skill_urls: set[str] | None = None,
         publish_document: DocumentPublisher | None = None,
         guarded_link=None,
         office_presentation=None,
@@ -1891,6 +1913,18 @@ class TeammateAgent(AgentInterface):
             from .durable_tasks import build_routine_progress_tool
 
             tools: list[Any] = []
+            if skill_urls is not None and can_read_owner_skills(
+                context.activity, verified_requester, scheduled=True, routine=routine,
+            ):
+                from .custom_skills import build_custom_skill_read_tool
+
+                read_tool = build_custom_skill_read_tool(store=self._custom_skills, skill_urls=skill_urls)
+                if read_tool is not None:
+                    tools.append(bound_operation_tool(
+                        "list_custom_skills", self._custom_skills.catalog,
+                        "List this agent's owner-approved custom skills and descriptions.",
+                    ))
+                    tools.append(read_tool)
             if routine is not None and entrusted_task is not None and self.task_client is not None:
                 tools.append(build_routine_progress_tool(self.task_client, entrusted_task))
             tools += self._native_toolbox_tools(
@@ -1930,14 +1964,19 @@ class TeammateAgent(AgentInterface):
                     store=getattr(self, "_custom_skills", None),
                 )
             )
-        if self._custom_skills is not None and requester and is_owner_private_teams(context.activity):
+        if self._custom_skills is not None and can_read_owner_skills(
+            context.activity, verified_requester, scheduled=False, routine=None,
+        ):
             from .custom_skills import (
                 build_custom_skill_read_tool, build_custom_skill_tool, build_custom_skill_update_tool,
             )
 
             store = self._custom_skills
-            for builder in (build_custom_skill_tool, build_custom_skill_read_tool, build_custom_skill_update_tool):
-                tool = builder(store=store)
+            for tool in (
+                build_custom_skill_tool(store=store),
+                build_custom_skill_read_tool(store=store, skill_urls=skill_urls),
+                build_custom_skill_update_tool(store=store),
+            ):
                 if tool is not None:
                     tools.append(tool)
 
