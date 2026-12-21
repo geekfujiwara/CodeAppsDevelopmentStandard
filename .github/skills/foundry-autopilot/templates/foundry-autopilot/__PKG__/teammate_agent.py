@@ -1043,6 +1043,16 @@ class TeammateAgent(AgentInterface):
                 "Create the requested presentation from the verified conversation image and deliver its link. "
                 "The source image, output filename and recipient are bound to this turn.",
             ))
+        if requester is not None or (scheduled and routine is not None):
+            from .public_url import build_public_url_tool
+
+            public_url_tool = build_public_url_tool(
+                raw_message,
+                str((routine or {}).get("instruction") or ""),
+                str((entrusted_task or {}).get("goal") or ""),
+            )
+            if public_url_tool is not None:
+                workflow_tools.append(public_url_tool)
         # A scheduled run arrives as an event; nobody is watching it happen.
         turn_tools = self._build_custom_tools(
             context, auth, auth_handler_name, scheduled=scheduled, assets=assets,
@@ -1921,39 +1931,21 @@ class TeammateAgent(AgentInterface):
                 )
             )
         if self._custom_skills is not None and requester and is_owner_private_teams(context.activity):
-            from .custom_skills import build_custom_skill_tool
-            from copilot import define_tool
-            from pydantic import BaseModel, ConfigDict, Field
-
-            custom_skill_tool = build_custom_skill_tool(
-                store=self._custom_skills
+            from .custom_skills import (
+                build_custom_skill_read_tool, build_custom_skill_tool, build_custom_skill_update_tool,
             )
-            if custom_skill_tool is not None:
-                tools.append(custom_skill_tool)
+
             store = self._custom_skills
-
-            class SkillName(BaseModel):
-                model_config = ConfigDict(extra="forbid")
-                name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,60}$")
-
-            async def read_custom_skill(params, _invocation):
-                catalog = await store.catalog()
-                if params.name not in catalog:
-                    raise ValueError("The requested skill is not in this owner's verified catalog.")
-                body = await store.get_named_body(params.name)
-                if not body:
-                    raise ValueError("The requested custom skill body is unavailable.")
-                return body
+            for builder in (build_custom_skill_tool, build_custom_skill_read_tool, build_custom_skill_update_tool):
+                tool = builder(store=store)
+                if tool is not None:
+                    tools.append(tool)
 
             tools.extend([
                 bound_operation_tool(
                     "list_custom_skills", store.catalog,
                     "List this agent's owner-approved custom skills and descriptions. "
                     "Choose relevant procedures throughout a task, not only at its start.",
-                ),
-                define_tool(
-                    "read_custom_skill", handler=read_custom_skill, params_type=SkillName,
-                    description="Read an owner-approved custom skill from the verified catalog before using it.",
                 ),
             ])
         from . import reactions

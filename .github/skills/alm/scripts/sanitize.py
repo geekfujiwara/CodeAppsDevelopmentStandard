@@ -47,6 +47,8 @@ NON_SECRET_VARS = {
     "DEVELOPER_PRIVACY_URL",
     "DEVELOPER_TERMS_URL",
     "TEAMS_APP_RESOURCE_URI",
+    "IMAGE_GENERATION_CAPACITY",
+    "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
 }
 
 # Routing/configuration variables. They describe *where* secrets go, so they are

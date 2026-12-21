@@ -21,6 +21,7 @@ from .dataverse import Dataverse, eval_agent_key, odata_literal
 
 logger = logging.getLogger(__name__)
 CREATE_TOOL = "create_custom_skill"
+UPDATE_TOOL = "update_custom_skill"
 TRIGGER_PREFIX = "CUSTOM_SKILL_TRIGGERS="
 BODY_MAX = 8_000
 SKILL_MAX = 50
@@ -31,6 +32,17 @@ class CustomSkillParams(BaseModel):
     summary: str = Field(min_length=1, max_length=500)
     triggers: list[str] = Field(min_length=1, max_length=8)
     instructions: str = Field(min_length=20, max_length=BODY_MAX)
+
+
+class UpdateCustomSkillParams(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,60}$")
+    expected_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    old_text: str = Field(min_length=1, max_length=BODY_MAX)
+    new_text: str = Field(max_length=BODY_MAX)
+
+
+class SkillName(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,60}$")
 
 
 def skill_body(params: CustomSkillParams) -> str:
@@ -212,6 +224,57 @@ class CustomSkillStore:
         self._index_cache = None
         return deleted
 
+    async def update(self, params: UpdateCustomSkillParams) -> dict[str, Any]:
+        if not self.enabled:
+            raise ValueError("Custom Skill storage is not configured.")
+        entity_set, key = f"{self.prefix}_skills", f"{self.prefix}_"
+        skill_key = f"{self.agent_key}:{params.name}"
+        query = (
+            f"{entity_set}?$select={key}skillid,{key}skillkey,{key}name,"
+            f"{key}body,{key}builtin"
+            f"&$filter={key}skillkey eq '{odata_literal(skill_key)}'"
+            f" and {key}builtin eq false&$top=2"
+        )
+        rows = (await self._dataverse.get(query)).get("value") or []
+        if len(rows) != 1:
+            raise ValueError("The Custom Skill is missing or ambiguous.")
+        row = rows[0]
+        body = row.get(f"{key}body")
+        etag = row.get("@odata.etag")
+        row_id = row.get(f"{key}skillid")
+        if (row.get(f"{key}skillkey") != skill_key
+                or row.get(f"{key}name") != params.name
+                or row.get(f"{key}builtin") is not False
+                or not isinstance(body, str) or not etag or not row_id):
+            raise ValueError("The Custom Skill identity or version could not be verified.")
+        if hashlib.sha256(body.encode("utf-8")).hexdigest() != params.expected_sha256:
+            raise ValueError("The Custom Skill changed since it was read.")
+        match = re.match(r"\A---\r?\n.*?\r?\n---\r?\n", body, re.DOTALL)
+        if match is None:
+            raise ValueError("The Custom Skill front matter is invalid.")
+        instructions = body[match.end():]
+        if instructions.count(params.old_text) != 1:
+            raise ValueError("The requested text must occur exactly once in the instructions.")
+        updated_body = body[:match.end()] + instructions.replace(params.old_text, params.new_text, 1)
+        if updated_body == body or len(updated_body.encode("utf-8")) > BODY_MAX + 2_000:
+            raise ValueError("The Custom Skill change is empty or too large.")
+        updated = await self._dataverse.try_patch(
+            entity_set, str(row_id), {f"{key}body": updated_body}, etag=etag
+        )
+        if not updated:
+            raise ValueError("The Custom Skill changed concurrently; read it again.")
+        self._index_cache = None
+        read_back = await self._dataverse.get(
+            f"{entity_set}({row_id})?$select={key}skillid,{key}skillkey,{key}name,{key}body,{key}builtin"
+        )
+        if (read_back.get(f"{key}skillid") != row_id
+                or read_back.get(f"{key}skillkey") != skill_key
+                or read_back.get(f"{key}name") != params.name
+                or read_back.get(f"{key}builtin") is not False
+                or read_back.get(f"{key}body") != updated_body):
+            raise ValueError("The update could not be verified; inspect the current skill before retrying.")
+        return {"id": row_id, "name": params.name, "sha256": hashlib.sha256(updated_body.encode("utf-8")).hexdigest()}
+
     async def upsert_raw_skill(
         self,
         *,
@@ -367,4 +430,56 @@ def build_custom_skill_tool(*, store: CustomSkillStore) -> Tool | None:
         ),
         handler=create,
         params_type=CustomSkillParams,
+    )
+
+
+def build_custom_skill_read_tool(*, store: CustomSkillStore) -> Tool | None:
+    if not store.enabled:
+        return None
+
+    async def read(params: SkillName, _invocation) -> str:
+        if params.name not in await store.catalog():
+            raise ValueError("The requested skill is not in this owner's verified catalog.")
+        body = await store.get_named_body(params.name)
+        if not body:
+            raise ValueError("The requested custom skill body is unavailable.")
+        return json.dumps({
+            "name": params.name, "body": body,
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        }, ensure_ascii=False)
+
+    return define_tool(
+        "read_custom_skill",
+        description="Read a custom skill and its SHA-256 before using or updating it.",
+        handler=read,
+        params_type=SkillName,
+    )
+
+
+def build_custom_skill_update_tool(*, store: CustomSkillStore) -> Tool | None:
+    if not store.enabled:
+        return None
+
+    async def update(params: UpdateCustomSkillParams, _invocation) -> str | ToolResult:
+        try:
+            result = await store.update(params)
+        except (AzureError, httpx.HTTPError, OSError, ValueError) as error:
+            logger.warning("Custom Skill update failed: %s", error)
+            return ToolResult(
+                text_result_for_llm="The update was not verified. Read the current skill before any retry.",
+                result_type="failure",
+                error="custom-skill-update-unverified",
+            )
+        return json.dumps(result, ensure_ascii=False)
+
+    return define_tool(
+        UPDATE_TOOL,
+        description=(
+            "Update exactly one owner-approved custom skill after read_custom_skill. "
+            "Supply the returned SHA-256 and one exact unique old_text from the instructions "
+            "with its requested replacement. Front matter and triggers cannot be edited. "
+            "Only make the changes authorized by the owner; read back and report failures."
+        ),
+        handler=update,
+        params_type=UpdateCustomSkillParams,
     )

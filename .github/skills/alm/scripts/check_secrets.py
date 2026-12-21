@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,8 @@ NON_SECRET_VARS = {
     "DEVELOPER_PRIVACY_URL",
     "DEVELOPER_TERMS_URL",
     "TEAMS_APP_RESOURCE_URI",
+    "IMAGE_GENERATION_CAPACITY",
+    "WORK_IQ_RUNTIME_TOOLBOX_VERSION",
 }
 
 # Routing/configuration variables: they select the Git hosting and secret store
@@ -71,9 +74,23 @@ def load_env_values(env_path: Path, non_secret: set[str]) -> dict[str, str]:
 
 def staged_diff() -> str:
     result = subprocess.run(
-        ["git", "diff", "--cached", "--no-color"], check=True, capture_output=True
+        ["git", "diff", "--cached", "--no-color", "--unified=0"], check=True, capture_output=True
     )
     return result.stdout.decode("utf-8", errors="replace")
+
+
+def added_lines(diff: str) -> list[str]:
+    return [
+        line[1:]
+        for line in diff.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+
+
+def value_in_line(value: str, line: str) -> bool:
+    if len(value) <= 3 and value.isalnum():
+        return re.search(rf"(?<!\w){re.escape(value)}(?!\w)", line) is not None
+    return value in line
 
 
 def main() -> int:
@@ -89,8 +106,11 @@ def main() -> int:
     if not values:
         return 0
 
-    diff = staged_diff()
-    leaked = sorted({name for name, value in values.items() if value in diff})
+    lines = added_lines(staged_diff())
+    leaked = sorted({
+        name for name, value in values.items()
+        if any(value_in_line(value, line) for line in lines)
+    })
     if leaked:
         sys.stderr.write(
             "[pre-commit] Blocked: secret value(s) present in staged changes: "

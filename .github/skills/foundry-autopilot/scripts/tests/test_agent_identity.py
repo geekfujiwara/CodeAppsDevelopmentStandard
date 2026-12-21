@@ -30,6 +30,23 @@ CHAT = "19:test@thread.v2"
 
 
 class AgentIdentityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_custom_skill_update_requires_current_owner_authorization(self):
+        message = "このカスタムスキルを更新して"
+        with semantic_scope(overlay.__name__, message, authorized=True):
+            authorized = await authorize_write("update_custom_skill", {"name": "weekly-summary"})
+            self.assertTrue(authorized)
+            self.assertIsNone(guard_work_iq_write(
+                "update_custom_skill", {}, message=message, channel="msteams",
+                semantic_authorized=authorized,
+            ))
+            self.assertIsNotNone(guard_work_iq_write(
+                "update_custom_skill", {}, message=message, channel="agents:email",
+                semantic_authorized=authorized,
+            ))
+        self.assertIsNotNone(guard_work_iq_write(
+            "update_custom_skill", {}, message=message, channel="msteams",
+        ))
+
     async def test_direct_feedback_request_does_not_authorize_other_writes(self):
         message = "このフィードバックを登録してください。"
         with semantic_scope(overlay.__name__, message, authorized=True):
