@@ -1062,6 +1062,7 @@ class TeammateAgent(AgentInterface):
             and can_read_owner_skills(activity, skill_requester, scheduled=scheduled, routine=routine)
             and not (entrusted_task or {}).get("outreach") else None
         )
+        search_urls: set[str] = set()
         if requester is not None or (scheduled and routine is not None):
             from .public_url import build_public_url_tool
 
@@ -1070,6 +1071,8 @@ class TeammateAgent(AgentInterface):
                 str((routine or {}).get("instruction") or ""),
                 str((entrusted_task or {}).get("goal") or ""),
                 skill_urls=skill_urls,
+                context=current_context() if requester is not None and not scheduled else None,
+                search_urls=search_urls,
             )
             if public_url_tool is not None:
                 workflow_tools.append(public_url_tool)
@@ -1081,6 +1084,7 @@ class TeammateAgent(AgentInterface):
             current_files=[f.path for f in files],
             routine=routine,
             skill_urls=skill_urls,
+            search_urls=search_urls,
             publish_document=publish_document,
             guarded_link=documents.guarded_link if documents is not None else None,
             office_presentation=office_presentation,
@@ -1880,6 +1884,7 @@ class TeammateAgent(AgentInterface):
         current_files: list[Path] | None = None,
         routine: dict[str, Any] | None = None,
         skill_urls: set[str] | None = None,
+        search_urls: set[str] | None = None,
         publish_document: DocumentPublisher | None = None,
         guarded_link=None,
         office_presentation=None,
@@ -1929,6 +1934,7 @@ class TeammateAgent(AgentInterface):
                 tools.append(build_routine_progress_tool(self.task_client, entrusted_task))
             tools += self._native_toolbox_tools(
                 on_draft=assets.remember_private_draft if routine is not None and assets is not None else None,
+                search_urls=search_urls,
             )
             return tools
 
@@ -1958,7 +1964,9 @@ class TeammateAgent(AgentInterface):
                 current_files=current_files,
                 assets=assets,
             )
-        if not scheduled and private_teams and verified_requester is not None:
+        if not scheduled and can_read_owner_skills(
+            context.activity, verified_requester, scheduled=False, routine=None,
+        ):
             tools.append(
                 build_confirmation_skill_tool(
                     store=getattr(self, "_custom_skills", None),
@@ -2118,6 +2126,7 @@ class TeammateAgent(AgentInterface):
                 graph_token=None if private_teams and not requester else graph_token, requester=requester,
                 on_document=send_document if use_chat else None, assets=assets, publish_document=publish_document,
                 office_presentation=office_presentation,
+                search_urls=search_urls,
             )
 
         admins = {s.strip() for s in (os.getenv("USAGE_ADMIN_IDS") or "").split(",") if s.strip()}

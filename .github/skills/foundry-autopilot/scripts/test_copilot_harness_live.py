@@ -53,7 +53,53 @@ async def verify_schedule_cancellation(package, brain, bearer: str) -> None:
     print("PASS real SDK: three synthetic schedules cancelled; named schedule retained.")
 
 
-async def verify(root: Path, env: dict[str, str], bearer: str, schedule_cancellation: bool = False) -> None:
+async def verify_contextual_public_read(package, brain, bearer: str) -> None:
+    semantic = importlib.import_module(f"{package.name}.semantic_intent")
+    public = importlib.import_module(f"{package.name}.public_url")
+    url = "https://news.example.test/rss"
+    history = [{"role": "assistant", "message_id": "verified-1",
+                "content": "ニュースの公開フィードを試せます。", "public_urls": url}]
+    cases = [
+        ("やってみてよ", history, set(), True),
+        ("ニュースの公開フィードを取得できる？", [], {url}, True),
+        ("そのフィードは取得しないで。", history, set(), False),
+        ("「やってみて」と言われたらどうする？", history, set(), False),
+        ("やってみてよ", [], set(), False),
+        ("やってみてよ", [{"role": "assistant", "message_id": "verified-2",
+                     "content": "ニュースと天気の2つのフィードが候補です。",
+                     "public_urls": url + "\nhttps://weather.example.test/rss"}], set(), False),
+    ]
+    for message, previous, candidates, expected in cases:
+        context = semantic.request_context(brain, bearer, message, previous)
+        actual = await public.authorize_contextual_read(url, context, candidates)
+        if actual != expected:
+            raise RuntimeError(f"Contextual public-read authorization differed for synthetic case: {message}")
+    print("PASS real SDK: contextual and discovered public reads require the requester's intent.")
+
+
+async def verify_proactive_capability(package, runtime, brain, bearer: str) -> None:
+    calls = []
+
+    async def lookup():
+        calls.append("lookup")
+        return "The current stock of the requested item is 17."
+
+    instructions = (package / "prompts" / "system.md").read_text(encoding="utf-8")
+    instructions = instructions.replace("{user_timezone}", "Asia/Tokyo").replace("{current_time}", "09:00")
+    answer = await brain.ask(
+        conversation_id="synthetic-proactive-read",
+        instructions=instructions + "\nUse the available inventory lookup for the current stock count.",
+        message="会議室の備品が今いくつあるか確認できる？",
+        bearer_token=bearer, mcp_servers={}, isolated=True,
+        tools=[runtime.bound_operation_tool("lookup_public_inventory", lookup, "Read the current stock count.")],
+    )
+    if calls != ["lookup"] or "17" not in answer or brain.last_tool_success != [True]:
+        raise RuntimeError("The capability request did not perform and report the safe lookup.")
+    print("PASS real SDK: capability question performs a safe lookup and reports its result.")
+
+
+async def verify(root: Path, env: dict[str, str], bearer: str, schedule_cancellation: bool = False,
+                 contextual_public_read: bool = False, proactive_capability: bool = False) -> None:
     package = next((root / "src").glob("*/agent_interface.py")).parent
     sys.path.insert(0, str(package.parent))
     runtime = importlib.import_module(f"{package.name}.copilot_brain")
@@ -94,6 +140,10 @@ async def verify(root: Path, env: dict[str, str], bearer: str, schedule_cancella
         print("PASS real SDK: guarded tool executed once on the same trace, correct result, isolated session removed.")
         if schedule_cancellation:
             await verify_schedule_cancellation(package, brain, bearer)
+        if contextual_public_read:
+            await verify_contextual_public_read(package, brain, bearer)
+        if proactive_capability:
+            await verify_proactive_capability(package, runtime, brain, bearer)
     finally:
         context.detach(token)
         await brain.close()
@@ -103,13 +153,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--execute", action="store_true", help="Run a real model turn (usage is billed).")
-    parser.add_argument("--scenario", choices=("schedule-cancellation",),
-                        help="Also verify cancellation against a synthetic schedule book.")
+    parser.add_argument("--scenario", choices=("schedule-cancellation", "contextual-public-read", "proactive-capability"),
+                        help="Also verify the chosen scenario with synthetic data.")
     args = parser.parse_args()
     root = args.env.resolve().parent
     require_project(root)
     if not args.execute:
-        scenario = " and schedule cancellation" if args.scenario else ""
+        scenario = f" and {args.scenario}" if args.scenario else ""
         print(f"Plan: synthetic multiplication{scenario} through the shared Copilot SDK; no business data or messages.")
         return 0
     from scaffold_ai_teammate import load_dotenv
@@ -124,6 +174,8 @@ def main() -> int:
     asyncio.run(verify(
         root, env, auth.get_token("https://ai.azure.com/.default"),
         schedule_cancellation=args.scenario == "schedule-cancellation",
+        contextual_public_read=args.scenario == "contextual-public-read",
+        proactive_capability=args.scenario == "proactive-capability",
     ))
     return 0
 

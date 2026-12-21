@@ -22,7 +22,8 @@
 実装は [templates/AgentProgress.template.cs](templates/AgentProgress.template.cs)。
 
 Foundry Autopilot の Python runtime は `turn_progress.py` を使用する。世界紹介などの長い処理は、
-Teams activity の受信時刻から初回60秒を計り、以降も約60秒ごとに現在の工程を同じチャットへ送る。
+Teams activity の受信時刻から初回60秒を計り、工程が変われば以降約60秒以内に同じチャットへ送る。
+SDK の工程イベントは前回通知から15秒以上経ち内容が変わっていれば早めに伝える。同じ通知は繰り返さない。
 コンテナー実行開始時刻から数えると受付待ちの分だけ通知が遅れるため、キュー時間も含める。
 時刻が未指定・タイムゾーンなしなら実行開始時刻、未来の時刻なら経過0秒として扱う。
 最終返信後はタイマーを解除し、短い処理には前置きを送らない。

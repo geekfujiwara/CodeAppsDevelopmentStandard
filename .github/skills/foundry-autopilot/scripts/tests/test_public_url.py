@@ -11,11 +11,28 @@ from test_attachment_and_colleague_overlay import _load_overlay_package
 PKG = _load_overlay_package()
 public_url = importlib.import_module(f"{PKG}.public_url")
 custom_skills = importlib.import_module(f"{PKG}.custom_skills")
+SemanticContext = importlib.import_module(f"{PKG}.semantic_intent").SemanticContext
 teammate_agent = importlib.import_module(f"{identity_overlay.__name__}.teammate_agent")
 UntrustedContent = importlib.import_module(f"{PKG}.untrusted_content").UntrustedContent
 
 
 class PublicUrlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_context_and_search_require_matching_current_user_intent(self):
+        url = "https://example.com/feed.xml"
+        interpreter = AsyncMock(return_value={"authorized": True, "source_span": "Please try it"})
+        history = ({"role": "assistant", "message_id": "m1", "public_urls": url, "content": "Feed"},)
+        context = SemanticContext(None, "Please try it", history, interpreter)
+        self.assertTrue(await public_url.authorize_contextual_read(url, context, set()))
+        self.assertFalse(await public_url.authorize_contextual_read("https://example.com/other", context, set()))
+        search_context = SemanticContext(None, "Please try it", (), interpreter)
+        self.assertTrue(await public_url.authorize_contextual_read(url, search_context, {url}))
+        interpreter.return_value = {"authorized": False, "source_span": ""}
+        self.assertFalse(await public_url.authorize_contextual_read(url, context, set()))
+        self.assertEqual(
+            public_url.public_html_links('<a href="https://example.com/feed?a=1&amp;b=2">Feed</a>'),
+            {"https://example.com/feed?a=1&b=2"},
+        )
+
     def test_only_explicit_public_urls_are_recognized(self):
         self.assertEqual(
             public_url.requested_urls("Read (https://example.com/feed.xml)。"),
