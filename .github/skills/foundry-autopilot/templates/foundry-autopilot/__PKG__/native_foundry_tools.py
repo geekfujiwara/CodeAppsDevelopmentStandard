@@ -390,6 +390,7 @@ def build_native_tools(
     on_draft: Callable[[str, bytes, str], str] | None = None,
     publish_document: DocumentPublisher | None = None, include_search: bool = True,
     office_presentation: Callable[[PresentationDocumentParams], Awaitable[str | ToolResult | None]] | None = None,
+    search_urls: set[str] | None = None,
     toolbox_run: Callable[[str, str, str], Awaitable[list[dict[str, Any]]]],
 ) -> list:
     base = endpoint.rstrip("/") + "/openai/v1"
@@ -414,7 +415,12 @@ def build_native_tools(
                 for part in results
             ])
             result = "\n".join(str(part.get("content") or "") for part in results)
-            return result + "\nSources:\n" + "\n".join(f"{title}: {url}" for url, title in sources.items())
+            output = result + "\nSources:\n" + "\n".join(f"{title}: {url}" for url, title in sources.items())
+            if search_urls is not None:
+                from .public_url import requested_urls
+
+                search_urls.update(requested_urls(output))
+            return output
         except (httpx.HTTPError, RuntimeError, ValueError) as error:
             return failed("public web search", error)
 

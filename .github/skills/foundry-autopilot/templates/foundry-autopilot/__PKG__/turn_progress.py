@@ -11,6 +11,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 PROGRESS_INTERVAL_SECONDS = 60
+PROGRESS_CHANGE_INTERVAL_SECONDS = 15
 
 
 class TurnProgress:
@@ -22,6 +23,7 @@ class TurnProgress:
         self._started_at: float = 0
         self._stage = "依頼の内容と、使える情報を確認しています。"
         self._last_report: float | None = None
+        self._last_reported_stage = ""
         self._task: asyncio.Task[None] | None = None
 
     async def __aenter__(self):
@@ -44,16 +46,21 @@ class TurnProgress:
 
     async def event(self, text: str) -> None:
         self.stage(text)
-        if self._last_report is None:
+        if (self._last_report is None or (
+            text != self._last_reported_stage
+            and asyncio.get_running_loop().time() - self._last_report >= PROGRESS_CHANGE_INTERVAL_SECONDS
+        )):
             await self._report()
 
     async def _report(self) -> None:
         if self._send is None:
             return
         self._last_report = asyncio.get_running_loop().time()
+        stage = self._stage
         try:
             async with asyncio.timeout(8):
-                await self._send(self._stage)
+                await self._send(stage)
+            self._last_reported_stage = stage
         except (TimeoutError, aiohttp.ClientError, httpx.HTTPError, ValueError) as error:
             logger.warning("Teams progress could not be sent: %s", type(error).__name__)
 
@@ -65,5 +72,7 @@ class TurnProgress:
             remaining = last + PROGRESS_INTERVAL_SECONDS - loop.time()
             if remaining > 0:
                 await asyncio.sleep(remaining)
-            else:
+            elif self._stage != self._last_reported_stage:
                 await self._report()
+            else:
+                await asyncio.sleep(PROGRESS_INTERVAL_SECONDS)

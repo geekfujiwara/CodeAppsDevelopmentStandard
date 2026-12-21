@@ -116,6 +116,11 @@ async def read_verified_history(client, token: str, activity, requester: Request
                     "content": html.unescape(re.sub(r"<[^>]*>", "", body))[:8000]}
             if isinstance(row.get("id"), str) and not row.get("lastEditedDateTime") and not row.get("attachments"):
                 item.update(message_id=row["id"], sent_at=row["createdDateTime"])
+                from .public_url import public_html_links
+
+                links = public_html_links(body)
+                if links:
+                    item["public_urls"] = "\n".join(sorted(links))
             history.append(item)
             last_message = str(row.get("id") or "") if sender != requester.id else ""
     return history, last_message

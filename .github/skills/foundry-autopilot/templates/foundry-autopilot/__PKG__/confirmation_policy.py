@@ -180,6 +180,8 @@ def render_policy_instructions(policy: ConfirmationPolicy) -> str:
         f"- 全体の流れを確認するときの基本フレーズ: 「{policy.plan_confirmation_phrase}」\n"
         f"- 資料共有を確認するときの基本フレーズ: 「{policy.share_confirmation_phrase}」\n\n"
         f"{policy.body_markdown}\n"
+        "\n段取りの確認を待つ間も、依頼の範囲内で承認不要な安全な調査・検証は進めます。"
+        "承認が必要な操作や共有は確認されるまで待ちます。"
     )
 
 
